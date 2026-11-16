@@ -89,8 +89,10 @@ def data_notes(r: R, num: int) -> list:
         "5-year median sales-to-capital); depreciation capped at the opening net block, with retirements; year-end "
         "CWIP held as a ratio to capex; new leases and lease principal repaid forecast from their 3-year ratios.",
         "DCF: FCFF for 5 explicit years, 5 fade years (growth to g; reinvestment rate from the year-5 rate to "
-        f"g / RONIC, RONIC capped at {res.cfg.get('ronic_cap', 1.0):.0%}) and a value-driver terminal value; mid-year "
-        "discounting; rolled forward 12 months at cost of equity minus dividend yield.",
+        f"g / RONIC, RONIC capped at {res.cfg.get('ronic_cap', 1.0):.0%}) and a value-driver terminal value; "
+        "discounted from the valuation date (only the part of the first forecast year still to come, each year's "
+        "cash flow at its midpoint); equity bridge on the latest balance sheet reported by the valuation date; "
+        "rolled forward 12 months at cost of equity minus dividend yield.",
         "Relative: mean fiscal-year-end P/E (actual traded prices, that year's share count) and peer median EV/EBITDA, "
         "each on next-twelve-months earnings.",
         "Rating on expected total return (upside + dividend yield): " + ", ".join(

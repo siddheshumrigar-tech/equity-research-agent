@@ -66,7 +66,9 @@ def _dcf_table(r: R):
     rows = [[r.P(f"{RS} Cr", "thl")] + [r.P(h, "th") for h in heads]]
     spec = [("Revenue", rev, fmt_num), ("NOPAT", nopat, fmt_num), ("Net reinvestment", v.reinvestment, fmt_num),
             ("Reinvestment rate", v.reinvestment_rate, fmt_pct),
-            ("FCFF", v.fcff, fmt_num), ("Discount factor", v.discount_factors, lambda x: f"{x:.3f}"),
+            ("FCFF", v.fcff, fmt_num),
+            ("Share of year after valuation date", v.year_fraction or [1.0] * len(v.fcff), lambda x: f"{x:.2f}"),
+            ("Discount factor", v.discount_factors, lambda x: f"{x:.3f}"),
             ("PV of FCFF", v.pv_fcff, fmt_num)]
     for lab, vals, fmt in spec:
         rows.append([r.P(lab, "tdl")] + [r.P(fmt(x), "tdb" if lab == "FCFF" else "td") for x in vals])
@@ -85,7 +87,8 @@ def _bridge(r: R, width: float):
             [r.P("<b>Enterprise value</b>", "tdl"), r.P(f"<b>{fmt_num(v.enterprise_value)}</b>", "tdb")],
             [r.P("  terminal value share of EV", "tdl"), r.P(fmt_pct(v.tv_share, 0), "td")],
             [r.P("  implied terminal multiple of NOPAT", "tdl"), r.P(fmt_x(v.tv_nopat_multiple), "td")],
-            [r.P("+ cash + investments", "tdl"), r.P(fmt_num(v.cash + v.investments), "td")],
+            [r.P(f"+ cash + investments ({v.bridge_date or 'latest balance sheet'})", "tdl"),
+             r.P(fmt_num(v.cash + v.investments), "td")],
             [r.P("- borrowings - minority interest", "tdl"), r.P(fmt_num(-(v.borrowings + v.minority_interest)), "td")],
             [r.P("<b>Equity value</b>", "tdl"), r.P(f"<b>{fmt_num(v.equity_value)}</b>", "tdb")],
             [r.P(f"DCF per share today ({RS})", "tdl"), r.P(f"{v.dcf_value:,.2f}", "td")],

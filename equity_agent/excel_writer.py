@@ -30,7 +30,7 @@ from .drivers import DRIVER_ORDER, GLIDE_KEYS, YEAR_DRIVERS, Drivers
 from .financials import CompanyFinancials, cost_of_revenue_label, opex_label
 from .market_data import MarketData
 from .model_engine import Forecast
-from .valuation import G_STEPS, WACC_STEPS, Valuation
+from .valuation import G_STEPS, WACC_STEPS, Valuation, fy1_end_date
 
 S_COVER, S_DASH, S_DRV, S_CB = "Cover Page", "Dashboard", "Drivers", "Cost Breakdown"
 S_IS, S_PPE, S_WC, S_CF, S_BS = "Income Statement", "PP&E Schedule", "Working Capital", "Cash Flow", "Balance Sheet"
@@ -47,6 +47,7 @@ F_X = '0.00"x"'
 F_X1 = '0.0"x"'
 F_EPS = '#,##0.00'
 F_RS = '"₹ "#,##0.00'
+F_DATE = 'dd-mmm-yyyy'
 
 BLUE, BLACK, GREY = "0000FF", "000000", "7F7F7F"
 OVERRIDE_FILL = "FCE4D6"
@@ -395,9 +396,10 @@ def write_drivers(wb, ctx: Ctx):
     ronic_ovr = ai.terminal_ronic if ai is not None and ai.terminal_ronic is not None else None
     for key, label, value, fmt, note in inputs:
         ws.cell(r, 1, label)
-        c = ws.cell(r, 3, value)
+        formula = callable(value)
+        c = ws.cell(r, 3, value() if formula else value)
         c.number_format = fmt
-        c.font = Font(color=BLUE)
+        c.font = Font(color=BLACK if formula else BLUE)
         if key in ("ronic_ovr", "g") and ai is not None and ((key == "g" and ai.terminal_growth is not None)
                                                              or (key == "ronic_ovr" and ronic_ovr is not None)):
             c.fill = _fill(OVERRIDE_FILL)
@@ -645,8 +647,10 @@ def _driver_inputs(ctx: Ctx) -> list:
         ("w_dcf", "Target weight: DCF", w.get("dcf", 0.5), '0%', "Renormalised over available methods"),
         ("w_pe", "Target weight: P/E vs own history", w.get("pe", 0.25), '0%', ""),
         ("w_ev", "Target weight: EV/EBITDA vs peers", w.get("ev_ebitda", 0.25), '0%', ""),
-        ("ntm_w", "NTM weight of first forecast year", val.ntm_weight, '0.00',
-         f"Share of the next 12 months in {ctx.forecast.year_labels[0]} (valuation date {val.valuation_date})"),
+        ("ntm_w", f"Share of {ctx.forecast.year_labels[0]} after the valuation date (NTM weight, DCF stub)",
+         lambda: (f"=MIN(1,IF({ctx.drv['vdate']}>={ctx.drv['fy1_end']},0,"
+                  f"YEARFRAC({ctx.drv['vdate']},{ctx.drv['fy1_end']},3)))"), '0.0000',
+         "YEARFRAC(valuation date, FY1 end, actual/365); next-12-month weight and the share of FY1 FCFF in the DCF"),
         ("div_yield", "Dividend yield", val.dividend_yield, '0.00%', "Screener.in; used for roll-forward and total return"),
         ("roic_cap", "Cap on current ROIC", cfg.get("roic_cap", 1.0), '0%', "Limits reinvestment math for asset-light firms"),
         ("ronic_ovr", "Terminal RONIC override (blank = rule)", ronic_ovr, F_PCT,
@@ -672,6 +676,10 @@ def _driver_inputs(ctx: Ctx) -> list:
          int(an["glide_to_year"]), '0', "Straight line from FY1; config/market.json anchors"),
         ("growth_cap", "Cap on the long-run revenue growth anchor", float(an["growth_cap"]), F_PCT,
          "config/market.json anchors"),
+        ("vdate", "Valuation date", date.fromisoformat(val.valuation_date), F_DATE,
+         "DCF periods run from this date; run date unless config valuation_date is set"),
+        ("fy1_end", f"End of {ctx.forecast.year_labels[0]} (first forecast year)", fy1_end_date(ctx.fin), F_DATE,
+         f"Fiscal year ends in {ctx.fin.period_labels[-1][:3]}"),
     ]
 
 
@@ -1387,12 +1395,12 @@ def write_wacc(wb, ctx: Ctx):
 # DCF (3-stage)
 # --------------------------------------------------------------------------- #
 DCF_LINE_KEYS = ["revenue", "growth", "ebitda", "dep", "ebit", "ebit_margin", "tax_rate", "nopat", "add_dep", "capex",
-                 "lease_add", "dnwc", "reinvestment", "reinv_rate", "fcff", "period", "df", "pv"]
+                 "lease_add", "dnwc", "reinvestment", "reinv_rate", "fcff", "frac", "period", "df", "pv"]
 DCF_ROWS = {k: 5 + i for i, k in enumerate(DCF_LINE_KEYS)}
-_SUM_KEYS = ["wacc", "g", "ic_prev", "ic_last", "roic_raw", "roic_cap", "roic", "ronic_share", "ronic_ovr",
-             "ronic_cap", "ronic", "sum_pv_explicit", "sum_pv_fade", "sum_pv", "tv", "pv_tv", "ev", "tv_share", "cash",
-             "inv", "debt", "minority", "equity", "shares", "dcf_value", "ke", "div_yield", "dcf_12m", "tv_nopat_mult",
-             None, "exit_mult", "exit_value"]
+_SUM_KEYS = ["wacc", "g", "vdate", "stub", "ic_prev", "ic_last", "roic_raw", "roic_cap", "roic", "ronic_share",
+             "ronic_ovr", "ronic_cap", "ronic", "sum_pv_explicit", "sum_pv_fade", "sum_pv", "tv", "pv_tv", "ev",
+             "tv_share", "bs_date", "cash", "inv", "debt", "minority", "equity", "shares", "dcf_value", "ke",
+             "div_yield", "dcf_12m", "tv_nopat_mult", None, "exit_mult", "exit_value"]
 DCF_ROWS.update({k: 6 + len(DCF_LINE_KEYS) + i for i, k in enumerate(_SUM_KEYS) if k})
 DCF_ROWS["sens_head"] = DCF_ROWS["exit_value"] + 4
 HELPER_COL0 = 14  # column N: sensitivity helper area
@@ -1463,13 +1471,16 @@ def write_dcf(wb, ctx: Ctx):
                 "reinvestment": f"={c}{R['nopat']}*{c}{R['reinv_rate']}",
                 "fcff": f"={c}{R['nopat']}-{c}{R['reinvestment']}",
             }
-        cells["period"] = j + 0.5
+        # periods from the valuation date: only the stub of FY1 counts; each year's cash flow at its midpoint
+        cells["frac"] = f"=$C${R['stub']}" if j == 0 else 1
+        cells["period"] = (f"={c}{R['frac']}/2" if j == 0 else
+                           f"=SUM($B${R['frac']}:{p}{R['frac']})+{c}{R['frac']}/2")
         cells["df"] = f"=1/(1+{w_ref})^{c}{R['period']}"
-        cells["pv"] = f"={c}{R['fcff']}*{c}{R['df']}"
+        cells["pv"] = f"={c}{R['fcff']}*{c}{R['frac']}*{c}{R['df']}"
         for key, v in cells.items():
             cell = ws.cell(R[key], 2 + j, v)
             fmt = {"tax_rate": F_PCT, "growth": F_PCT, "ebit_margin": F_PCT, "reinv_rate": F_PCT, "df": '0.0000',
-                   "period": '0.0'}.get(key, F_NUM)
+                   "period": '0.00', "frac": '0.00'}.get(key, F_NUM)
             cell.number_format = fmt
             if key in ("fcff", "pv"):
                 cell.font = Font(bold=True)
@@ -1479,8 +1490,10 @@ def write_dcf(wb, ctx: Ctx):
               "lease_add": "New leases (right-of-use additions)", "dnwc": "Increase in net working capital",
               "reinvestment": "Net reinvestment = capex + new leases - D&A + change in NWC (fade: NOPAT x rate)",
               "reinv_rate": "Reinvestment rate = net reinvestment / NOPAT (fade: year-5 rate -> g / RONIC)",
-              "fcff": "Free cash flow to firm (FCFF)", "period": "Discount period (mid-year)", "df": "Discount factor",
-              "pv": "Present value of FCFF"}
+              "fcff": "Free cash flow to firm (FCFF)",
+              "frac": "Share of the year after the valuation date (FY1: stub)",
+              "period": "Discount period from the valuation date (years, mid-period)", "df": "Discount factor",
+              "pv": "Present value of FCFF = FCFF x share x discount factor"}
     for key, lab in labels.items():
         ws.cell(R[key], 1, lab).font = Font(bold=key in ("fcff", "pv"))
     last = ctx.col(n - 1)
@@ -1488,9 +1501,21 @@ def write_dcf(wb, ctx: Ctx):
     prevx_ic = ctx.col(n + nf - 2)
     bic = ctx.r(S_BS, "invested_capital")
     avg_ic = f"AVERAGE(C{R['ic_prev']},C{R['ic_last']})"
+    lb = fin.latest_bs or {}
+    on_latest = bool(lb) and ctx.val.bridge_date == lb.get("label") and lb.get("label") != fin.period_labels[-1]
+
+    def bridge_ref(bs_key, sch_key):
+        """Half-year balance sheet (Schedules current-EV block) when it is the bridge date, else the annual one."""
+        if on_latest:
+            return f"={q(S_SCH)}!$B${ctx.r(S_SCH, sch_key)}"
+        return f"={q(S_BS)}!${last}${bs_r[bs_key]}"
+
     summary = [
         ("wacc", "WACC", f"={q(S_WACC)}!$C${WACC_ROWS['wacc']}", F_PCT),
         ("g", "Terminal growth", f"={q(S_WACC)}!$C${WACC_ROWS['g']}", F_PCT),
+        ("vdate", "Valuation date (Drivers)", f"={D['vdate']}", F_DATE),
+        ("stub", f"Share of {ctx.forecast.year_labels[0]} after the valuation date (Drivers, YEARFRAC)",
+         f"={D['ntm_w']}", '0.0000'),
         ("ic_prev", f"Operating invested capital {ctx.forecast.year_labels[-2]}", f"={q(S_BS)}!${prevx_ic}${bic}", F_NUM),
         ("ic_last", f"Operating invested capital {ctx.forecast.year_labels[-1]}", f"={q(S_BS)}!${lastx_ic}${bic}", F_NUM),
         ("roic_raw", "Current ROIC (final explicit NOPAT / average invested capital)",
@@ -1512,10 +1537,12 @@ def write_dcf(wb, ctx: Ctx):
         ("pv_tv", "PV of terminal value (final-year mid-year factor)", f"=C{R['tv']}*{lastf}{R['df']}", F_NUM),
         ("ev", "Enterprise value", f"=C{R['sum_pv']}+C{R['pv_tv']}", F_NUM),
         ("tv_share", "Terminal value share of EV", f"=C{R['pv_tv']}/C{R['ev']}", '0%'),
-        ("cash", "Add: cash & equivalents", f"={q(S_BS)}!${last}${bs_r['cash']}", F_NUM),
-        ("inv", "Add: investments", f"={q(S_BS)}!${last}${bs_r['investments']}", F_NUM),
-        ("debt", "Less: borrowings (incl. leases)", f"={q(S_BS)}!${last}${bs_r['borrowings']}", F_NUM),
-        ("minority", "Less: minority interest", f"={q(S_BS)}!${last}${bs_r['minority_interest']}", F_NUM),
+        ("bs_date", "Equity bridge: latest balance sheet on or before the valuation date", ctx.val.bridge_date
+         or fin.period_labels[-1], None),
+        ("cash", "Add: cash & equivalents", bridge_ref("cash", "ev_cash"), F_NUM),
+        ("inv", "Add: investments", bridge_ref("investments", "ev_inv"), F_NUM),
+        ("debt", "Less: borrowings (incl. leases)", bridge_ref("borrowings", "ev_debt"), F_NUM),
+        ("minority", "Less: minority interest", bridge_ref("minority_interest", "ev_mi"), F_NUM),
         ("equity", "Equity value", f"=C{R['ev']}+C{R['cash']}+C{R['inv']}-C{R['debt']}-C{R['minority']}", F_NUM),
         ("shares", "Shares outstanding (Cr)", f"={D['shares']}", '#,##0.00'),
         ("dcf_value", "DCF value per share today (₹)", f"=C{R['equity']}/C{R['shares']}", F_RS),
@@ -1528,7 +1555,8 @@ def write_dcf(wb, ctx: Ctx):
         ("exit_mult", "Cross-check: current EV / EBITDA (x) (Schedules)",
          f"={q(S_SCH)}!$B${ctx.r(S_SCH, 'ev_ebitda')}", F_X1),
         ("exit_value", "Cross-check: exit-multiple value per share (₹)",
-         f"=IFERROR((C{R['sum_pv_explicit']}+{lastx}{R['ebitda']}*C{R['exit_mult']}/(1+C{R['wacc']})^{nf}+C{R['cash']}"
+         f"=IFERROR((C{R['sum_pv_explicit']}+{lastx}{R['ebitda']}*C{R['exit_mult']}/(1+C{R['wacc']})"
+         f"^SUM(B{R['frac']}:{lastx}{R['frac']})+C{R['cash']}"
          f"+C{R['inv']}-C{R['debt']}-C{R['minority']})/C{R['shares']},\"n/a\")", F_RS),
     ]
     for key, lab, f, fmt in summary:
@@ -1593,11 +1621,12 @@ def _write_sensitivity(ws, ctx: Ctx, nf: int, nfade: int):
                 rate_k = f"({r5}+({g_}/{ronic_}-{r5})*{k}/{nfade})"
                 ws.cell(hr, cf, f"={get_column_letter(crv)}{hr}*${lastx}${R['ebit_margin']}*(1-${lastx}${R['tax_rate']})"
                                 f"*(1-{rate_k})")
-                pv_terms.append(f"{get_column_letter(cf)}{hr}/(1+{w_})^{nf + k - 0.5}")
+                pv_terms.append(f"{get_column_letter(cf)}{hr}/(1+{w_})^${get_column_letter(1 + nf + k)}${R['period']}")
             rev_last = f"{get_column_letter(H + 5 + 3 * (nfade - 1))}{hr}"
             nopat_last = f"{rev_last}*${lastx}${R['ebit_margin']}*(1-${lastx}${R['tax_rate']})"
-            tv = f"{nopat_last}*(1+{g_})*(1-{g_}/{ronic_})/({w_}-{g_})/(1+{w_})^{nf + nfade - 0.5}"
-            explicit = (f"SUMPRODUCT($B${R['fcff']}:${lastx}${R['fcff']},"
+            tv = (f"{nopat_last}*(1+{g_})*(1-{g_}/{ronic_})/({w_}-{g_})"
+                  f"/(1+{w_})^${get_column_letter(1 + nf + nfade)}${R['period']}")
+            explicit = (f"SUMPRODUCT($B${R['fcff']}:${lastx}${R['fcff']},$B${R['frac']}:${lastx}${R['frac']},"
                         f"1/(1+{w_})^$B${R['period']}:${lastx}${R['period']})")
             vcol = H + 4 + 3 * nfade
             ws.cell(hr, vcol, f'=IF({w_}-{g_}<0.005,"n/a",({explicit}+{"+".join(pv_terms)}+{tv}+{bridge})/$C${R["shares"]})')

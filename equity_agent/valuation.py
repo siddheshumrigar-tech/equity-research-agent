@@ -4,7 +4,11 @@ Cost of capital
     Ke = Rf + beta x ERP (Rf, ERP from ``config/market.json``; beta = Blume-adjusted
     2-yr weekly regression vs Nifty 50). WACC on market-cap and book-borrowing weights.
 
-Three-stage DCF (FCFF, mid-year discounting)
+Three-stage DCF (FCFF, mid-period discounting from the valuation date)
+    Only the part of FY1 after the valuation date counts (share s = YEARFRAC(valuation date, FY1 end), actual/365);
+    periods are s / 2 for FY1 and s + t - 1.5 for year t >= 2. The equity bridge uses the latest balance sheet
+    reported on or before the valuation date (half-year when Screener has one). Valued at the FY0 year-end, this
+    is the plain mid-year DCF on the annual balance sheet.
     1. Explicit years 1-5 from the 3-statement model:
        FCFF = EBIT x (1 - t) - net reinvestment, net reinvestment = capex + new leases
        (right-of-use additions) - D&A + change in NWC (EBIT excludes other income, because
@@ -109,6 +113,7 @@ class DCFInputs:
     n_fade: int
     reinvestment_rate_last: float = 0.0  # final explicit year: net reinvestment / NOPAT (0 when NOPAT <= 0)
     ronic_cap: float = 1.0  # cap on the RONIC rule (not on an analyst input)
+    stub: float = 1.0  # share of the first forecast year after the valuation date (1 = valued at the FY0 year-end)
 
 
 def reinvestment_rate(reinvestment: float, nopat: float) -> float:
@@ -122,7 +127,7 @@ def capex_share(fc: Forecast) -> float:
     return sum(vals) / len(vals) if vals else 0.0
 
 
-def dcf_inputs(forecast: Forecast, drivers: Drivers, cfg: dict) -> DCFInputs:
+def dcf_inputs(forecast: Forecast, drivers: Drivers, cfg: dict, stub: float = 1.0) -> DCFInputs:
     F = forecast.lines
     s = F["sales"]
     growth_last = s[-1] / s[-2] - 1 if len(s) > 1 and s[-2] else drivers.value("sales_growth", forecast.scenario, len(s) - 1)
@@ -135,7 +140,7 @@ def dcf_inputs(forecast: Forecast, drivers: Drivers, cfg: dict) -> DCFInputs:
                      ebitda_margin_last=F["ebitda"][-1] / s[-1] if s[-1] else 0.0, roic_raw=roic_raw,
                      roic_cap=cfg.get("roic_cap", 1.0), n_fade=int(cfg.get("fade_years", 5)),
                      reinvestment_rate_last=reinvestment_rate(F["reinvestment"][-1], F["nopat"][-1]),
-                     ronic_cap=float(cfg.get("ronic_cap", 1.0)))
+                     ronic_cap=float(cfg.get("ronic_cap", 1.0)), stub=stub)
 
 
 @dataclass
@@ -160,6 +165,7 @@ class DCFResult:
     ev: float
     nopat_terminal: float
     ronic_capped: bool = False  # the RONIC rule was above ``ronic_cap``
+    year_fraction: List[float] = field(default_factory=list)  # share of each year after the valuation date
 
     @property
     def sum_pv(self) -> float:
@@ -194,9 +200,14 @@ def three_stage(inp: DCFInputs, wacc: float, g: float, share: float, ronic_overr
         rev_f.append(rev), g_f.append(gk), np_f.append(nopat), rr_f.append(rk), re_f.append(reinv)
         fc_f.append(nopat - reinv)
     fcff = list(inp.fcff) + fc_f
-    periods = [t - 0.5 for t in range(1, len(fcff) + 1)]
-    dfs = [mid_year_factor(wacc, t) for t in range(1, len(fcff) + 1)]
-    pvs = [f * d for f, d in zip(fcff, dfs)]
+    # periods from the valuation date: only the remaining part of FY1 counts, each year's cash flow at its midpoint
+    frac = [inp.stub] + [1.0] * (len(fcff) - 1)
+    periods, elapsed = [], 0.0
+    for x in frac:
+        periods.append(elapsed + x / 2)
+        elapsed += x
+    dfs = [1.0 / (1.0 + wacc) ** p for p in periods]
+    pvs = [f * x * d for f, x, d in zip(fcff, frac, dfs)]
     nopat_last = np_f[-1] if np_f else inp.nopat_last
     tv = terminal_value(nopat_last, g, wacc, ronic)
     pv_tv = tv * dfs[-1]
@@ -204,7 +215,7 @@ def three_stage(inp: DCFInputs, wacc: float, g: float, share: float, ronic_overr
     return DCFResult(wacc=wacc, g=g, roic=roic, ronic=ronic, fcff=fcff, revenue_fade=rev_f, growth_fade=g_f,
                      nopat_fade=np_f, reinvestment_rate_fade=rr_f, reinvestment_fade=re_f, periods=periods, dfs=dfs,
                      pvs=pvs, sum_pv_explicit=sum_e, sum_pv_fade=sum_f, tv=tv, pv_tv=pv_tv, ev=sum_e + sum_f + pv_tv,
-                     nopat_terminal=nopat_last * (1 + g), ronic_capped=capped)
+                     nopat_terminal=nopat_last * (1 + g), ronic_capped=capped, year_fraction=frac)
 
 
 def dcf_per_share(inp: DCFInputs, wacc: float, g: float, share: float, bridge_net: float, shares: float,
@@ -222,14 +233,19 @@ def fy_end_month(fin: CompanyFinancials) -> int:
     return _MONTH.get(fin.period_labels[-1][:3], 3)
 
 
-def ntm_weight(fin: CompanyFinancials, valuation_date: date) -> float:
-    """Share of the next twelve months that falls in the first forecast year."""
+def fy1_end_date(fin: CompanyFinancials) -> date:
+    """Last day of the first forecast year."""
     import calendar
 
     m = fy_end_month(fin)
     y = fin.years[-1] + 1
-    fy1_end = date(y, m, calendar.monthrange(y, m)[1])
-    return min(1.0, max(0.0, (fy1_end - valuation_date).days / 365.0))
+    return date(y, m, calendar.monthrange(y, m)[1])
+
+
+def ntm_weight(fin: CompanyFinancials, valuation_date: date) -> float:
+    """Share of the next twelve months that falls in the first forecast year (actual days / 365, Excel
+    YEARFRAC basis 3); the DCF counts this share of FY1 FCFF."""
+    return min(1.0, max(0.0, (fy1_end_date(fin) - valuation_date).days / 365.0))
 
 
 def historical_pe(fin: CompanyFinancials, md: Optional[MarketData], max_years: int = 5, notes: Optional[list] = None):
@@ -268,10 +284,41 @@ def ntm(series_fy1: float, series_fy2: float, w: float) -> float:
     return w * series_fy1 + (1 - w) * series_fy2
 
 
-def _bridge(fin: CompanyFinancials) -> dict:
-    L = fin.lines
-    return {"cash": L["cash"][-1], "investments": L["investments"][-1],
-            "borrowings": L["borrowings"][-1], "minority_interest": L["minority_interest"][-1]}
+_BRIDGE_KEYS = ("cash", "investments", "borrowings", "minority_interest")
+
+
+def _label_end(label: str) -> Optional[date]:
+    """'Sep 2026' -> 30-Sep-2026."""
+    import calendar
+
+    try:
+        m, y = _MONTH[label[:3]], int(label.split()[-1])
+    except (KeyError, ValueError, IndexError):
+        return None
+    return date(y, m, calendar.monthrange(y, m)[1])
+
+
+def bridge_date(fin: CompanyFinancials, valuation_date: Optional[date] = None) -> str:
+    """Balance sheet for the equity bridge: the latest reported one (half-year when Screener has it) dated on or
+    before the valuation date, else the last annual balance sheet."""
+    label = (fin.latest_bs or {}).get("label")
+    if label and valuation_date is not None:
+        end = _label_end(label)
+        if end is not None and end <= valuation_date:
+            return label
+    return fin.period_labels[-1]
+
+
+def valuation_bridge(fin: CompanyFinancials, valuation_date: Optional[date] = None) -> dict:
+    """Cash, investments, borrowings (incl. leases) and minority interest on the bridge balance sheet."""
+    label = bridge_date(fin, valuation_date)
+    if fin.latest_bs and label == fin.latest_bs.get("label") and label != fin.period_labels[-1]:
+        return {k: fin.latest_bs[k] for k in _BRIDGE_KEYS}
+    return {k: fin.lines[k][-1] for k in _BRIDGE_KEYS}
+
+
+def _bridge(fin: CompanyFinancials, valuation_date: Optional[date] = None) -> dict:
+    return valuation_bridge(fin, valuation_date)
 
 
 def ttm_ebitda(fin: CompanyFinancials) -> float:
@@ -285,8 +332,8 @@ def current_enterprise_value(fin: CompanyFinancials) -> float:
     return enterprise_value(fin.market_cap, b["borrowings"], b["minority_interest"], b["cash"], b["investments"])
 
 
-def bridge_net(fin: CompanyFinancials) -> float:
-    b = _bridge(fin)
+def bridge_net(fin: CompanyFinancials, valuation_date: Optional[date] = None) -> float:
+    b = _bridge(fin, valuation_date)
     return b["cash"] + b["investments"] - b["borrowings"] - b["minority_interest"]
 
 
@@ -420,6 +467,8 @@ class Valuation:
     prob_weighted_value: Optional[float]
     reverse_dcf_growth: Optional[float]
     warnings: List[str] = field(default_factory=list)
+    year_fraction: List[float] = field(default_factory=list)  # share of each DCF year after the valuation date
+    bridge_date: str = ""  # balance sheet used for the equity bridge
 
     @property
     def verdict(self) -> str:  # kept for callers written against the old engine
@@ -470,10 +519,11 @@ def compute_valuation(fin: CompanyFinancials, drivers: Drivers, forecast: Foreca
     ronic_override = analyst.terminal_ronic if analyst is not None else None
     share = drivers.value("ronic_share", scen)
 
-    inp = dcf_inputs(forecast, drivers, cfg)
+    wgt = ntm_weight(fin, vdate)  # also the share of FY1 still ahead of the valuation date (DCF stub)
+    inp = dcf_inputs(forecast, drivers, cfg, stub=wgt)
     r = three_stage(inp, wacc, g, share, ronic_override)
-    br = _bridge(fin)
-    bnet = bridge_net(fin)
+    br = _bridge(fin, vdate)
+    bnet = bridge_net(fin, vdate)
     shares = fin.shares_cr
     equity = r.ev + bnet
     dcf_value = equity / shares
@@ -501,7 +551,6 @@ def compute_valuation(fin: CompanyFinancials, drivers: Drivers, forecast: Foreca
         pe_source = "Current trailing P/E from Screener (historical prices unavailable)"
     else:
         pe_mean, pe_sd, pe_source = None, None, "Not available"
-    wgt = ntm_weight(fin, vdate)
     peer_mult = peers.median("ev_ebitda") if peers is not None else None
     n_peers = peers.count("ev_ebitda") if peers is not None else 0
     ev_source = (f"Median trailing EV/EBITDA of {n_peers} Screener.in peers" + (f" ({peers.source})" if peers is not None
@@ -540,7 +589,9 @@ def compute_valuation(fin: CompanyFinancials, drivers: Drivers, forecast: Foreca
     n_exp = len(forecast.years)
     if cur_ev_ebitda is not None:
         exit_multiple = cur_ev_ebitda
-        exit_ev = r.sum_pv_explicit + forecast.lines["ebitda"][-1] * exit_multiple / (1 + wacc) ** n_exp
+        # discounted from the end of the final explicit year (stub + 4 years after the valuation date)
+        exit_ev = r.sum_pv_explicit + forecast.lines["ebitda"][-1] * exit_multiple / (1 + wacc) ** sum(
+            r.year_fraction[:n_exp])
         exit_value = (exit_ev + bnet) / shares
 
     w_list = [wacc + s for s in WACC_STEPS]
@@ -557,7 +608,8 @@ def compute_valuation(fin: CompanyFinancials, drivers: Drivers, forecast: Foreca
                     it = d2.items[key]
                     it.base, it.bull, it.bear = it.base + step, it.bull + step, it.bear + step
                 fc2 = run_forecast(fin, d2, scen, len(forecast.years))
-                row.append(dcf_per_share(dcf_inputs(fc2, d2, cfg), wacc, g, share, bnet, shares, ronic_override))
+                row.append(dcf_per_share(dcf_inputs(fc2, d2, cfg, stub=wgt), wacc, g, share, bnet, shares,
+                                         ronic_override))
             gm_grid.append(row)
 
     scen_vals: Dict[str, ScenarioValue] = {}
@@ -566,7 +618,7 @@ def compute_valuation(fin: CompanyFinancials, drivers: Drivers, forecast: Foreca
         probs = cfg["scenarios"].get("probabilities", {"bull": 0.25, "base": 0.5, "bear": 0.25})
         for s in ("bull", "base", "bear"):
             fc_s = forecast if s == scen else run_forecast(fin, drivers, s, len(forecast.years))
-            inp_s = dcf_inputs(fc_s, drivers, cfg)
+            inp_s = dcf_inputs(fc_s, drivers, cfg, stub=wgt)
             r_s = three_stage(inp_s, wacc, g, drivers.value("ronic_share", s), ronic_override)
             dcf_s = (r_s.ev + bnet) / shares
             dcf_s12 = dcf_s * (1 + ke - dy)
@@ -582,7 +634,7 @@ def compute_valuation(fin: CompanyFinancials, drivers: Drivers, forecast: Foreca
 
     rev = None
     if compute_reverse:
-        rev = reverse_dcf_growth(fin, drivers, scen, wacc, g, fin.price, cfg, ronic_override)
+        rev = reverse_dcf_growth(fin, drivers, scen, wacc, g, fin.price, cfg, ronic_override, valuation_date=vdate)
 
     years10 = list(forecast.years) + [forecast.years[-1] + k for k in range(1, inp.n_fade + 1)]
     return Valuation(
@@ -614,17 +666,20 @@ def compute_valuation(fin: CompanyFinancials, drivers: Drivers, forecast: Foreca
         valuation_date=vdate.isoformat(), exit_multiple=exit_multiple, exit_value=exit_value,
         sensitivity_wacc=w_list, sensitivity_g=g_list, sensitivity_grid=grid, sens_growth=list(GROWTH_STEPS),
         sens_margin=list(MARGIN_STEPS), sens_gm_grid=gm_grid, scenarios=scen_vals, prob_weighted_value=pw,
-        reverse_dcf_growth=rev, warnings=warnings,
+        reverse_dcf_growth=rev, warnings=warnings, year_fraction=list(r.year_fraction),
+        bridge_date=bridge_date(fin, vdate),
     )
 
 
 def reverse_dcf_growth(fin: CompanyFinancials, drivers: Drivers, scenario: str, wacc: float, g: float,
-                       price: float, cfg: Optional[dict] = None, ronic_override: Optional[float] = None
-                       ) -> Optional[float]:
+                       price: float, cfg: Optional[dict] = None, ronic_override: Optional[float] = None,
+                       valuation_date: Optional[date] = None) -> Optional[float]:
     """Revenue growth for the 5 explicit years (all other drivers fixed, fade and terminal stages as in the
-    base case) at which the 3-stage DCF value today equals the market price."""
+    base case) at which the 3-stage DCF value today equals the market price. Without a valuation date the DCF is
+    valued at the FY0 year-end (full FY1, annual balance sheet)."""
     cfg = with_defaults(cfg)
-    bnet = bridge_net(fin)
+    bnet = bridge_net(fin, valuation_date)
+    stub = ntm_weight(fin, valuation_date) if valuation_date is not None else 1.0
     share = drivers.value("ronic_share", scenario)
 
     def value_at(growth: float) -> Optional[float]:
@@ -634,7 +689,8 @@ def reverse_dcf_growth(fin: CompanyFinancials, drivers: Drivers, scenario: str, 
         d2.overrides.pop("sales_growth", None)
         d2.paths.pop("sales_growth", None)  # one flat rate for all five years
         fc = run_forecast(fin, d2, scenario, cfg.get("forecast_years", 5))
-        return dcf_per_share(dcf_inputs(fc, d2, cfg), wacc, g, share, bnet, fin.shares_cr, ronic_override)
+        return dcf_per_share(dcf_inputs(fc, d2, cfg, stub=stub), wacc, g, share, bnet, fin.shares_cr,
+                             ronic_override)
 
     grid = [x / 100 for x in range(-30, 81)]
     vals = [value_at(gr) for gr in grid]

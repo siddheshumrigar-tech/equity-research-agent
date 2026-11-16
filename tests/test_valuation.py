@@ -182,13 +182,15 @@ def _value_at_growth(res, growth):
     fc = run_forecast(f, d2, "base")
     bridge = v.cash + v.investments - v.borrowings - v.minority_interest
     cfg = load_market_config()
-    return dcf_per_share(dcf_inputs(fc, d2, cfg), v.wacc, v.terminal_growth, d2.value("ronic_share"), bridge, v.shares_cr)
+    return dcf_per_share(dcf_inputs(fc, d2, cfg, stub=v.ntm_weight), v.wacc, v.terminal_growth,
+                         d2.value("ronic_share"), bridge, v.shares_cr)
 
 
 def test_reverse_dcf_solves_reachable_price(res_asian):
     v, f = res_asian.valuation, res_asian.fin
     price = _value_at_growth(res_asian, 0.10)
-    g = reverse_dcf_growth(f, res_asian.drivers, "base", v.wacc, v.terminal_growth, price)
+    g = reverse_dcf_growth(f, res_asian.drivers, "base", v.wacc, v.terminal_growth, price,
+                           valuation_date=date.fromisoformat(v.valuation_date))
     assert g == pytest.approx(0.10, abs=1e-4)
 
 

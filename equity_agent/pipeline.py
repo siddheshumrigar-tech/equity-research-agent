@@ -156,6 +156,8 @@ def summary_dict(res: RunResult) -> dict:
         },
         "valuation": {
             "valuation_date": v.valuation_date,
+            "fy1_share_after_valuation_date": round(v.ntm_weight, 6),
+            "bridge_balance_sheet": v.bridge_date,
             "wacc": round(v.wacc, 6),
             "cost_of_equity": round(v.ke, 6),
             "beta": round(v.beta, 4),
