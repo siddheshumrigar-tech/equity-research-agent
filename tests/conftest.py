@@ -36,6 +36,16 @@ def raw_asian(client):
 
 
 @pytest.fixture(scope="session")
+def raw_tcs(client):
+    return client.fetch_company("TCS")
+
+
+@pytest.fixture(scope="session")
+def raw_reliance(client):
+    return client.fetch_company("RELIANCE")
+
+
+@pytest.fixture(scope="session")
 def fin_tata(raw_tata):
     from equity_agent.financials import build_financials
 
@@ -47,6 +57,20 @@ def fin_asian(raw_asian):
     from equity_agent.financials import build_financials
 
     return build_financials(raw_asian)
+
+
+@pytest.fixture(scope="session")
+def fin_tcs(raw_tcs):
+    from equity_agent.financials import build_financials
+
+    return build_financials(raw_tcs)
+
+
+@pytest.fixture(scope="session")
+def fin_reliance(raw_reliance):
+    from equity_agent.financials import build_financials
+
+    return build_financials(raw_reliance)
 
 
 def _analyse(symbol):
@@ -63,6 +87,16 @@ def res_tata():
 @pytest.fixture(scope="session")
 def res_asian():
     return _analyse("ASIANPAINT")
+
+
+@pytest.fixture(scope="session")
+def res_tcs():
+    return _analyse("TCS")
+
+
+@pytest.fixture(scope="session")
+def res_reliance():
+    return _analyse("RELIANCE")
 
 
 @pytest.fixture(scope="session")
@@ -85,9 +119,32 @@ def built_asian(res_asian, out_dir):
 
 
 @pytest.fixture(scope="session")
-def recalc_tata(built_tata):
+def built_tcs(res_tcs, out_dir):
+    from equity_agent.pipeline import write_outputs
+
+    return write_outputs(res_tcs, out_dir / "tcs", make_pdf=True)
+
+
+@pytest.fixture(scope="session")
+def built_reliance(res_reliance, out_dir):
+    from equity_agent.pipeline import write_outputs
+
+    return write_outputs(res_reliance, out_dir / "reliance", make_pdf=True)
+
+
+def _recalc(built):
     import recalc
 
     if not recalc.available():
         pytest.skip("No recalculation engine (LibreOffice or the 'formulas' package) installed")
-    return recalc.recalc(built_tata.xlsx_path)
+    return recalc.recalc(built.xlsx_path)
+
+
+@pytest.fixture(scope="session")
+def recalc_tata(built_tata):
+    return _recalc(built_tata)
+
+
+@pytest.fixture(scope="session")
+def recalc_tcs(built_tcs):
+    return _recalc(built_tcs)
