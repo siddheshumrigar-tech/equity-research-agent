@@ -45,10 +45,17 @@ investor presentations, exchange filings), then industry and news sources. Then 
 * `revenue_build` in the same file (recommended): a bottom-up revenue forecast on the
   sector template named in the research pack (`revenue_build.detected_template`,
   `required_kpis`). Consumer: per segment `revenue_cr` history plus `volume_growth` and
-  `price_mix_growth` history and forecasts; growth = (1 + volume)(1 + price/mix) - 1. Each
-  KPI needs a `source`, at least 3 reported years (including the last one) and a value for
-  every forecast year; segments must add up to reported revenue in the last reported year
-  within 2%. The build replaces top-down growth (do not also override `sales_growth`).
+  `price_mix_growth` history and forecasts; growth = (1 + volume)(1 + price/mix) - 1.
+  IT services: per segment `revenue_cr`, `usd_revenue_mn` (history only; the build grows it
+  at cc growth + cross-currency) and `cc_growth`; once for the company, under
+  `revenue_build.company_kpis`, `cross_currency`, `usdinr` (average rate), `headcount` and
+  `revenue_per_employee_lakh` (history and forecasts); headcount x revenue per employee is a
+  cross-check (lint above 5%). Autos: per segment (domestic, exports) `revenue_cr`, `units`
+  and `revenue_per_unit_growth`. Any template: a segment with `"kind": "other"` (spares,
+  services) takes `revenue_cr` and sourced `revenue_growth` only. Each KPI needs a `source`,
+  at least 3 reported years (including the last one) and a value for every forecast year
+  unless marked history only; segments must add up to reported revenue in the last reported
+  year within 2%. The build replaces top-down growth (do not also override `sales_growth`).
   Without it the report says "Revenue build not provided; top-down growth used".
 
 Writing rules (enforced or linted by `--render`):

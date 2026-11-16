@@ -15,7 +15,15 @@ Schema::
          "kpis": {
            "revenue_cr":       {"history": {"FY24": 30300, "FY25": 28700, "FY26": 30100}, "source": {...}},
            "volume_growth":    {"history": {...}, "forecast": {"FY27": 0.07, ...}, "source": {...}},
-           "price_mix_growth": {"history": {...}, "forecast": {"FY27": 0.01, ...}, "source": {...}}}}]}
+           "price_mix_growth": {"history": {...}, "forecast": {"FY27": 0.01, ...}, "source": {...}}}},
+        {"name": "Other", "kind": "other",          # any template: sourced revenue growth only
+         "kpis": {"revenue_cr": {...}, "revenue_growth": {"history": {...}, "forecast": {...}, "source": {...}}}}],
+      "company_kpis": {...}}                        # templates with company-level KPIs (IT services)
+
+Templates: ``REGISTRY`` (IT services, autos, consumer, generic). A template's growth rule sees this year's and last
+year's KPI values (company KPIs merged in), so level KPIs (units, USD/INR) work; history-only KPIs with a ``project``
+rule (US$ revenue) are forecast by the build. ``CrossCheck`` compares a company-level revenue estimate with the build
+(a lint, not a block).
 
 Rules: every KPI carries a source; history covers at least ``MIN_HISTORY`` reported years including the last
 reported year (the base year); forecast KPIs cover every forecast year. The segments must add up to reported revenue
@@ -39,14 +47,34 @@ FALLBACK_WARNING = "Revenue build not provided; top-down growth used"
 _FY = re.compile(r"^FY(\d{2})E?$", re.I)
 
 
+UNIT_TEXT = {"cr": "Rs Cr", "pct": "decimal", "usd_mn": "US$ mn", "inr": "Rs per US$", "count": "number",
+             "lakh": "Rs lakh", "units": "units"}
+
+Vals = Dict[str, float]
+Cells = Dict[str, str]
+
+
 @dataclass(frozen=True)
 class KPI:
     key: str
     label: str
-    unit: str  # "cr" (Rs crore) or "pct" (decimal)
+    unit: str  # a key of UNIT_TEXT; "pct" values are decimals
     forecast: bool  # True: a value for every forecast year; False: history only (the level is forecast by the build)
     lo: float
     hi: float
+    # history-only KPI the build projects each forecast year from this year's and last year's KPI values
+    project: Optional[Callable[[Vals, Vals], float]] = None
+    excel_project: Optional[Callable[[Cells, Cells], str]] = None
+
+
+@dataclass(frozen=True)
+class CrossCheck:
+    """A company-level revenue estimate from other KPIs, compared with the build (lint above ``tolerance``)."""
+    label: str
+    implied: Callable[[Vals], float]  # implied revenue (Rs Cr) from one year's company KPI values
+    excel_implied: Callable[[Cells], str]
+    tolerance: float
+    text: str
 
 
 @dataclass(frozen=True)
@@ -56,30 +84,79 @@ class Template:
     description: str
     sectors: Tuple[str, ...]  # lower-case substrings of Screener's sector
     industries: Tuple[str, ...]  # lower-case substrings of Screener's industry
-    kpis: Tuple[KPI, ...]
-    growth: Optional[Callable[[Dict[str, float]], float]] = None  # segment growth from one year's KPI values
-    excel_growth: Optional[Callable[[Dict[str, str]], str]] = None  # the same as an Excel expression on KPI cells
+    kpis: Tuple[KPI, ...]  # per segment
+    # segment growth from this year's and last year's KPI values (company KPIs merged in; last year = the base year
+    # history in the first forecast year)
+    growth: Optional[Callable[[Vals, Vals], float]] = None
+    excel_growth: Optional[Callable[[Cells, Cells], str]] = None  # the same as an Excel expression on KPI cells
     formula_text: str = ""
+    company_kpis: Tuple[KPI, ...] = ()  # one set for the company (``revenue_build.company_kpis``)
+    cross_check: Optional[CrossCheck] = None
 
     @property
     def builds(self) -> bool:
         return self.growth is not None
 
     def kpi(self, key: str) -> KPI:
-        return next(k for k in self.kpis if k.key == key)
+        return next(k for k in self.kpis + self.company_kpis + OTHER.kpis if k.key == key)
+
+    def segment(self, kind: Optional[str]) -> "Template":
+        """The KPI set and growth rule for a segment: the template's own, or ``OTHER`` for ``"kind": "other"``."""
+        return OTHER if kind == "other" else self
 
 
 REVENUE = KPI("revenue_cr", "Revenue (₹ Cr)", "cr", False, 0.0, 1e9)
+_PCT = (-0.5, 1.0)
+
+# A segment outside the template's KPIs (spares and services at an automaker, say): sourced revenue growth only.
+OTHER = Template(
+    "other", "Other segment", "A segment the template's KPIs do not describe: sourced revenue growth",
+    sectors=(), industries=(), kpis=(REVENUE, KPI("revenue_growth", "Revenue growth", "pct", True, *_PCT)),
+    growth=lambda k, p: k["revenue_growth"], excel_growth=lambda c, p: c["revenue_growth"],
+    formula_text="revenue growth as sourced")
+
+_USD = KPI("usd_revenue_mn", "US$ revenue (mn)", "usd_mn", False, 0.0, 1e7,
+           project=lambda k, p: p["usd_revenue_mn"] * (1 + k["cc_growth"] + k["cross_currency"]),
+           excel_project=lambda c, p: f"{p['usd_revenue_mn']}*(1+{c['cc_growth']}+{c['cross_currency']})")
 
 REGISTRY: Dict[str, Template] = {
+    "it_services": Template(
+        "it_services", "IT services",
+        "Per segment: US$ revenue grown at constant-currency growth plus the company's cross-currency effect, "
+        "converted at USD/INR; headcount x revenue per employee as a cross-check",
+        sectors=("information technology",), industries=("software & consulting", "it enabled services"),
+        kpis=(REVENUE, _USD, KPI("cc_growth", "Constant-currency growth", "pct", True, *_PCT)),
+        company_kpis=(KPI("cross_currency", "Cross-currency effect", "pct", True, -0.2, 0.2),
+                      KPI("usdinr", "USD/INR (average)", "inr", True, 40.0, 200.0),
+                      KPI("headcount", "Headcount (average)", "count", True, 0.0, 1e8),
+                      KPI("revenue_per_employee_lakh", "Revenue per employee (₹ lakh)", "lakh", True, 0.0, 1e4)),
+        growth=lambda k, p: k["usd_revenue_mn"] * k["usdinr"] / (p["usd_revenue_mn"] * p["usdinr"]) - 1,
+        excel_growth=lambda c, p: (f"({c['usd_revenue_mn']}*{c['usdinr']})/({p['usd_revenue_mn']}*{p['usdinr']})"
+                                   "-1"),
+        formula_text="US$ revenue = last year x (1 + cc growth + cross-currency); revenue growth = (US$ revenue x "
+                     "USD/INR) / last year's - 1",
+        cross_check=CrossCheck(
+            "Headcount x revenue per employee (₹ Cr)",
+            implied=lambda k: k["headcount"] * k["revenue_per_employee_lakh"] / 100,
+            excel_implied=lambda c: f"{c['headcount']}*{c['revenue_per_employee_lakh']}/100",
+            tolerance=0.05, text="headcount x revenue per employee within 5% of build revenue")),
+    "autos": Template(
+        "autos", "Autos", "Per segment (domestic, exports): units sold x average revenue per unit, with growth in "
+                          "revenue per unit",
+        sectors=(), industries=("passenger cars", "2/3 wheelers", "commercial vehicles", "tractors"),
+        kpis=(REVENUE, KPI("units", "Units sold", "units", True, 0.0, 1e9),
+              KPI("revenue_per_unit_growth", "Revenue per unit growth", "pct", True, *_PCT)),
+        growth=lambda k, p: k["units"] / p["units"] * (1 + k["revenue_per_unit_growth"]) - 1,
+        excel_growth=lambda c, p: f"{c['units']}/{p['units']}*(1+{c['revenue_per_unit_growth']})-1",
+        formula_text="revenue growth = units / last year's units x (1 + revenue per unit growth) - 1"),
     "consumer": Template(
         "consumer", "Consumer", "Per segment: volume growth and price / mix growth",
         sectors=("fast moving consumer goods", "consumer durables"),
         industries=("paints", "personal care", "household", "packaged foods", "fmcg"),
-        kpis=(REVENUE, KPI("volume_growth", "Volume growth", "pct", True, -0.5, 1.0),
-              KPI("price_mix_growth", "Price / mix growth", "pct", True, -0.5, 1.0)),
-        growth=lambda k: (1 + k["volume_growth"]) * (1 + k["price_mix_growth"]) - 1,
-        excel_growth=lambda c: f"(1+{c['volume_growth']})*(1+{c['price_mix_growth']})-1",
+        kpis=(REVENUE, KPI("volume_growth", "Volume growth", "pct", True, *_PCT),
+              KPI("price_mix_growth", "Price / mix growth", "pct", True, *_PCT)),
+        growth=lambda k, p: (1 + k["volume_growth"]) * (1 + k["price_mix_growth"]) - 1,
+        excel_growth=lambda c, p: f"(1+{c['volume_growth']})*(1+{c['price_mix_growth']})-1",
         formula_text="revenue growth = (1 + volume growth) x (1 + price / mix growth) - 1"),
     "generic": Template(
         "generic", "Generic", "No segment KPIs: the top-down revenue-growth path is used", sectors=(), industries=(),
@@ -95,12 +172,24 @@ def detect_template(sector: str, industry: str) -> str:
     return "generic"
 
 
+def _kpi_info(k: KPI) -> dict:
+    return {"key": k.key, "label": k.label, "unit": UNIT_TEXT[k.unit], "history_years_min": MIN_HISTORY,
+            "forecast_every_year": k.forecast}
+
+
 def template_info(key: str) -> dict:
     """What the research pack tells the host agent about a template."""
     t = REGISTRY[key]
-    return {"key": t.key, "label": t.label, "description": t.description, "formula": t.formula_text,
-            "kpis": [{"key": k.key, "label": k.label, "unit": "Rs Cr" if k.unit == "cr" else "decimal",
-                      "history_years_min": MIN_HISTORY, "forecast_every_year": k.forecast} for k in t.kpis]}
+    out = {"key": t.key, "label": t.label, "description": t.description, "formula": t.formula_text,
+           "kpis": [_kpi_info(k) for k in t.kpis]}
+    if t.company_kpis:
+        out["company_kpis"] = [_kpi_info(k) for k in t.company_kpis]
+    if t.cross_check:
+        out["cross_check"] = t.cross_check.text
+    if t.builds:
+        out["other_segment"] = {"kind": "other", "description": OTHER.description,
+                                "kpis": [_kpi_info(k) for k in OTHER.kpis]}
+    return out
 
 
 def _fy(label) -> Optional[int]:
@@ -138,45 +227,65 @@ def validate_revenue_build(rb, source_errors: Callable[[object, str], List[str]]
         if not isinstance(s, dict) or not str(s.get("name", "")).strip():
             errs.append(f"{where}: name is required.")
             continue
-        kpis = s.get("kpis")
-        if not isinstance(kpis, dict) or not kpis:
-            errs.append(f"{where}: kpis must be an object of KPI entries.")
+        kind = s.get("kind")
+        if kind not in (None, "other"):
+            errs.append(f"{where}: kind must be 'other' or omitted.")
             continue
-        known = {k.key: k for k in t.kpis} if t else None
-        if known is not None:
-            for k in known:
-                if k not in kpis:
-                    errs.append(f"{where}: KPI '{k}' is required by the {t.key} template.")
-            for k in kpis:
-                if k not in known:
-                    errs.append(f"{where}: KPI '{k}' is not part of the {t.key} template "
-                                f"({', '.join(known)}).")
-        for k, e in kpis.items():
-            w = f"{where}.kpis.{k}"
-            if not isinstance(e, dict):
-                errs.append(f"{w}: must be an object with history / forecast / source.")
+        spec_t = OTHER if kind == "other" else t
+        errs += _kpi_errors(s.get("kpis"), spec_t, where,
+                            "an other segment" if kind == "other" else f"the {t.key} template" if t else "",
+                            source_errors)
+    co = rb.get("company_kpis")
+    if t is not None and t.company_kpis:
+        errs += _kpi_errors(co, t, "revenue_build.company_kpis", f"the {t.key} template", source_errors,
+                            company=True)
+    elif t is not None and co:
+        errs.append(f"revenue_build.company_kpis: the {t.key} template takes no company KPIs.")
+    elif t is None and co is not None:  # template detected at build time: structure only for now
+        errs += _kpi_errors(co, None, "revenue_build.company_kpis", "", source_errors)
+    return errs
+
+
+def _kpi_errors(kpis, t: Optional[Template], where: str, owner: str, source_errors, company: bool = False
+                ) -> List[str]:
+    """Checks one block of KPI entries (a segment's ``kpis`` or ``company_kpis``) against the template, when known."""
+    if not isinstance(kpis, dict) or not kpis:
+        return [f"{where}: {'company_kpis' if company else 'kpis'} must be an object of KPI entries."]
+    errs: List[str] = []
+    known = {k.key: k for k in (t.company_kpis if company else t.kpis)} if t else None
+    if known is not None:
+        for k in known:
+            if k not in kpis:
+                errs.append(f"{where}: KPI '{k}' is required by {owner}.")
+        for k in kpis:
+            if k not in known:
+                errs.append(f"{where}: KPI '{k}' is not part of {owner} ({', '.join(known)}).")
+    for k, e in kpis.items():
+        w = f"{where}.kpis.{k}" if not company else f"{where}.{k}"
+        if not isinstance(e, dict):
+            errs.append(f"{w}: must be an object with history / forecast / source.")
+            continue
+        spec = known.get(k) if known else None
+        hist = e.get("history") or {}
+        if not isinstance(hist, dict) or len(hist) < MIN_HISTORY:
+            errs.append(f"{w}: history needs at least {MIN_HISTORY} reported years.")
+        fc = e.get("forecast") or {}
+        if spec is not None and spec.forecast and not fc:
+            errs.append(f"{w}: forecast values are required for every forecast year.")
+        if spec is not None and not spec.forecast and fc:
+            errs.append(f"{w}: no forecast values (the build forecasts this KPI).")
+        for part, vals in (("history", hist), ("forecast", fc)):
+            if not isinstance(vals, dict):
                 continue
-            spec = known.get(k) if known else None
-            hist = e.get("history") or {}
-            if not isinstance(hist, dict) or len(hist) < MIN_HISTORY:
-                errs.append(f"{w}: history needs at least {MIN_HISTORY} reported years.")
-            fc = e.get("forecast") or {}
-            if spec is not None and spec.forecast and not fc:
-                errs.append(f"{w}: forecast values are required for every forecast year.")
-            if spec is not None and not spec.forecast and fc:
-                errs.append(f"{w}: no forecast values (the build forecasts this KPI).")
-            for part, vals in (("history", hist), ("forecast", fc)):
-                if not isinstance(vals, dict):
-                    continue
-                for lab, v in vals.items():
-                    if _fy(lab) is None:
-                        errs.append(f"{w}.{part}: year '{lab}' must look like FY26.")
-                    elif not isinstance(v, (int, float)) or isinstance(v, bool):
-                        errs.append(f"{w}.{part}.{lab}: value must be a number.")
-                    elif spec is not None and not spec.lo <= v <= spec.hi:
-                        errs.append(f"{w}.{part}.{lab}: {v!r} outside {spec.lo}..{spec.hi} "
-                                    "(percentages are decimals, e.g. 0.08).")
-            errs += source_errors(e.get("source"), w)
+            for lab, v in vals.items():
+                if _fy(lab) is None:
+                    errs.append(f"{w}.{part}: year '{lab}' must look like FY26.")
+                elif not isinstance(v, (int, float)) or isinstance(v, bool):
+                    errs.append(f"{w}.{part}.{lab}: value must be a number.")
+                elif spec is not None and not spec.lo <= v <= spec.hi:
+                    errs.append(f"{w}.{part}.{lab}: {v!r} outside {spec.lo}..{spec.hi} "
+                                "(percentages are decimals, e.g. 0.08).")
+        errs += source_errors(e.get("source"), w)
     return errs
 
 
@@ -187,10 +296,11 @@ def validate_revenue_build(rb, source_errors: Callable[[object, str], List[str]]
 class SegmentBuild:
     name: str
     history: Dict[str, Dict[int, float]]  # kpi -> {fiscal year: value}
-    forecast: Dict[str, List[float]]  # kpi -> value per forecast year
+    forecast: Dict[str, List[float]]  # kpi -> value per forecast year (projected KPIs included)
     sources: Dict[str, str]  # kpi -> source text
     revenue: List[float] = field(default_factory=list)  # forecast revenue per year
     growth: List[float] = field(default_factory=list)  # forecast revenue growth per year
+    kind: Optional[str] = None  # None = the template's KPIs; "other" = sourced revenue growth
 
 
 @dataclass
@@ -210,6 +320,9 @@ class RevenueBuild:
     lint: List[str] = field(default_factory=list)
     warnings: List[str] = field(default_factory=list)
     rationale: str = ""
+    company: Optional[SegmentBuild] = None  # company-level KPIs (template.company_kpis)
+    cross_implied: List[float] = field(default_factory=list)  # cross-check revenue per forecast year
+    cross_gap: List[float] = field(default_factory=list)  # cross-check / build revenue - 1 per forecast year
 
     @property
     def tpl(self) -> Template:
@@ -254,6 +367,7 @@ class RevenueBuild:
                 "growth": [round(x, 6) for x in self.growth],
                 "fy1_vs_quarter_anchor": (round(self.fy1_vs_quarters, 6) if self.fy1_vs_quarters is not None
                                           else None),
+                "cross_check_gap": [round(x, 6) for x in self.cross_gap] or None,
                 "lint": list(self.lint), "warning": None if self.provided else FALLBACK_WARNING}
 
 
@@ -278,12 +392,11 @@ def build_revenue(fin, raw: Optional[dict], labels: List[str], fy1_anchor=None) 
     base_year = fin.years[-1]
     reported = set(fin.years)
     want = [_fy(lab) for lab in labels]
-    segments: List[SegmentBuild] = []
-    for i, s in enumerate(raw["segments"]):
-        where = f"revenue_build.segments[{i}] ({s['name']})"
+
+    def read(name: str, kind: Optional[str], kpis: dict, specs: Tuple[KPI, ...], where: str) -> SegmentBuild:
         hist, fcst, srcs = {}, {}, {}
-        for spec in tpl.kpis:
-            e = s["kpis"][spec.key]
+        for spec in specs:
+            e = kpis[spec.key]
             h = {_fy(lab): float(v) for lab, v in (e.get("history") or {}).items()}
             bad = sorted(y for y in h if y not in reported)
             if bad:
@@ -303,12 +416,17 @@ def build_revenue(fin, raw: Optional[dict], labels: List[str], fy1_anchor=None) 
                 if missing:
                     errs.append(f"{where}.{spec.key}: forecast missing {', '.join(missing)}.")
                 fcst[spec.key] = [f.get(y, 0.0) for y in want]
-        segments.append(SegmentBuild(s["name"], hist, fcst, srcs))
+        return SegmentBuild(name, hist, fcst, srcs, kind=kind)
+
+    segments = [read(s["name"], s.get("kind"), s["kpis"], tpl.segment(s.get("kind")).kpis,
+                     f"revenue_build.segments[{i}] ({s['name']})") for i, s in enumerate(raw["segments"])]
+    company = (read("Company", None, raw["company_kpis"], tpl.company_kpis, "revenue_build.company_kpis")
+               if tpl.company_kpis else None)
     if errs:
         raise InputValidationError("analyst_inputs.json failed validation:\n  - " + "\n  - ".join(errs))
 
     rb = RevenueBuild(template=key, detected=detected, provided=True, segments=segments, base_year=base_year,
-                      labels=list(labels), rationale=str(raw.get("rationale", "")))
+                      labels=list(labels), rationale=str(raw.get("rationale", "")), company=company)
     rb.hist_years = [y for y in fin.years if rb.segment_total(y) is not None]
     rb.reported_base = float(fin.lines["sales"][-1])
     rb.segment_total_base = rb.segment_total(base_year)
@@ -321,10 +439,30 @@ def build_revenue(fin, raw: Optional[dict], labels: List[str], fy1_anchor=None) 
             f"(limit {BASE_YEAR_TOLERANCE:.0%}).")
 
     # forecast: each segment compounds its template growth; the reconciling item keeps its base-year share
+    def year_vals(sb: Optional[SegmentBuild], t: int) -> Vals:
+        """KPI values in forecast year t (t = -1: the base year)."""
+        if sb is None:
+            return {}
+        if t < 0:
+            return {k: h[base_year] for k, h in sb.history.items()}
+        return {k: v[t] for k, v in sb.forecast.items() if t < len(v)}  # projected KPIs: up to last year
+
     for s in segments:
+        st = tpl.segment(s.kind)
         prev = s.history["revenue_cr"][base_year]
         for t in range(len(labels)):
-            g = tpl.growth({k: v[t] for k, v in s.forecast.items()})
+            last = {**year_vals(company, t - 1), **year_vals(s, t - 1)}
+            cur = {**year_vals(company, t), **year_vals(s, t)}
+            try:
+                for spec in st.kpis:
+                    if spec.project is not None:
+                        cur[spec.key] = spec.project(cur, last)
+                        s.forecast.setdefault(spec.key, []).append(cur[spec.key])
+                g = st.growth(cur, last)
+            except ZeroDivisionError:
+                raise InputValidationError(
+                    f"analyst_inputs.json failed validation:\n  - revenue_build.segments ({s.name}): a KPI the "
+                    f"growth formula divides by is zero in {labels[t - 1] if t else f'FY{base_year % 100:02d}'}.")
             prev = prev * (1 + g)
             s.growth.append(g)
             s.revenue.append(prev)
@@ -335,6 +473,15 @@ def build_revenue(fin, raw: Optional[dict], labels: List[str], fy1_anchor=None) 
         rb.revenue.append(cons)
         rb.growth.append(cons / cons_prev - 1 if cons_prev else 0.0)
         cons_prev = cons
+
+    xc = tpl.cross_check
+    if xc is not None and company is not None:
+        rb.cross_implied = [xc.implied(year_vals(company, t)) for t in range(len(labels))]
+        rb.cross_gap = [x / r - 1 for x, r in zip(rb.cross_implied, rb.revenue)]
+        off = [f"{lab} {g:+.1%}" for lab, g in zip(labels, rb.cross_gap) if abs(g) > xc.tolerance]
+        if off:
+            rb.lint.append(f"Revenue build cross-check: {xc.label.split(' (')[0].lower()} differs from build revenue "
+                           f"by more than {xc.tolerance:.0%} ({', '.join(off)}); the build is used.")
 
     if fy1_anchor is not None:
         rb.fy1_quarters = float(fy1_anchor.sales)

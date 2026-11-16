@@ -162,7 +162,11 @@ class AnalystInputs:
         for s in self.segments:
             out.append({"item": f"Segment: {s.get('name')}", "value": s.get("revenue_share"), "model": None,
                         "rationale": f"{s.get('period', '')} revenue share", "source": source_text(s["source"])})
-        for s in (self.revenue_build or {}).get("segments") or []:
+        rb = self.revenue_build or {}
+        blocks = list(rb.get("segments") or [])
+        if rb.get("company_kpis"):
+            blocks.append({"name": "company", "kpis": rb["company_kpis"]})
+        for s in blocks:
             for k, e in s["kpis"].items():
                 fc = list((e.get("forecast") or {}).items())
                 hist = list((e.get("history") or {}).items())

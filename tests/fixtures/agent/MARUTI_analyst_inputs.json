@@ -1,0 +1,166 @@
+{
+ "symbol": "MARUTI",
+ "prepared_by": "Test fixture (sample data, not research)",
+ "as_of": "2026-11-16",
+ "revenue_build": {
+  "template": "autos",
+  "rationale": "Sample domestic / export split for tests; not sourced research.",
+  "segments": [
+   {
+    "name": "Domestic vehicles",
+    "kpis": {
+     "revenue_cr": {
+      "history": {
+       "FY24": 118000,
+       "FY25": 124000,
+       "FY26": 148000
+      },
+      "source": {
+       "type": "annual_report",
+       "title": "Sample data for tests (not research)",
+       "document": "AR FY26 segment note (sample)",
+       "date": "2026-11-01"
+      }
+     },
+     "units": {
+      "history": {
+       "FY24": 1793000,
+       "FY25": 1765000,
+       "FY26": 1950000
+      },
+      "forecast": {
+       "FY27": 2030000,
+       "FY28": 2130000,
+       "FY29": 2240000,
+       "FY30": 2350000,
+       "FY31": 2460000
+      },
+      "source": {
+       "type": "exchange_filing",
+       "title": "Sample data for tests (not research)",
+       "document": "Monthly sales releases (sample)",
+       "date": "2026-11-01"
+      }
+     },
+     "revenue_per_unit_growth": {
+      "history": {
+       "FY24": 0.08,
+       "FY25": 0.07,
+       "FY26": 0.08
+      },
+      "forecast": {
+       "FY27": 0.03,
+       "FY28": 0.03,
+       "FY29": 0.03,
+       "FY30": 0.03,
+       "FY31": 0.03
+      },
+      "source": {
+       "type": "concall",
+       "title": "Sample data for tests (not research)",
+       "document": "Q2 FY27 call (sample)",
+       "date": "2026-11-01"
+      }
+     }
+    }
+   },
+   {
+    "name": "Export vehicles",
+    "kpis": {
+     "revenue_cr": {
+      "history": {
+       "FY24": 12000,
+       "FY25": 15500,
+       "FY26": 19500
+      },
+      "source": {
+       "type": "annual_report",
+       "title": "Sample data for tests (not research)",
+       "document": "AR FY26 segment note (sample)",
+       "date": "2026-11-01"
+      }
+     },
+     "units": {
+      "history": {
+       "FY24": 283000,
+       "FY25": 332000,
+       "FY26": 395000
+      },
+      "forecast": {
+       "FY27": 440000,
+       "FY28": 480000,
+       "FY29": 520000,
+       "FY30": 560000,
+       "FY31": 600000
+      },
+      "source": {
+       "type": "exchange_filing",
+       "title": "Sample data for tests (not research)",
+       "document": "Monthly sales releases (sample)",
+       "date": "2026-11-01"
+      }
+     },
+     "revenue_per_unit_growth": {
+      "history": {
+       "FY24": 0.05,
+       "FY25": 0.1,
+       "FY26": 0.06
+      },
+      "forecast": {
+       "FY27": 0.03,
+       "FY28": 0.03,
+       "FY29": 0.03,
+       "FY30": 0.03,
+       "FY31": 0.03
+      },
+      "source": {
+       "type": "concall",
+       "title": "Sample data for tests (not research)",
+       "document": "Q2 FY27 call (sample)",
+       "date": "2026-11-01"
+      }
+     }
+    }
+   },
+   {
+    "name": "Spares and other operating revenue",
+    "kind": "other",
+    "kpis": {
+     "revenue_cr": {
+      "history": {
+       "FY24": 11858,
+       "FY25": 13413,
+       "FY26": 15000
+      },
+      "source": {
+       "type": "annual_report",
+       "title": "Sample data for tests (not research)",
+       "document": "AR FY26 segment note (sample)",
+       "date": "2026-11-01"
+      }
+     },
+     "revenue_growth": {
+      "history": {
+       "FY24": 0.09,
+       "FY25": 0.13,
+       "FY26": 0.12
+      },
+      "forecast": {
+       "FY27": 0.1,
+       "FY28": 0.09,
+       "FY29": 0.09,
+       "FY30": 0.08,
+       "FY31": 0.08
+      },
+      "source": {
+       "type": "concall",
+       "title": "Sample data for tests (not research)",
+       "document": "Q2 FY27 call (sample)",
+       "date": "2026-11-01"
+      }
+     }
+    }
+   }
+  ]
+ }
+}

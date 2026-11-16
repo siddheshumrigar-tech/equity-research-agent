@@ -112,7 +112,7 @@ def test_base_year_gap_above_two_percent_rejected(fin_asian):
 def test_detection():
     assert detect_template("Consumer Durables", "Paints") == "consumer"
     assert detect_template("Fast Moving Consumer Goods", "Diversified FMCG") == "consumer"
-    assert detect_template("Information Technology", "Computers - Software & Consulting") == "generic"
+    assert detect_template("Oil, Gas & Consumable Fuels", "Refineries & Marketing") == "generic"
 
 
 def test_detected_template_used_when_template_omitted(fin_asian):
@@ -184,8 +184,8 @@ def test_summary_and_research_pack(res_asian_rb, res_tcs):
     assert s["provided"] and s["template"] == "consumer" and s["warning"] is None
     assert FALLBACK_WARNING not in " ".join(res_asian_rb.warnings)
     pack = build_research_pack(res_tcs)["revenue_build"]
-    assert pack["provided"] is False and pack["detected_template"] == "generic"
-    assert {t["key"] for t in pack["templates"]} >= {"consumer", "generic"}
+    assert pack["provided"] is False and pack["detected_template"] == "it_services"
+    assert {t["key"] for t in pack["templates"]} >= {"it_services", "autos", "consumer", "generic"}
 
 
 def test_fallback_warning_in_summary_and_pdf(built_asian):

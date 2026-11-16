@@ -49,16 +49,24 @@ def revenue_build_block(r: R) -> list:
         a, b = series.get(y - 1), series.get(y)
         return b / a - 1 if a and b is not None else None
 
+    def kpi_fmt(kpi):
+        if kpi.unit == "pct":
+            return fmt_pct
+        return (lambda v: fmt_num(v, 1)) if kpi.unit in ("inr", "lakh") else fmt_num
+
+    def kpi_rows(sb, specs, indent="  "):
+        for kpi in specs:
+            if kpi.key != "revenue_cr":
+                rows.append(row_cells(r, f"{indent}{kpi.label}", [sb.history[kpi.key].get(y) for y in hist]
+                                      + sb.forecast.get(kpi.key, []), kpi_fmt(kpi)))
+
+    if rb.company is not None:
+        kpi_rows(rb.company, tpl.company_kpis, indent="")
     for s in rb.segments:
         rev = s.history["revenue_cr"]
         rows.append(row_cells(r, s.name, [rev.get(y) for y in hist] + s.revenue, fmt_num, bold=True))
         rows.append(row_cells(r, "  Revenue growth", [growth_hist(rev, y) for y in hist] + s.growth, fmt_pct))
-        for kpi in tpl.kpis:
-            if kpi.key == "revenue_cr":
-                continue
-            f = fmt_pct if kpi.unit == "pct" else fmt_num
-            rows.append(row_cells(r, f"  {kpi.label}", [s.history[kpi.key].get(y) for y in hist]
-                                  + s.forecast.get(kpi.key, []), f))
+        kpi_rows(s, tpl.segment(s.kind).kpis)
     seg_total = [rb.segment_total(y) for y in hist] + [sum(s.revenue[t] for s in rb.segments)
                                                        for t in range(len(fc.years))]
     sales = dict(zip(fin.years, fin.lines["sales"]))
@@ -69,6 +77,14 @@ def revenue_build_block(r: R) -> list:
     rows.append(row_cells(r, "Reconciling item", recon, fmt_num))
     rows.append(row_cells(r, "Revenue, base case", cons, fmt_num, bold=True))
     rows.append(row_cells(r, "  Revenue growth", [growth_hist(sales, y) for y in hist] + rb.growth, fmt_pct))
+    xc = tpl.cross_check
+    if xc is not None and rb.cross_implied:
+        co = rb.company.history
+        imp_h = [xc.implied({k: h[y] for k, h in co.items()}) if all(y in h for h in co.values()) else None
+                 for y in hist]
+        rows.append(row_cells(r, xc.label, imp_h + rb.cross_implied, fmt_num))
+        rows.append(row_cells(r, "  vs build revenue", [x / sales[y] - 1 if x is not None else None
+                                                        for x, y in zip(imp_h, hist)] + rb.cross_gap, fmt_pct))
     w = CONTENT_W
     lw = w * 0.28
     t = data_table(r.theme, rows, [lw] + [(w - lw) / len(heads)] * len(heads),
@@ -76,6 +92,10 @@ def revenue_build_block(r: R) -> list:
     note = (f"analyst_inputs.json (segment KPIs, each sourced), Screener.in (reported revenue). {tpl.formula_text}. "
             f"The reconciling item ({rb.base_gap:+.1%} of FY{rb.base_year % 100:02d} revenue) keeps its base-year share "
             "of the segments. Bull / bear add the scenario growth offset to the base-case growth.")
+    if any(s.kind == "other" for s in rb.segments):
+        note += " Segments outside the template's KPIs carry sourced revenue growth."
+    if xc is not None and rb.cross_implied:
+        note += f" Cross-check: {xc.text}."
     if rb.lint:
         note += " " + " ".join(rb.lint)
     return [r.ex.make(f"Revenue build by segment ({tpl.label.lower()} template)", t, note)]

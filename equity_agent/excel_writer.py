@@ -282,13 +282,18 @@ def rb_provided(ctx: Ctx) -> bool:
 
 
 def _rb_keys(rb) -> List:
-    keys: List = [("h_seg",)]
+    keys: List = []
+    if rb.tpl.company_kpis:
+        keys += [("h_co",)] + [f"c_{k.key}" for k in rb.tpl.company_kpis] + [None]
+    keys += [("h_seg",)]
     for j, s in enumerate(rb.segments):
         keys += [(f"s{j}_head",), f"s{j}_rev", f"s{j}_growth"]
-        keys += [f"s{j}_{k.key}" for k in rb.tpl.kpis if k.key != "revenue_cr"]
+        keys += [f"s{j}_{k.key}" for k in rb.tpl.segment(s.kind).kpis if k.key != "revenue_cr"]
         keys += [f"s{j}_share", None]
     keys += [("h_total",), "seg_total", "reported", "recon", "recon_pct", "cons", "cons_growth", None,
              ("h_scen",), "offset", "scen_rev", "scen_growth", None, ("h_check",), "gap", "fy1_q"]
+    if rb.tpl.cross_check is not None:
+        keys += ["xc_implied", "xc_gap"]
     return keys
 
 
@@ -790,7 +795,9 @@ def write_revenue_build(wb, ctx: Ctx):
         lines = [f"Template for this company ({fin.sector} / {fin.industry}): {detected.label}. {detected.description}."]
         if detected.builds:
             lines.append(f"Formula: {detected.formula_text}. KPIs per segment (each sourced, >= 3 reported years plus "
-                         f"every forecast year): " + ", ".join(k.label for k in detected.kpis) + ".")
+                         f"every forecast year): " + ", ".join(k.label for k in detected.kpis) + "."
+                         + (" Company KPIs: " + ", ".join(k.label for k in detected.company_kpis) + "."
+                            if detected.company_kpis else ""))
         lines.append("Supply analyst_inputs.revenue_build to replace the top-down path (see the research pack).")
         for j, text in enumerate(lines, 4):
             ws.cell(j, 1, text)
@@ -820,10 +827,33 @@ def write_revenue_build(wb, ctx: Ctx):
         if note:
             a.comment = Comment(note, "equity-research-agent")
 
+    fmt_of = lambda kpi: {"pct": F_PCT, "inr": F_EPS, "lakh": F_EPS}.get(kpi.unit, F_NUM)
+
+    def kpi_rows(sb, specs, key_of, indent="  "):
+        """Reported (blue) and sourced forecast (orange) KPI values; projected KPIs are formulas (below)."""
+        for kpi in specs:
+            if kpi.key == "revenue_cr":
+                continue
+            label(key_of(kpi.key), f"{indent}{kpi.label}" + (" %" if kpi.unit == "pct" else ""),
+                  note=f"Source: {sb.sources[kpi.key]}")
+            for y, v in sb.history[kpi.key].items():
+                put(key_of(kpi.key), col_of[y], v, fmt_of(kpi))
+            if kpi.project is None:
+                for t, v in enumerate(sb.forecast.get(kpi.key, [])):
+                    put(key_of(kpi.key), n + t, v, fmt_of(kpi), fill=OVERRIDE_FILL)
+
+    co_cells = lambda i: {}
+    if tpl.company_kpis:
+        _section(ws, R["h_co"], "Company KPIs (one set for all segments)", pal, width)
+        kpi_rows(rb.company, tpl.company_kpis, lambda key: f"c_{key}", indent="")
+        co_cells = lambda i: {kpi.key: f"{c(i)}{R['c_' + kpi.key]}" for kpi in tpl.company_kpis}
+
     _section(ws, R["h_seg"], f"Segment build: {tpl.formula_text}", pal, width)
     for j, s in enumerate(rb.segments):
         k = lambda key: f"s{j}_{key}"
-        ws.cell(R[k("head")], 1, s.name).font = Font(bold=True, color=pal.dark)
+        st = tpl.segment(s.kind)
+        ws.cell(R[k("head")], 1, s.name + (f" ({st.formula_text})" if s.kind else "")).font = Font(
+            bold=True, color=pal.dark)
         rev, gr = R[k("rev")], R[k("growth")]
         label(k("rev"), "  Revenue (₹ Cr)", True, f"Source: {s.sources['revenue_cr']}")
         label(k("growth"), "  Revenue growth %")
@@ -833,19 +863,14 @@ def write_revenue_build(wb, ctx: Ctx):
             put(k("rev"), i, v, bold=True)
             if y - 1 in hist:
                 put(k("growth"), i, f"={c(i)}{rev}/{c(i - 1)}{rev}-1", F_PCT)
-        for kpi in tpl.kpis:
-            if kpi.key == "revenue_cr":
-                continue
-            label(k(kpi.key), f"  {kpi.label}" + (" %" if kpi.unit == "pct" else ""),
-                  note=f"Source: {s.sources[kpi.key]}")
-            fmt = F_PCT if kpi.unit == "pct" else F_NUM
-            for y, v in s.history[kpi.key].items():
-                put(k(kpi.key), col_of[y], v, fmt)
-            for t, v in enumerate(s.forecast.get(kpi.key, [])):
-                put(k(kpi.key), n + t, v, fmt, fill=OVERRIDE_FILL)
-        cells = lambda i: {kpi.key: f"{c(i)}{R[k(kpi.key)]}" for kpi in tpl.kpis if kpi.key != "revenue_cr"}
+        kpi_rows(s, st.kpis, k)
+        cells = lambda i: {**co_cells(i), **{kpi.key: f"{c(i)}{R[k(kpi.key)]}" for kpi in st.kpis
+                                             if kpi.key != "revenue_cr"}}
         for i in fc_cols:
-            put(k("growth"), i, "=" + tpl.excel_growth(cells(i)), F_PCT)
+            for kpi in st.kpis:
+                if kpi.project is not None:
+                    put(k(kpi.key), i, "=" + kpi.excel_project(cells(i), cells(i - 1)), fmt_of(kpi))
+            put(k("growth"), i, "=" + st.excel_growth(cells(i), cells(i - 1)), F_PCT)
             put(k("rev"), i, f"={c(i - 1)}{rev}*(1+{c(i)}{gr})", bold=True)
         label(k("share"), "  Share of segment total")
         for i in hist_cols + list(fc_cols):
@@ -888,6 +913,14 @@ def write_revenue_build(wb, ctx: Ctx):
         label("fy1_q", f"{ctx.forecast.year_labels[0]} revenue: build vs reported quarters + remaining quarters "
                        f"(lint above {FY1_LINT:.0%}; the build is used)")
         put("fy1_q", n, f"={c(n)}{R['cons']}/{q_cell('fy1_sales')}-1", F_PCT)
+    xc = tpl.cross_check
+    if xc is not None:
+        label("xc_implied", xc.label)
+        label("xc_gap", f"  Cross-check / build revenue - 1 (lint above {xc.tolerance:.0%})")
+        co_hist = [col_of[y] for y in rb.hist_years if all(y in h for h in rb.company.history.values())]
+        for i in co_hist + list(fc_cols):
+            put("xc_implied", i, "=" + xc.excel_implied(co_cells(i)))
+            put("xc_gap", i, f"={c(i)}{R['xc_implied']}/{c(i)}{R['cons']}-1", F_PCT)
     ws.freeze_panes = "B5"
 
 

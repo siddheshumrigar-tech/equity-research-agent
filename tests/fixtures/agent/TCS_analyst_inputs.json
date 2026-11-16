@@ -1,0 +1,195 @@
+{
+ "symbol": "TCS",
+ "prepared_by": "Test fixture (sample data, not research)",
+ "as_of": "2026-11-16",
+ "revenue_build": {
+  "template": "it_services",
+  "rationale": "Sample vertical split for tests; not sourced research.",
+  "segments": [
+   {
+    "name": "BFSI",
+    "kpis": {
+     "revenue_cr": {
+      "history": {
+       "FY24": 77086,
+       "FY25": 81704,
+       "FY26": 84700
+      },
+      "source": {
+       "type": "annual_report",
+       "title": "Sample data for tests (not research)",
+       "document": "AR FY26 segment note (sample)",
+       "date": "2026-11-01"
+      }
+     },
+     "usd_revenue_mn": {
+      "history": {
+       "FY24": 9310,
+       "FY25": 9658,
+       "FY26": 9792
+      },
+      "source": {
+       "type": "annual_report",
+       "title": "Sample data for tests (not research)",
+       "document": "AR FY26 segment note (sample)",
+       "date": "2026-11-01"
+      }
+     },
+     "cc_growth": {
+      "history": {
+       "FY24": 0.03,
+       "FY25": 0.025,
+       "FY26": 0.02
+      },
+      "forecast": {
+       "FY27": 0.04,
+       "FY28": 0.05,
+       "FY29": 0.06,
+       "FY30": 0.06,
+       "FY31": 0.06
+      },
+      "source": {
+       "type": "concall",
+       "title": "Sample data for tests (not research)",
+       "document": "Q2 FY27 call (sample)",
+       "date": "2026-11-01"
+      }
+     }
+    }
+   },
+   {
+    "name": "Other verticals",
+    "kpis": {
+     "revenue_cr": {
+      "history": {
+       "FY24": 163807,
+       "FY25": 173620,
+       "FY26": 180000
+      },
+      "source": {
+       "type": "annual_report",
+       "title": "Sample data for tests (not research)",
+       "document": "AR FY26 segment note (sample)",
+       "date": "2026-11-01"
+      }
+     },
+     "usd_revenue_mn": {
+      "history": {
+       "FY24": 19783,
+       "FY25": 20522,
+       "FY26": 20809
+      },
+      "source": {
+       "type": "annual_report",
+       "title": "Sample data for tests (not research)",
+       "document": "AR FY26 segment note (sample)",
+       "date": "2026-11-01"
+      }
+     },
+     "cc_growth": {
+      "history": {
+       "FY24": 0.045,
+       "FY25": 0.04,
+       "FY26": 0.03
+      },
+      "forecast": {
+       "FY27": 0.05,
+       "FY28": 0.06,
+       "FY29": 0.07,
+       "FY30": 0.07,
+       "FY31": 0.07
+      },
+      "source": {
+       "type": "concall",
+       "title": "Sample data for tests (not research)",
+       "document": "Q2 FY27 call (sample)",
+       "date": "2026-11-01"
+      }
+     }
+    }
+   }
+  ],
+  "company_kpis": {
+   "cross_currency": {
+    "history": {
+     "FY24": 0.0,
+     "FY25": -0.005,
+     "FY26": 0.005
+    },
+    "forecast": {
+     "FY27": 0.002,
+     "FY28": 0.0,
+     "FY29": 0.0,
+     "FY30": 0.0,
+     "FY31": 0.0
+    },
+    "source": {
+     "type": "concall",
+     "title": "Sample data for tests (not research)",
+     "document": "Q2 FY27 call (sample)",
+     "date": "2026-11-01"
+    }
+   },
+   "usdinr": {
+    "history": {
+     "FY24": 82.8,
+     "FY25": 84.6,
+     "FY26": 86.5
+    },
+    "forecast": {
+     "FY27": 88.0,
+     "FY28": 89.5,
+     "FY29": 91.0,
+     "FY30": 92.5,
+     "FY31": 94.0
+    },
+    "source": {
+     "type": "other",
+     "title": "Sample data for tests (not research)",
+     "document": "RBI reference rate, sample path",
+     "date": "2026-11-01"
+    }
+   },
+   "headcount": {
+    "history": {
+     "FY24": 601546,
+     "FY25": 607979,
+     "FY26": 600000
+    },
+    "forecast": {
+     "FY27": 610000,
+     "FY28": 625000,
+     "FY29": 645000,
+     "FY30": 668000,
+     "FY31": 690000
+    },
+    "source": {
+     "type": "investor_presentation",
+     "title": "Sample data for tests (not research)",
+     "document": "Q2 FY27 fact sheet (sample)",
+     "date": "2026-11-01"
+    }
+   },
+   "revenue_per_employee_lakh": {
+    "history": {
+     "FY24": 40.05,
+     "FY25": 42.0,
+     "FY26": 44.5
+    },
+    "forecast": {
+     "FY27": 46.7,
+     "FY28": 49.0,
+     "FY29": 51.5,
+     "FY30": 53.9,
+     "FY31": 56.6
+    },
+    "source": {
+     "type": "other",
+     "title": "Sample data for tests (not research)",
+     "document": "Revenue / headcount (sample)",
+     "date": "2026-11-01"
+    }
+   }
+  }
+ }
+}
