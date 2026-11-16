@@ -117,11 +117,12 @@ def build_calc(wb, ctx: Ctx) -> CalcLayout:
         ws.cell(lay.margins + k, 2, f"={_lookup(ctx, S_IS, key, cur)}").number_format = '0.0%'
 
     ws.cell(lay.pie - 1, 1, "Where revenue goes (selected year, negatives shown as 0)").font = Font(bold=True)
-    for k, (label, key) in enumerate((("COGS", "cogs"), ("Operating expenses", "opex"), ("Depreciation", "depreciation"),
-                                      ("Interest", "interest"), ("Tax", "tax"), ("Minority & other", "minority_other"),
-                                      ("Net profit", "net_profit"))):
+    for k, (label, key, sign) in enumerate((("COGS", "cogs", ""), ("Operating expenses", "opex", ""),
+                                            ("Depreciation", "depreciation", ""), ("Interest", "interest", ""),
+                                            ("Tax", "tax", ""), ("Minority share", "minority_share", "-"),
+                                            ("Attributable profit", "profit_attributable", ""))):
         ws.cell(lay.pie + k, 1, label)
-        ws.cell(lay.pie + k, 2, f"=MAX(0,{_lookup(ctx, S_IS, key, cur)})")
+        ws.cell(lay.pie + k, 2, f"=MAX(0,{sign}{_lookup(ctx, S_IS, key, cur)})")
 
     ws.cell(lay.items - 1, 1, "Expense breakup (₹ Cr, selected year)").font = Font(bold=True)
     for k, it in enumerate(fin.expense_items):

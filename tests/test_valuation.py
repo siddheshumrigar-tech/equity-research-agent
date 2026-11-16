@@ -118,13 +118,23 @@ def test_valuation_consistency(res_tata):
 def test_relative_methods(res_tata):
     v, fc = res_tata.valuation, res_tata.forecast
     w = v.ntm_weight
-    eps = (w * fc.lines["net_profit"][0] + (1 - w) * fc.lines["net_profit"][1]) / v.shares_cr
+    F = fc.lines
+    eps = (w * F["profit_attributable"][0] + (1 - w) * F["profit_attributable"][1]) / v.shares_cr
     assert v.ntm_eps == pytest.approx(eps)
     assert v.pe_value == pytest.approx(v.pe_mean * eps)
     assert v.pe_low < v.pe_value < v.pe_high
     assert v.peer_ev_ebitda == pytest.approx(res_tata.peers.median("ev_ebitda"))
     bridge = v.cash + v.investments - v.borrowings - v.minority_interest
     assert v.ev_ebitda_value == pytest.approx((v.peer_ev_ebitda * v.ntm_ebitda + bridge) / v.shares_cr)
+
+
+def test_pe_uses_attributable_profit(res_reliance):
+    v, F = res_reliance.valuation, res_reliance.forecast.lines
+    w = v.ntm_weight
+    attrib = (w * F["profit_attributable"][0] + (1 - w) * F["profit_attributable"][1]) / v.shares_cr
+    pat = (w * F["net_profit"][0] + (1 - w) * F["net_profit"][1]) / v.shares_cr
+    assert v.ntm_eps == pytest.approx(attrib)
+    assert attrib < pat * 0.98  # minorities excluded from EPS
 
 
 def test_historical_pe_uses_traded_prices_and_year_share_count(fin_tata, res_tata):

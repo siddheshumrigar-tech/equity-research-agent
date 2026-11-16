@@ -84,7 +84,8 @@ def _key_financials(r: R, width: float):
     heads = [m["labels"][i] for i in idx]
     rows = [[r.P(f"YE {r.res.fin.period_labels[-1][:3]} ({RS} Cr)", "thl")] + [r.P(h, "th") for h in heads]]
     spec = [("Revenue", "sales", fmt_num), ("  growth", "sales_growth", lambda x: fmt_pct(x, 1, True)),
-            ("EBITDA", "ebitda", fmt_num), ("  margin", "ebitda_margin", fmt_pct), ("Net profit", "net_profit", fmt_num),
+            ("EBITDA", "ebitda", fmt_num), ("  margin", "ebitda_margin", fmt_pct),
+            ("Attrib. profit", "profit_attributable", fmt_num),
             (f"EPS ({RS})", "eps", lambda x: fmt_num(x, 2)), ("  growth", "eps_growth", lambda x: fmt_pct(x, 1, True)),
             ("P/E (x)", "pe", fmt_x), ("EV/EBITDA (x)", "ev_ebitda", fmt_x), ("P/B (x)", "pb", fmt_x),
             ("ROE", "roe", fmt_pct), ("Dividend yield", "div_yield", fmt_pct)]

@@ -46,15 +46,42 @@ def test_scenario_offsets(fin_asian):
     assert d.items["ronic_share"].bull > d.items["ronic_share"].base > d.items["ronic_share"].bear
 
 
-def test_minority_share_forecast(fin_asian):
-    d = build_drivers(fin_asian)
-    L = fin_asian.lines
-    exp = statistics.mean(L["minority_other"][k] / (L["pbt"][k] - L["tax"][k]) for k in (-3, -2, -1))
-    assert d.value("minority_pct") == pytest.approx(exp)
-    fc = run_forecast(fin_asian, d, "base")
-    for p, t, m, n in zip(fc.lines["pbt"], fc.lines["tax"], fc.lines["minority_other"], fc.lines["net_profit"]):
-        assert m == pytest.approx((p - t) * d.value("minority_pct"))
-        assert n == pytest.approx(p - t - m)
+def test_minority_share_forecast(fin_asian, fin_reliance):
+    for fin in (fin_asian, fin_reliance):
+        d = build_drivers(fin)
+        L = fin.lines
+        exp = statistics.mean(-L["minority_share"][k] / L["net_profit"][k] for k in (-3, -2, -1))
+        assert d.value("minority_pct") == pytest.approx(exp)
+        fc = run_forecast(fin, d, "base")
+        F = fc.lines
+        for k in range(len(fc.years)):
+            pat = F["pbt"][k] - F["tax"][k]
+            assert F["net_profit"][k] == pytest.approx(pat)
+            assert F["minority_share"][k] == pytest.approx(-pat * d.value("minority_pct"))
+            assert F["profit_attributable"][k] == pytest.approx(pat + F["minority_share"][k])
+            assert F["adjusted_pat"][k] == pytest.approx(pat)
+            assert F["eps"][k] == pytest.approx(F["profit_attributable"][k] / fin.shares_cr)
+            assert F["dividends"][k] == pytest.approx(F["profit_attributable"][k] * d.value("dividend_payout"))
+    assert d.value("minority_pct") > 0.02  # RELIANCE: minorities take a material share of PAT
+
+
+def test_tax_rate_on_adjusted_pbt(fin_tcs):
+    d = build_drivers(fin_tcs)
+    L = fin_tcs.lines
+    rates = []
+    for k in (-3, -2, -1):
+        adj_pbt = L["pbt"][k] - L["exceptional_items"][k]
+        rates.append((adj_pbt - L["adjusted_pat"][k]) / adj_pbt)
+    assert d.value("tax_rate") == pytest.approx(statistics.mean(rates))
+
+
+def test_forecast_balance_sheet_balances_with_minorities(fin_reliance):
+    d = build_drivers(fin_reliance)
+    fc = run_forecast(fin_reliance, d, "base")
+    F = fc.lines
+    assert all(abs(x) < 1e-6 for x in F["balance_check"])
+    mi0 = fin_reliance.lines["minority_interest"][-1]
+    assert F["minority_interest"][0] == pytest.approx(mi0 - F["minority_share"][0])
 
 
 def test_loans_flat_and_outside_nwc(fin_asian):

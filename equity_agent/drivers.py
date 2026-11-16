@@ -174,12 +174,17 @@ def build_drivers(fin: CompanyFinancials, cfg: Optional[dict] = None) -> Drivers
         dr = [L["depreciation"][k] / L["fixed_assets"][k - 1] for k in idx if k > 0 and L["fixed_assets"][k - 1] > 0]
         label = "Depreciation % of opening net block"
     add("dep_rate", label, "pct", _avg(dr), 0.01, 0.50, f"{w}-yr average")
-    taxes = [L["tax_rate"][k] for k in idx if L["pbt"][k] > 0]
-    add("tax_rate", "Effective tax rate", "pct", _avg(taxes), 0.0, 0.40,
-        f"{w}-yr average of reported tax %", default=0.2517)
-    mins = [L["minority_other"][k] / (L["pbt"][k] - L["tax"][k]) for k in idx if L["pbt"][k] - L["tax"][k] > 0]
-    add("minority_pct", "Minority interest & associates % of profit after tax", "pct", _avg(mins), -0.50, 0.50,
-        f"{w}-yr average of (PBT - tax - reported net profit) / (PBT - tax)", default=0.0)
+    # Forecast PBT has no exceptional items, so the rate is measured on PBT and tax excluding them.
+    taxes = []
+    for k in idx:
+        adj_pbt = L["pbt"][k] - L["exceptional_items"][k]
+        if adj_pbt > 0:
+            taxes.append((adj_pbt - L["adjusted_pat"][k]) / adj_pbt)
+    add("tax_rate", "Effective tax rate (excl. exceptional items)", "pct", _avg(taxes), 0.0, 0.40,
+        f"{w}-yr average of (adjusted PBT - adjusted PAT) / adjusted PBT", default=0.2517)
+    mins = [-L["minority_share"][k] / L["net_profit"][k] for k in idx if L["net_profit"][k] > 0]
+    add("minority_pct", "Minority share % of PAT", "pct", _avg(mins), -0.50, 0.50,
+        f"{w}-yr average of Screener minority share / PAT", default=0.0)
     capex_hist = _avg([L["capex"][k] / s[k] for k in idx if s[k]])
     add("capex_pct", "Capex % of revenue", "pct", capex_hist, 0.0, 0.50,
         f"{w}-yr average fixed assets purchased / revenue; bull x{capex_mult.get('bull', 1)}, "

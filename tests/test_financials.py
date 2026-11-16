@@ -62,10 +62,48 @@ def test_cost_of_revenue_follows_the_cost_mix(fin_tata, fin_asian):
     assert all(it.kind == "OPEX" for it in fin_asian.expense_items if "employee" in it.name.lower())
 
 
-def test_tax_and_minority_reconcile_to_reported_net_profit(fin_tata):
-    L = fin_tata.lines
-    for p, t, m, npf in zip(L["pbt"], L["tax"], L["minority_other"], L["net_profit"]):
-        assert p - t - m == pytest.approx(npf, abs=0.01)
+def test_tax_is_pbt_less_reported_pat(fin_tata, fin_tcs):
+    for f in (fin_tata, fin_tcs):
+        L = f.lines
+        for p, t, npf in zip(L["pbt"], L["tax"], L["net_profit"]):
+            assert p - t == pytest.approx(npf, abs=1e-9)
+
+
+def test_tcs_exact_tax_minority_attributable_and_adjusted(fin_tcs):
+    L = fin_tcs.lines
+    k24, k26 = fin_tcs.years.index(2024), fin_tcs.years.index(2026)
+    assert L["tax"][k24] == pytest.approx(15898)
+    assert L["minority_share"][k24] == -191
+    assert L["profit_attributable"][k24] == 45908
+    assert L["profit_attributable"][k26] == 49210
+    assert L["adjusted_pat"][k26] == 52585
+    assert L["exceptional_items"][k26] == -4176
+    assert L["exceptional_items_at"][k26] == -3131
+    # PAT + minority share = attributable profit; PAT - after-tax exceptional items = adjusted PAT
+    assert L["net_profit"][k24] + L["minority_share"][k24] == pytest.approx(L["profit_attributable"][k24])
+    assert L["net_profit"][k26] - L["exceptional_items_at"][k26] == pytest.approx(L["adjusted_pat"][k26])
+    assert not any("attributable" in w or "Adjusted PAT" in w for w in fin_tcs.warnings)
+
+
+def test_missing_net_profit_schedule_falls_back_with_warning(raw_tcs):
+    raw = copy.deepcopy(raw_tcs)
+    parent = raw.tables["profit-loss"].schedules.get("Net Profit", "Net Profit")
+    assert raw.schedules["profit-loss"].pop(parent)
+    f = build_financials(raw)
+    L = f.lines
+    assert all(m == 0 for m in L["minority_share"])
+    assert L["profit_attributable"] == L["net_profit"]
+    for npf, x, adj in zip(L["net_profit"], L["exceptional_items_at"], L["adjusted_pat"]):
+        assert adj == pytest.approx(npf - x)
+    assert any("net-profit schedule" in w for w in f.warnings)
+
+
+def test_attributable_residual_above_one_crore_warns(raw_tcs):
+    raw = copy.deepcopy(raw_tcs)
+    _set(raw, "profit-loss", "Net Profit", "Mar 2024", raw.tables["profit-loss"].rows["Net Profit"][
+        raw.tables["profit-loss"].headers.index("Mar 2024")] + 50)
+    f = build_financials(raw)
+    assert any("FY24" in w and "attributable" in w for w in f.warnings)
 
 
 def _set(raw, section, label, header, value):

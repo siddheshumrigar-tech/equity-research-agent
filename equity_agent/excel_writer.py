@@ -216,8 +216,9 @@ def _put(ws, row: int, col: int, value, fmt: Optional[str] = None, bold: bool = 
 # layouts (row numbers must be known before formulas reference other sheets)
 # --------------------------------------------------------------------------- #
 IS_KEYS = ["sales", "growth", "cogs", "gross_profit", "gross_margin", "opex", "ebitda", "ebitda_margin", None,
-           "other_income", "depreciation", "ebit", "interest", "pbt", "pbt_margin", "tax", "tax_rate",
-           "minority_other", "net_profit", "net_margin", None, "eps", "dividend_payout", "dividends"]
+           "other_income", "exceptional_items", "depreciation", "ebit", "interest", "pbt", "pbt_margin", "tax",
+           "tax_rate", "net_profit", "net_margin", "minority_share", "profit_attributable", "exceptional_items_at",
+           "adjusted_pat", None, "eps", "eps_adj", "dividend_payout", "dividends"]
 PPE_KEYS = ["opening_net", "capex", "cwip_transfer", "depreciation", "other_movements", "closing_net", None,
             "gross_block", "acc_dep", "cwip", None, "capex_pct", "dep_rate_hist"]
 WC_KEYS = ["receivables", "inventory", "trade_payables", "other_ca", "other_liab", "nwc", "delta_nwc", None,
@@ -421,6 +422,8 @@ def write_income_statement(wb, ctx: Ctx):
     w("ebitda_margin", "  EBITDA margin %", pct("ebitda"), pct("ebitda"), fmt=F_PCT)
     w("other_income", "Other income (incl. exceptional items in actuals)", L["other_income"],
       lambda i: f"={c(i)}{R['sales']}*{dy('other_income_pct', i)}")
+    w("exceptional_items", "  of which exceptional items, pre-tax (none forecast)", L["exceptional_items"],
+      lambda i: 0, indent=1)
     if ctx.drivers.dep_basis == "gross":
         dep_f = lambda i: f"={q(S_PPE)}!{c(i - 1)}{ctx.r(S_PPE, 'gross_block')}*{dy('dep_rate', i)}"
     else:
@@ -432,20 +435,32 @@ def write_income_statement(wb, ctx: Ctx):
       lambda i: f"={q(S_BS)}!{c(i - 1)}{ctx.r(S_BS, 'borrowings')}*{dy('interest_rate', i)}")
     w("pbt", "Profit before tax", L["pbt"], lambda i: f"={c(i)}{R['ebit']}-{c(i)}{R['interest']}", bold=True, top_border=True)
     w("pbt_margin", "  PBT margin %", pct("pbt"), pct("pbt"), fmt=F_PCT)
-    w("tax", "Tax (actual: PBT x reported tax %)", L["tax"], lambda i: f"=MAX({c(i)}{R['pbt']},0)*{dy('tax_rate', i)}")
+    w("tax", "Tax (reported: PBT - PAT; forecast: tax rate x PBT)", lambda i: f"={c(i)}{R['pbt']}-{c(i)}{R['net_profit']}",
+      lambda i: f"=MAX({c(i)}{R['pbt']},0)*{dy('tax_rate', i)}")
     w("tax_rate", "  Effective tax rate %", lambda i: f"=IFERROR({c(i)}{R['tax']}/{c(i)}{R['pbt']},0)",
       lambda i: f"=IFERROR({c(i)}{R['tax']}/{c(i)}{R['pbt']},0)", fmt=F_PCT)
-    w("minority_other", "Minority interest, associates & rounding", L["minority_other"],
-      lambda i: f"=({c(i)}{R['pbt']}-{c(i)}{R['tax']})*{dy('minority_pct', i)}")
-    w("net_profit", "Net profit (reported)", L["net_profit"],
-      lambda i: f"={c(i)}{R['pbt']}-{c(i)}{R['tax']}-{c(i)}{R['minority_other']}", bold=True, top_border=True)
+    w("net_profit", "Profit after tax (PAT)", L["net_profit"],
+      lambda i: f"={c(i)}{R['pbt']}-{c(i)}{R['tax']}", bold=True, top_border=True)
     w("net_margin", "  Net margin %", pct("net_profit"), pct("net_profit"), fmt=F_PCT)
-    eps_act = [fin.eps[i] if fin.eps[i] is not None else f"={c(i)}{R['net_profit']}/{D['shares']}" for i in range(n)]
-    w("eps", "EPS (₹) (actual: Screener; forecast: net profit / current shares)", eps_act,
-      lambda i: f"={c(i)}{R['net_profit']}/{D['shares']}", fmt=F_EPS)
+    w("minority_share", "Minority share (Screener sign: negative = deduction)", L["minority_share"],
+      lambda i: f"=-{c(i)}{R['net_profit']}*{dy('minority_pct', i)}")
+    w("profit_attributable", "Profit attributable to shareholders (actual: Screener 'Profit for EPS')",
+      L["profit_attributable"], lambda i: f"={c(i)}{R['net_profit']}+{c(i)}{R['minority_share']}", bold=True)
+    w("exceptional_items_at", "Exceptional items, after tax (none forecast)", L["exceptional_items_at"], lambda i: 0)
+    w("adjusted_pat", "Adjusted PAT (excl. exceptional items; actual: Screener 'Profit excl Excep')", L["adjusted_pat"],
+      lambda i: f"={c(i)}{R['net_profit']}-{c(i)}{R['exceptional_items_at']}")
+    eps_act = [fin.eps[i] if fin.eps[i] is not None else f"={c(i)}{R['profit_attributable']}/{D['shares']}"
+               for i in range(n)]
+    w("eps", "Reported EPS (₹) (actual: Screener; forecast: attributable profit / current shares)", eps_act,
+      lambda i: f"={c(i)}{R['profit_attributable']}/{D['shares']}", fmt=F_EPS)
+    adj_attr = lambda i: f"({c(i)}{R['profit_attributable']}+{c(i)}{R['adjusted_pat']}-{c(i)}{R['net_profit']})"
+    w("eps_adj", "Adjusted EPS (₹) (excl. exceptional items)",
+      lambda i: (f"=IF({c(i)}{R['profit_attributable']}=0,{c(i)}{R['eps']},"
+                 f"{c(i)}{R['eps']}*{adj_attr(i)}/{c(i)}{R['profit_attributable']})"),
+      lambda i: f"={adj_attr(i)}/{D['shares']}", fmt=F_EPS)
     w("dividend_payout", "Dividend payout %", L["dividend_payout"], lambda i: f"={dy('dividend_payout', i)}", fmt=F_PCT)
-    div = lambda i: f"=MAX({c(i)}{R['net_profit']},0)*{c(i)}{R['dividend_payout']}"
-    w("dividends", "Dividends (net profit x payout)", div, div)
+    div = lambda i: f"=MAX({c(i)}{R['profit_attributable']},0)*{c(i)}{R['dividend_payout']}"
+    w("dividends", "Dividends (attributable profit x payout)", div, div)
 
 
 # --------------------------------------------------------------------------- #
@@ -647,10 +662,12 @@ def write_balance_sheet(wb, ctx: Ctx):
     _section(ws, R["h_le"], "Equity & liabilities", ctx.palette, ctx.n_all)
     w("equity_capital", "Equity share capital", L["equity_capital"], flat("equity_capital"))
     w("reserves", "Reserves", L["reserves"],
-      lambda i: f"={c(i - 1)}{R['reserves']}+{q(S_IS)}!{c(i)}{is_r['net_profit']}-{q(S_IS)}!{c(i)}{is_r['dividends']}")
+      lambda i: (f"={c(i - 1)}{R['reserves']}+{q(S_IS)}!{c(i)}{is_r['profit_attributable']}"
+                 f"-{q(S_IS)}!{c(i)}{is_r['dividends']}"))
     te = lambda i: f"={c(i)}{R['equity_capital']}+{c(i)}{R['reserves']}"
     w("total_equity", "Total shareholders' equity", te, te, bold=True)
-    w("minority_interest", "Minority interest", L["minority_interest"], flat("minority_interest"))
+    w("minority_interest", "Minority interest (forecast: + minority share of profit)", L["minority_interest"],
+      lambda i: f"={c(i - 1)}{R['minority_interest']}-{q(S_IS)}!{c(i)}{is_r['minority_share']}")
     w("lt_borrowings", "Long-term borrowings", L["lt_borrowings"], flat("lt_borrowings"), indent=1)
     w("st_borrowings", "Short-term borrowings", L["st_borrowings"], flat("st_borrowings"), indent=1)
     w("lease_liabilities", "Lease liabilities", L["lease_liabilities"], flat("lease_liabilities"), indent=1)
@@ -1147,7 +1164,7 @@ def write_valuation_summary(wb, ctx: Ctx):
     prices = (md.month_end_prices_unadj or md.month_end_prices) if md is not None else {}
     from .valuation import _MONTH
 
-    rows = {"price": "Month-end price at fiscal year end (₹)", "np": "Net profit (₹ Cr)", "shares": "Share count (Cr)",
+    rows = {"price": "Month-end price at fiscal year end (₹)", "np": "Attributable profit (₹ Cr)", "shares": "Share count (Cr)",
             "pe": "P/E (x)"}
     for j, key in enumerate(rows):
         R[f"pe_{key}"] = r + 1 + j
@@ -1160,7 +1177,7 @@ def write_valuation_summary(wb, ctx: Ctx):
         shares = npf * pe / price if price else None  # share count the engine used for that year
         cl = get_column_letter(j)
         _put(ws, R["pe_price"], j, price, F_EPS)
-        _put(ws, R["pe_np"], j, f"={q(S_IS)}!{ctx.col(k)}{is_r['net_profit']}", F_NUM)
+        _put(ws, R["pe_np"], j, f"={q(S_IS)}!{ctx.col(k)}{is_r['profit_attributable']}", F_NUM)
         _put(ws, R["pe_shares"], j, shares, '#,##0.00')
         _put(ws, R["pe_pe"], j, f"={cl}{R['pe_price']}/({cl}{R['pe_np']}/{cl}{R['pe_shares']})", F_X1, bold=True)
     r = R["pe_pe"] + 1
@@ -1175,7 +1192,7 @@ def write_valuation_summary(wb, ctx: Ctx):
     w_ = D["ntm_w"]
     items += [
         ("ntm_eps", f"NTM EPS (₹) = weight x {ctx.forecast.year_labels[0]} + (1 - weight) x {ctx.forecast.year_labels[1]}",
-         f"=({w_}*{q(S_IS)}!{first_fc}{is_r['net_profit']}+(1-{w_})*{q(S_IS)}!{second_fc}{is_r['net_profit']})/{shares}",
+         f"=({w_}*{q(S_IS)}!{first_fc}{is_r['profit_attributable']}+(1-{w_})*{q(S_IS)}!{second_fc}{is_r['profit_attributable']})/{shares}",
          F_EPS, None),
         ("pe_value", "P/E value per share (₹) = mean P/E x NTM EPS", None, F_RS, None),
         ("pe_low", "P/E band low (mean - 1 sd)", None, F_RS, None),

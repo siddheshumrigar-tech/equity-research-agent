@@ -163,8 +163,10 @@ def _row(table: Table, label: str, idx: List[int], required: bool = True, warn: 
     return [float(vals[i]) if i is not None and i < len(vals) and vals[i] is not None else 0.0 for i in idx]
 
 
-def _sched_series(items: Dict[str, ScheduleItem], name: str, labels: List[str], sales: Optional[List[float]] = None) -> Optional[List[float]]:
-    """Return ₹ Cr values of a schedule item aligned to ``labels`` (None if item absent)."""
+def _sched_series(items: Dict[str, ScheduleItem], name: str, labels: List[str], sales: Optional[List[float]] = None,
+                  missing: Optional[float] = 0.0) -> Optional[List[float]]:
+    """Return ₹ Cr values of a schedule item aligned to ``labels`` (None if item absent); ``missing`` fills years
+    the item does not report."""
     key = None
     for k in items:
         if k.lower() == name.lower():
@@ -182,7 +184,7 @@ def _sched_series(items: Dict[str, ScheduleItem], name: str, labels: List[str], 
             v = it.values.get(lab)
         if v is None and it.is_percent and sales is not None and it.values.get(lab) is not None:
             v = it.values[lab] / 100.0 * sales[i]
-        out.append(float(v) if v is not None else 0.0)
+        out.append(float(v) if v is not None else missing)
     return out
 
 
@@ -229,6 +231,44 @@ def opex_label(fin: "CompanyFinancials") -> str:
 # --------------------------------------------------------------------------- #
 # build
 # --------------------------------------------------------------------------- #
+RESIDUAL_TOLERANCE_CR = 1.0  # associates / rounding gaps above this are reported as warnings
+
+
+def _profit_lines(raw: RawCompany, pl: Table, labels: List[str], years: List[int], L: Dict[str, List[float]],
+                  warnings: List[str]) -> None:
+    """Minority share, attributable profit, after-tax exceptional items and adjusted PAT from Screener's
+    net-profit schedule. Years the schedule does not cover fall back to: no minority, attributable = PAT,
+    after-tax exceptional = pre-tax x (1 - effective tax rate)."""
+    items = raw.schedule("profit-loss", pl.schedules.get("Net Profit", "Net Profit"))
+    get = lambda name: _sched_series(items, name, labels, missing=None) if items else None
+    minority, attrib, exc_at, adj = (get("Minority share"), get("Profit for EPS"), get("Exceptional items AT"),
+                                     get("Profit excl Excep"))
+    # Screener omits "Minority share" when there are no minorities; the residual check below catches any gap.
+    absent = [n for n, s in (("Minority share", minority if attrib is None else []), ("Profit for EPS", attrib),
+                             ("Exceptional items AT", exc_at), ("Profit excl Excep", adj)) if s is None]
+    if absent:
+        warnings.append(f"Screener net-profit schedule lacks {', '.join(absent)}; minority share taken as 0, "
+                        "attributable profit as PAT and after-tax exceptional items as pre-tax x (1 - tax rate).")
+    n = len(labels)
+    pat, tr, exc = L["net_profit"], L["tax_rate"], L["exceptional_items"]
+    pick = lambda s, k, default: s[k] if s is not None and s[k] is not None else default
+    L["minority_share"] = [pick(minority, k, 0.0) for k in range(n)]
+    L["profit_attributable"] = [pick(attrib, k, pat[k] + L["minority_share"][k]) for k in range(n)]
+    L["exceptional_items_at"] = [pick(exc_at, k, round(exc[k] * (1 - min(max(tr[k], 0.0), 0.5)), 2)) for k in range(n)]
+    L["adjusted_pat"] = [pick(adj, k, pat[k] - L["exceptional_items_at"][k]) for k in range(n)]
+    fy = lambda k: f"FY{years[k] % 100:02d}"
+    gaps = [(fy(k), L["profit_attributable"][k] - pat[k] - L["minority_share"][k]) for k in range(n)]
+    gaps = [(y, g) for y, g in gaps if abs(g) > RESIDUAL_TOLERANCE_CR]
+    if gaps:
+        warnings.append("Profit attributable to shareholders differs from PAT + minority share (associates or "
+                        "rounding): " + ", ".join(f"{y} {g:+,.0f} Cr" for y, g in gaps) + ".")
+    gaps = [(fy(k), L["adjusted_pat"][k] - (pat[k] - L["exceptional_items_at"][k])) for k in range(n)]
+    gaps = [(y, g) for y, g in gaps if abs(g) > RESIDUAL_TOLERANCE_CR]
+    if gaps:
+        warnings.append("Adjusted PAT differs from PAT less after-tax exceptional items: "
+                        + ", ".join(f"{y} {g:+,.0f} Cr" for y, g in gaps) + ".")
+
+
 def build_financials(raw: RawCompany) -> CompanyFinancials:
     warnings: List[str] = []
     pl = raw.tables.get("profit-loss")
@@ -283,9 +323,9 @@ def build_financials(raw: RawCompany) -> CompanyFinancials:
     L["tax_rate"] = [t / 100.0 for t in tax_pct]
     L["net_profit"] = _row(pl, "Net Profit", pl_idx)
     L["dividend_payout"] = [v / 100.0 for v in _row(pl, "Dividend Payout %", pl_idx, required=False)]
-    L["tax"] = [round(p * t, 2) for p, t in zip(L["pbt"], L["tax_rate"])]
-    # Deduction between (PBT - tax) and reported net profit: minority share, associates, tax-% rounding.
-    L["minority_other"] = [round((p - t) - npf, 2) for npf, p, t in zip(L["net_profit"], L["pbt"], L["tax"])]
+    # Screener's "Net Profit" is profit after tax before the minority share, so reported tax = PBT - PAT exactly.
+    L["tax"] = [round(p - npf, 2) for p, npf in zip(L["pbt"], L["net_profit"])]
+    L["tax_rate"] = [t / p if p > 0 else 0.0 for t, p in zip(L["tax"], L["pbt"])]
     eps_row = pl.rows.get("EPS in Rs")
     eps = [eps_row[i] if eps_row and i < len(eps_row) else None for i in pl_idx]
 
@@ -294,6 +334,7 @@ def build_financials(raw: RawCompany) -> CompanyFinancials:
     exceptional = _sched_series(oi_items, "Exceptional items", labels)
     L["other_income_normal"] = oi_normal if oi_normal is not None else list(L["other_income"])
     L["exceptional_items"] = exceptional if exceptional is not None else [0.0] * len(labels)
+    _profit_lines(raw, pl, labels, years, L, warnings)
 
     # ---- expense breakdown ------------------------------------------------- #
     exp_items_raw = raw.schedule("profit-loss", pl.schedules.get("Expenses", "Expenses"))

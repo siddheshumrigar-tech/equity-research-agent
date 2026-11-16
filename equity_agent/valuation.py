@@ -225,7 +225,7 @@ def historical_pe(fin: CompanyFinancials, md: Optional[MarketData], max_years: i
         lab = fin.period_labels[k]
         mon = _MONTH.get(lab[:3])
         key = f"{fin.years[k]}-{mon:02d}" if mon else None
-        npf = fin.lines["net_profit"][k]
+        npf = fin.lines["profit_attributable"][k]
         if key in prices and npf > 0:
             eps = fin.eps[k] if k < len(fin.eps) else None
             shares = shares_now
@@ -399,7 +399,7 @@ def _dividend_yield(fin: CompanyFinancials) -> float:
 
 def _relative_values(fc: Forecast, w: float, shares: float, pe_mean, peer_mult, bnet):
     F = fc.lines
-    eps = ntm(F["net_profit"][0], F["net_profit"][1], w) / shares
+    eps = ntm(F["profit_attributable"][0], F["profit_attributable"][1], w) / shares
     ebitda = ntm(F["ebitda"][0], F["ebitda"][1], w)
     pe_v = pe_mean * eps if pe_mean is not None and eps > 0 else None
     ev_v = (peer_mult * ebitda + bnet) / shares if peer_mult is not None and ebitda > 0 else None

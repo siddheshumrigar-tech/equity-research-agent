@@ -103,3 +103,45 @@ def test_peer_tables_and_tokens_use_the_shared_ratios(res_tata):
         if p.history and p.history.get("roe"):
             latest = list(p.history["roe"].values())[-1]
             assert p.roe == (None if latest is None else pytest.approx(latest * 100))
+
+
+# Income Statement rows from tax down to EPS (Task 2): Excel recalculated vs the Python model, every year.
+PROFIT_ROWS = {
+    "Tax (reported": "tax",
+    "Profit after tax (PAT)": "net_profit",
+    "Minority share": "minority_share",
+    "Profit attributable to shareholders": "profit_attributable",
+    "Adjusted PAT": "adjusted_pat",
+    "Dividends": "dividends",
+}
+
+
+def test_excel_profit_lines_equal_python(built_tcs, recalc_tcs):
+    from equity_agent.report.metrics import key_metrics
+
+    wb = openpyxl.load_workbook(built_tcs.xlsx_path)
+    ws = wb["Income Statement"]
+    L, F = built_tcs.fin.lines, built_tcs.forecast.lines
+    n_act, n_all = built_tcs.fin.n, built_tcs.fin.n + len(built_tcs.forecast.years)
+    m = key_metrics(built_tcs)
+
+    def check(prefix, want_all):
+        r = _row(ws, prefix)
+        for i in range(n_all):
+            got = recalc_tcs.get(("INCOME STATEMENT", f"{get_column_letter(2 + i)}{r}"))
+            assert got == pytest.approx(want_all[i], rel=1e-9, abs=1e-6), f"'{prefix}' {m['labels'][i]}: {got!r}"
+
+    for prefix, key in PROFIT_ROWS.items():
+        if key == "dividends":  # actual dividends are attributable profit x payout, as the forecast
+            actual = [max(a, 0) * p for a, p in zip(L["profit_attributable"], L["dividend_payout"])]
+        else:
+            actual = list(L[key])
+        check(prefix, actual + list(F[key]))
+    check("Reported EPS", m["eps"])
+    check("Adjusted EPS", m["eps_adj"])
+    bs = wb["Balance Sheet"]
+    for prefix, key in (("Minority interest", "minority_interest"), ("Reserves", "reserves")):
+        r = _row(bs, prefix)
+        for i in range(n_act, n_all):
+            got = recalc_tcs.get(("BALANCE SHEET", f"{get_column_letter(2 + i)}{r}"))
+            assert got == pytest.approx(F[key][i - n_act], rel=1e-9), f"BS '{prefix}' {m['labels'][i]}"

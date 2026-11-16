@@ -65,7 +65,8 @@ def run_forecast(fin: CompanyFinancials, drivers: Drivers, scenario: str = "base
     cwip0 = b["cwip"]
     years = [fin.years[-1] + i for i in range(1, n_years + 1)]
     keys = ["sales", "cogs", "gross_profit", "opex", "ebitda", "other_income", "depreciation", "ebit", "interest",
-            "pbt", "tax", "minority_other", "net_profit", "dividends", "capex", "cwip_transfer", "gross_block",
+            "pbt", "exceptional_items", "tax", "net_profit", "minority_share", "profit_attributable",
+            "exceptional_items_at", "adjusted_pat", "eps", "eps_adj", "dividends", "capex", "cwip_transfer", "gross_block",
             "acc_dep", "fixed_assets", "cwip", "investments", "receivables", "inventory", "trade_payables", "other_ca",
             "loans_advances", "other_liab", "minority_interest", "borrowings", "lt_borrowings", "st_borrowings",
             "lease_liabilities", "other_borrowings", "equity_capital", "reserves", "total_equity", "cash",
@@ -88,10 +89,15 @@ def run_forecast(fin: CompanyFinancials, drivers: Drivers, scenario: str = "base
         cur["ebit"] = cur["ebitda"] + cur["other_income"] - cur["depreciation"]
         cur["interest"] = prev["borrowings"] * dv("interest_rate", t)
         cur["pbt"] = cur["ebit"] - cur["interest"]
+        cur["exceptional_items"] = cur["exceptional_items_at"] = 0.0  # none forecast
         cur["tax"] = max(cur["pbt"], 0.0) * dv("tax_rate", t)
-        cur["minority_other"] = (cur["pbt"] - cur["tax"]) * dv("minority_pct", t)
-        cur["net_profit"] = cur["pbt"] - cur["tax"] - cur["minority_other"]
-        cur["dividends"] = max(cur["net_profit"], 0.0) * dv("dividend_payout", t)
+        cur["net_profit"] = cur["pbt"] - cur["tax"]  # PAT, before the minority share
+        cur["minority_share"] = -cur["net_profit"] * dv("minority_pct", t)  # Screener sign: a deduction is negative
+        cur["profit_attributable"] = cur["net_profit"] + cur["minority_share"]
+        cur["adjusted_pat"] = cur["net_profit"] - cur["exceptional_items_at"]
+        cur["eps"] = cur["profit_attributable"] / fin.shares_cr
+        cur["eps_adj"] = (cur["profit_attributable"] + cur["adjusted_pat"] - cur["net_profit"]) / fin.shares_cr
+        cur["dividends"] = max(cur["profit_attributable"], 0.0) * dv("dividend_payout", t)
         cur["capex"] = cur["sales"] * dv("capex_pct", t)
         cur["cwip_transfer"] = min(prev["cwip"], cwip0 / cwip_years) if cwip0 > 0 else 0.0
         cur["cwip"] = prev["cwip"] - cur["cwip_transfer"]
@@ -99,9 +105,10 @@ def run_forecast(fin: CompanyFinancials, drivers: Drivers, scenario: str = "base
         cur["gross_block"] = (prev["gross_block"] + added) if prev["gross_block"] is not None else None
         cur["acc_dep"] = (prev["acc_dep"] + cur["depreciation"]) if prev["acc_dep"] is not None else None
         cur["fixed_assets"] = prev["fixed_assets"] + added - cur["depreciation"]
-        for k in ("investments", "minority_interest", "borrowings", "lt_borrowings", "st_borrowings",
+        for k in ("investments", "borrowings", "lt_borrowings", "st_borrowings",
                   "lease_liabilities", "other_borrowings", "equity_capital", "loans_advances"):
             cur[k] = prev[k]
+        cur["minority_interest"] = prev["minority_interest"] - cur["minority_share"]  # minorities retain their share
         cur["dso"], cur["dio"], cur["dpo"] = dv("dso", t), dv("dio", t), dv("dpo", t)
         cur["receivables"] = cur["sales"] * cur["dso"] / 365
         cur["inventory"] = cur["cogs"] * cur["dio"] / 365
@@ -111,7 +118,7 @@ def run_forecast(fin: CompanyFinancials, drivers: Drivers, scenario: str = "base
         cur["other_liab"] = cur["sales"] * dv("other_liab_pct", t)
         cur["nwc"] = operating_nwc(cur)
         cur["delta_nwc"] = cur["nwc"] - prev["nwc"]
-        cur["reserves"] = prev["reserves"] + cur["net_profit"] - cur["dividends"]
+        cur["reserves"] = prev["reserves"] + cur["profit_attributable"] - cur["dividends"]
         cur["total_equity"] = cur["equity_capital"] + cur["reserves"]
         cur["cfo"] = cur["net_profit"] + cur["depreciation"] - cur["delta_nwc"]
         cur["cfi"] = -cur["capex"]

@@ -66,16 +66,25 @@ def income_statement(r: R) -> list:
             ("Gross profit", c("gross_profit"), fmt_num, False), ("  gross margin", ratios["gross_margin"][k0:], fmt_pct, False),
             ("Operating expenses", c("opex"), fmt_num, False), ("EBITDA", ebitda, fmt_num, True),
             ("  EBITDA margin", _div(ebitda, sales), fmt_pct, False), ("  growth", g("ebitda"), pg, False),
-            ("Other income", c("other_income"), fmt_num, False), ("Depreciation", c("depreciation"), fmt_num, False),
+            ("Other income", c("other_income"), fmt_num, False),
+            ("  of which exceptional items", c("exceptional_items"), fmt_num, False),
+            ("Depreciation", c("depreciation"), fmt_num, False),
             ("EBIT (incl. other income)", ebit, fmt_num, False), ("Interest", c("interest"), fmt_num, False),
             ("Profit before tax", c("pbt"), fmt_num, True), ("Tax", c("tax"), fmt_num, False),
             ("  effective tax rate", _div(c("tax"), c("pbt")), fmt_pct, False),
-            ("Minority, associates & other", c("minority_other"), fmt_num, False), ("Net profit", npf, fmt_num, True),
+            ("Profit after tax", npf, fmt_num, True),
             ("  net margin", _div(npf, sales), fmt_pct, False), ("  growth", g("net_profit"), pg, False),
-            (f"EPS ({RS})", eps, lambda x: fmt_num(x, 2), False), (f"DPS ({RS})", dps, lambda x: fmt_num(x, 2), False)]
+            ("Minority share", c("minority_share"), fmt_num, False),
+            ("Attributable profit", c("profit_attributable"), fmt_num, True),
+            ("Adjusted PAT (excl. exceptional)", c("adjusted_pat"), fmt_num, False),
+            (f"EPS ({RS})", eps, lambda x: fmt_num(x, 2), False),
+            (f"Adjusted EPS ({RS})", m["eps_adj"][k0:], lambda x: fmt_num(x, 2), False),
+            (f"DPS ({RS})", dps, lambda x: fmt_num(x, 2), False)]
     return [r.ex.make(f"Income statement ({RS} Cr)", _table(r, spec),
                       "Screener.in (reported, " + ("consolidated" if f.consolidated else "standalone") + "), model "
-                      "estimates. Reported tax = PBT x reported tax %. Reported DPS = net profit x payout / today's shares.")]
+                      "estimates. Tax = PBT - PAT. Minority share, attributable profit and adjusted PAT from Screener's "
+                      "net-profit schedule; EPS on attributable profit. Reported DPS = attributable profit x payout / "
+                      "today's shares.")]
 
 
 def balance_sheet(r: R) -> list:

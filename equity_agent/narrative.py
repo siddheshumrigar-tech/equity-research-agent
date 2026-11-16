@@ -107,7 +107,10 @@ def build_tokens(res) -> Dict[str, str]:
         "trailing_pe": _x(f.pe), "reverse_dcf_growth": _pct(v.reverse_dcf_growth),
         "prob_weighted_value": _rs(v.prob_weighted_value),
         "latest_fy": y, "revenue_latest": _cr(L["sales"][-1]), "ebitda_latest": _cr(L["ebitda"][-1]),
-        "net_profit_latest": _cr(L["net_profit"][-1]),
+        "net_profit_latest": _cr(L["net_profit"][-1]), "pat_latest": _cr(L["net_profit"][-1]),
+        "attributable_profit_latest": _cr(L["profit_attributable"][-1]),
+        "adjusted_pat_latest": _cr(L["adjusted_pat"][-1]),
+        "eps_latest": _rs(f.eps[-1]) if f.eps[-1] is not None else "n/a",
         "ebitda_margin_latest": _pct(L["ebitda"][-1] / L["sales"][-1] if L["sales"][-1] else None),
         "net_margin_latest": _pct(L["net_profit"][-1] / L["sales"][-1] if L["sales"][-1] else None),
         # latest reported year on the model's definitions (average balances), as in the tables and the Excel model

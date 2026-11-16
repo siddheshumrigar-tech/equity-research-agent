@@ -59,19 +59,21 @@ def quarterly_results(r: R, num: int) -> list:
         return out
     margin = lambda a, b: [x / s if s and x is not None else None for x, s in zip(q[a], q[b])]
     pg = lambda x: fmt_pct(x, 1, True)
+    tax = [p - n if p is not None and n is not None else None for p, n in zip(q["pbt"], q["net_profit"])]
     spec = [("Revenue", q["sales"], fmt_num), ("  YoY", q["sales_yoy"], pg), ("  QoQ", q["sales_qoq"], pg),
             ("Operating expenses", q["expenses"], fmt_num), ("EBITDA", q["ebitda"], fmt_num),
             ("  EBITDA margin", margin("ebitda", "sales"), fmt_pct), ("  YoY", q["ebitda_yoy"], pg),
             ("Other income", q["other_income"], fmt_num), ("Depreciation", q["depreciation"], fmt_num),
             ("Interest", q["interest"], fmt_num), ("Profit before tax", q["pbt"], fmt_num),
-            ("Net profit", q["net_profit"], fmt_num), ("  net margin", margin("net_profit", "sales"), fmt_pct),
+            ("Tax (PBT - PAT)", tax, fmt_num),
+            ("PAT", q["net_profit"], fmt_num), ("  net margin", margin("net_profit", "sales"), fmt_pct),
             ("  YoY", q["net_profit_yoy"], pg), ("  QoQ", q["net_profit_qoq"], pg),
             (f"EPS ({RS})", q["eps"], lambda x: fmt_num(x, 2))]
     heads = [short_quarter(x) for x in q["labels"]]
     rows = [[r.P(f"{RS} Cr", "thl")] + [r.P(h, "th") for h in heads]]
     tot = []
     for k, (lab, vals, fmt) in enumerate(spec, 1):
-        bold = lab in ("EBITDA", "Net profit")
+        bold = lab in ("EBITDA", "PAT")
         if bold:
             tot.append(k)
         rows.append([r.P(f"<b>{lab}</b>" if bold else lab, "tdl")] +
@@ -80,7 +82,8 @@ def quarterly_results(r: R, num: int) -> list:
     t = data_table(r.theme, rows, [lw] + [(CONTENT_W - lw) / len(heads)] * len(heads), total_rows=tot)
     out.append(r.ex.make(f"Last {len(heads)} quarters ({RS} Cr)", t,
                          "Screener.in quarterly results (" + ("consolidated" if f.consolidated else "standalone") +
-                         "). YoY = same quarter a year earlier."))
+                         "). PAT is before the minority share; EPS is on profit attributable to shareholders. "
+                         "YoY = same quarter a year earlier."))
 
     q12 = last_quarters(f, 12)
     labs = [short_quarter(x) for x in q12["labels"]]

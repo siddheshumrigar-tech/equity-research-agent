@@ -30,7 +30,7 @@ def test_sheet_order_and_hidden_calc(wb_tata):
 
 def test_statement_row_labels(wb_tata):
     is_labels = _labels(wb_tata["Income Statement"])
-    for lab in ("Revenue (Sales)", "Gross profit", "EBITDA (Operating profit)", "Profit before tax", "Net profit (reported)"):
+    for lab in ("Revenue (Sales)", "Gross profit", "EBITDA (Operating profit)", "Profit before tax", "Profit after tax (PAT)"):
         assert lab in is_labels
     bs_labels = _labels(wb_tata["Balance Sheet"])
     for lab in ("TOTAL ASSETS", "TOTAL EQUITY & LIABILITIES", "Balance check (assets - liabilities) = 0", "Cash & equivalents"):
@@ -45,7 +45,7 @@ def test_actual_cells_are_reported_values(wb_tata, fin_tata):
     assert [ws.cell(4, 2 + i).value for i in range(fin_tata.n)] == fin_tata.years
     for i in range(fin_tata.n):
         assert ws.cell(rows["Revenue (Sales)"], 2 + i).value == fin_tata.lines["sales"][i]
-        assert ws.cell(rows["Net profit (reported)"], 2 + i).value == fin_tata.lines["net_profit"][i]
+        assert ws.cell(rows["Profit after tax (PAT)"], 2 + i).value == fin_tata.lines["net_profit"][i]
     first_fc = ws.cell(rows["Revenue (Sales)"], 2 + fin_tata.n).value
     assert isinstance(first_fc, str) and first_fc.startswith("=") and "Drivers!" in first_fc
     bs = wb_tata["Balance Sheet"]
