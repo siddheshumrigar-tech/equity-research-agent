@@ -241,14 +241,17 @@ RESIDUAL_TOLERANCE_CR = 1.0  # associates / rounding gaps above this are reporte
 
 
 def _profit_lines(raw: RawCompany, pl: Table, labels: List[str], years: List[int], L: Dict[str, List[float]],
-                  warnings: List[str]) -> None:
-    """Minority share, attributable profit, after-tax exceptional items and adjusted PAT from Screener's
-    net-profit schedule. Years the schedule does not cover fall back to: no minority, attributable = PAT,
-    after-tax exceptional = pre-tax x (1 - effective tax rate)."""
+                  warnings: List[str]) -> Optional[float]:
+    """Minority share, attributable profit, after-tax exceptional items, adjusted PAT and the P/E earnings basis
+    from Screener's net-profit schedule. Years the schedule does not cover fall back to: no minority, attributable =
+    PAT, after-tax exceptional = pre-tax x (1 - effective tax rate). Returns the TTM "Profit for PE" (None when
+    Screener does not show it)."""
     items = raw.schedule("profit-loss", pl.schedules.get("Net Profit", "Net Profit"))
     get = lambda name: _sched_series(items, name, labels, missing=None) if items else None
     minority, attrib, exc_at, adj = (get("Minority share"), get("Profit for EPS"), get("Exceptional items AT"),
                                      get("Profit excl Excep"))
+    for_pe = get("Profit for PE")
+    ttm_for_pe = (_sched_series(items, "Profit for PE", ["TTM"], missing=None) or [None])[0] if items else None
     # Screener omits "Minority share" when there are no minorities; the residual check below catches any gap.
     absent = [n for n, s in (("Minority share", minority if attrib is None else []), ("Profit for EPS", attrib),
                              ("Exceptional items AT", exc_at), ("Profit excl Excep", adj)) if s is None]
@@ -262,6 +265,9 @@ def _profit_lines(raw: RawCompany, pl: Table, labels: List[str], years: List[int
     L["profit_attributable"] = [pick(attrib, k, pat[k] + L["minority_share"][k]) for k in range(n)]
     L["exceptional_items_at"] = [pick(exc_at, k, round(exc[k] * (1 - min(max(tr[k], 0.0), 0.5)), 2)) for k in range(n)]
     L["adjusted_pat"] = [pick(adj, k, pat[k] - L["exceptional_items_at"][k]) for k in range(n)]
+    # P/E earnings: attributable profit excluding exceptional items (Screener "Profit for PE")
+    L["profit_for_pe"] = [pick(for_pe, k, L["profit_attributable"][k] - L["exceptional_items_at"][k])
+                          for k in range(n)]
     fy = lambda k: f"FY{years[k] % 100:02d}"
     gaps = [(fy(k), L["profit_attributable"][k] - pat[k] - L["minority_share"][k]) for k in range(n)]
     gaps = [(y, g) for y, g in gaps if abs(g) > RESIDUAL_TOLERANCE_CR]
@@ -273,6 +279,7 @@ def _profit_lines(raw: RawCompany, pl: Table, labels: List[str], years: List[int
     if gaps:
         warnings.append("Adjusted PAT differs from PAT less after-tax exceptional items: "
                         + ", ".join(f"{y} {g:+,.0f} Cr" for y, g in gaps) + ".")
+    return ttm_for_pe
 
 
 def build_financials(raw: RawCompany) -> CompanyFinancials:
@@ -340,7 +347,7 @@ def build_financials(raw: RawCompany) -> CompanyFinancials:
     exceptional = _sched_series(oi_items, "Exceptional items", labels)
     L["other_income_normal"] = oi_normal if oi_normal is not None else list(L["other_income"])
     L["exceptional_items"] = exceptional if exceptional is not None else [0.0] * len(labels)
-    _profit_lines(raw, pl, labels, years, L, warnings)
+    ttm_for_pe = _profit_lines(raw, pl, labels, years, L, warnings)
 
     # ---- expense breakdown ------------------------------------------------- #
     exp_items_raw = raw.schedule("profit-loss", pl.schedules.get("Expenses", "Expenses"))
@@ -482,6 +489,7 @@ def build_financials(raw: RawCompany) -> CompanyFinancials:
         for key, lab in (("sales", "Sales"), ("expenses", "Expenses"), ("ebitda", "Operating Profit"),
                          ("net_profit", "Net Profit"), ("eps", "EPS in Rs")):
             ttm[key] = pl.rows[lab][t] if lab in pl.rows else None
+        ttm["profit_for_pe"] = ttm_for_pe
     q = raw.tables.get("quarters")
     quarters: Dict[str, List[Optional[float]]] = {}
     q_labels: List[str] = []

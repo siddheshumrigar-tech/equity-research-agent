@@ -43,9 +43,10 @@ def auto_points(r: R) -> List[str]:
     if v.method_values.get("dcf") is not None:
         methods.append(f"DCF {RS}{v.dcf_value_12m:,.0f}")
     if v.pe_value is not None:
-        methods.append(f"P/E {RS}{v.pe_value:,.0f} ({v.pe_mean:.0f}x mean)")
+        methods.append(f"P/E {RS}{v.pe_value:,.0f} ({v.pe_base:.0f}x)")
     if v.ev_ebitda_value is not None:
-        methods.append(f"EV/EBITDA {RS}{v.ev_ebitda_value:,.0f} ({v.peer_ev_ebitda:.0f}x peers)")
+        methods.append(f"EV/EBITDA {RS}{v.ev_ebitda_value:,.0f} ({v.peer_ev_ebitda:.0f}x peers"
+                       + (", weight 0: multi-segment, no SOTP)" if v.ev_weight_zeroed else ")"))
     pts.append(f"<b>Valuation.</b> " + ", ".join(methods) + f"; target {RS}{v.target_price:,.0f} vs CMP "
                f"{RS}{f.price:,.0f}.")
     if v.reverse_dcf_growth is not None:

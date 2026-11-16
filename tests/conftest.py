@@ -156,3 +156,8 @@ def recalc_tata(built_tata):
 @pytest.fixture(scope="session")
 def recalc_tcs(built_tcs):
     return _recalc(built_tcs)
+
+
+@pytest.fixture(scope="session")
+def recalc_reliance(built_reliance):
+    return _recalc(built_reliance)

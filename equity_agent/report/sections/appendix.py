@@ -93,8 +93,12 @@ def data_notes(r: R, num: int) -> list:
         "discounted from the valuation date (only the part of the first forecast year still to come, each year's "
         "cash flow at its midpoint); equity bridge on the latest balance sheet reported by the valuation date; "
         "rolled forward 12 months at cost of equity minus dividend yield.",
-        "Relative: mean fiscal-year-end P/E (actual traded prices, that year's share count) and peer median EV/EBITDA, "
-        "each on next-twelve-months earnings.",
+        "Relative: P/E = current P/E + "
+        f"{res.cfg['relative']['pe_reversion']:.0%} of the gap to the median fiscal-year-end P/E of the last 5 years "
+        "(actual traded prices, that year's share count, EPS excluding exceptional items; years above 2x the median "
+        "left out); bear = lower of current and base - 1 SD, bull = higher of current and base + 1 SD. EV/EBITDA = "
+        "Tukey-trimmed peer median (25th / 75th percentile in the bear / bull case); weight 0 for a multi-segment "
+        "company without a sourced sum-of-the-parts. Both on next-twelve-months earnings.",
         "Rating on expected total return (upside + dividend yield): " + ", ".join(
             f"{lab} >= {t:+.0%}" for t, lab in res.cfg["rating_thresholds"]) + f", else {res.cfg.get('rating_floor', 'SELL')}.",
     ]

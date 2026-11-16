@@ -122,7 +122,9 @@ def test_tokens_equal_table_values(built_tcs):
     assert tok["price_date"] == date.fromisoformat(s.price_date).strftime("%d %b %Y")
     k = r.fin.n - 1
     assert tok["roe"] == fmt_pct(annual(r)["roe"][k])
-    assert "pe_median" not in tok and "median_pe" not in tok
+    # median_pe is now a real median (Task 9: partial P/E reversion), not the mean under another name
+    import statistics
+    assert tok["median_pe"] == f"{statistics.median(r.valuation.pe_band.kept.values()):.1f}x"
     from pypdf import PdfReader
 
     text = "\n".join(p.extract_text() or "" for p in PdfReader(r.pdf_path).pages)

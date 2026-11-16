@@ -107,6 +107,12 @@ def run_checks(fin, drivers, val, md, cfg: Optional[dict] = None, valuation_date
                               f"The price ({snapshot.price_source}) is from {snapshot.price_date_text}, {lag} trading "
                               f"days before the report date {vdate:%d %b %Y} (limit {c.get('price_lag_days', 3)}); "
                               "upside, multiples and the rating are at that price.", float(lag)))
+    if getattr(val, "multi_segment_open", False):
+        tail = ("the peer EV/EBITDA weight is 0 until a sourced sum-of-the-parts is supplied" if val.ev_weight_zeroed
+                else "the analyst-selected peer set is used, but a sourced sum-of-the-parts is still needed")
+        flags.append(Flag("MULTI_SEGMENT_NO_SOTP", HIGH,
+                          "The company reports segments in different industries and no sum-of-the-parts is "
+                          f"supplied; a single-industry peer multiple does not value it, so {tail}.", None))
     if md is None or md.beta_raw is None:
         flags.append(Flag("BETA_DEFAULT", LOW, "No price history for a regression beta; default beta used.", None))
     if val.peer_ev_ebitda is None:

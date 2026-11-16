@@ -37,6 +37,18 @@
     "glide_to_year": 5,
     "method": "Long-run anchors reached in forecast year 5 (glide_to_year). Revenue growth anchor = average of the company's revenue CAGR over the last 10 years (company_years; fewer when Screener has less history) and the median 5-year revenue CAGR of peers with five yearly growth rates, after Tukey trimming (values outside quartile 1 - 1.5 x IQR to quartile 3 + 1.5 x IQR excluded; at least two peers), bounded between terminal growth and 20% (growth_cap); the company figure alone when no peer median. EBITDA margin anchor = median EBITDA margin of the last 10 reported years, capped at the gross margin implied by the COGS driver. FY1 comes from the reported quarters (else the 3-year figure); growth and margin then move in a straight line to the anchor. An analyst input replaces its year and the line resumes from it."
   },
+  "relative": {
+    "pe_history_years": 5,
+    "pe_reversion": 0.5,
+    "pe_outlier_multiple": 2.0,
+    "peer_iqr_k": 1.5,
+    "peer_bs_max_gap_months": 3,
+    "method": "P/E: fiscal-year-end P/E for the last 5 years = month-end traded price / EPS excluding exceptional items (Screener 'Profit for PE' / that year's share count); years above 2x the median are excluded. Base multiple = current P/E (market cap / trailing 'Profit for PE') + 50% of the gap to the median of the remaining years; bear = min(current, base - 1 SD), bull = max(current, base + 1 SD). EV/EBITDA: peer multiples between 0x and 100x on a balance sheet within 3 months of the subject's, Tukey-trimmed (outside quartile 1 - 1.5 x IQR to quartile 3 + 1.5 x IQR, Excel QUARTILE.INC); base = median, bear = 25th percentile, bull = 75th percentile of the trimmed set."
+  },
+  "multi_segment": {
+    "symbols": ["RELIANCE", "ITC", "GRASIM", "ADANIENT", "LT"],
+    "source": "Companies whose reported operating segments (Ind AS 108 segment note in the annual report) span different industries; a single same-industry peer median does not value them. Until a sourced sum-of-the-parts is supplied the peer EV/EBITDA weight is 0 unless the analyst selects the peer set."
+  },
   "target_weights": {"dcf": 0.5, "pe": 0.25, "ev_ebitda": 0.25},
   "rating_thresholds": [
     [0.15, "BUY"],

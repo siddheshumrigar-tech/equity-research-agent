@@ -220,8 +220,9 @@ class Charts:
         ax.legend(loc="lower left", bbox_to_anchor=(0, 1.0), ncol=len(series), handlelength=1.2, borderaxespad=0.2)
         return self._save(fig, name)
 
-    def pe_band(self, name, labels, values, mean: float, current: Optional[float], w, h) -> Optional[str]:
-        """Fiscal-year-end P/E bars, the current P/E and the mean as a reference line."""
+    def pe_band(self, name, labels, values, median: float, current: Optional[float], w, h,
+                base: Optional[float] = None) -> Optional[str]:
+        """Fiscal-year-end P/E bars, the current P/E, the median and the base (target) multiple as reference lines."""
         if not values:
             return None
         labs, vals = list(labels), list(values)
@@ -234,9 +235,11 @@ class Charts:
         ax.bar(labs, vals, color=cols, width=0.6)
         for i, v in enumerate(vals):
             ax.text(i, v, f"{v:.0f}x", ha="center", va="bottom", fontsize=5.8, color=INK)
-        ax.axhline(mean, color="#B91C1C", ls="--", lw=0.8, label=f"Mean of fiscal year-ends {mean:.0f}x")
-        ax.legend(loc="lower left", bbox_to_anchor=(0, 1.0), handlelength=1.6, borderaxespad=0.2)
-        ax.set_ylim(0, max(vals + [mean]) * 1.15)
+        ax.axhline(median, color="#B91C1C", ls="--", lw=0.8, label=f"Median of fiscal year-ends {median:.0f}x")
+        if base is not None:
+            ax.axhline(base, color=INK, ls=":", lw=0.8, label=f"Target multiple {base:.0f}x")
+        ax.legend(loc="lower left", bbox_to_anchor=(0, 1.0), handlelength=1.6, borderaxespad=0.2, ncol=2)
+        ax.set_ylim(0, max(vals + [median]) * 1.15)
         ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:.0f}x"))
         self._ax(ax)
         return self._save(fig, name)

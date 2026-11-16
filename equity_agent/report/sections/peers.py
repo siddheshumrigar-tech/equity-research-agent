@@ -112,13 +112,24 @@ def peer_section(r: R, num: int) -> list:
         u = unit[key]
         return fmt_num(v) if u == "num" else _fmt(u, v)
 
+    pm = res.valuation.peer_multiple
+    dropped = {s: st for s, st in (pm.excluded.items() if pm is not None else []) if st != "not available"}
+
+    def ev_cell(p, bold):
+        txt = cell("ev_ebitda", p.ev_ebitda)
+        return txt + "*" if p.symbol in dropped and txt != "n/a" else txt
+
     rows = [[r.P(c, "thl" if k is None else "th") for c, k in cols]]
     for p in [subj] + peers:
         bold = p is subj
         rows.append([r.P(f"<b>{_short(p.name)}</b>" if bold else _short(p.name), "tdl")] +
-                    [r.P(cell(k, getattr(p, k)), "tdb" if bold else "td") for _, k in cols[1:]])
+                    [r.P(ev_cell(p, bold) if k == "ev_ebitda" and not bold else cell(k, getattr(p, k)),
+                         "tdb" if bold else "td") for _, k in cols[1:]])
     med_row = [r.P("<b>Peer median</b>", "tdl")]
     for _, k in cols[1:]:
+        if k == "ev_ebitda" and pm is not None:
+            med_row.append(r.P(cell(k, pm.median) if pm.median is not None else "n/a", "tdb"))
+            continue
         vals = [getattr(p, k) for p in peers if getattr(p, k) is not None and (k not in _RANGE or _valid(k, getattr(p, k)))]
         med_row.append(r.P(cell(k, statistics.median(vals)) if len(vals) >= 2 else "n/a", "tdb"))
     rows.append(med_row)
@@ -131,7 +142,10 @@ def peer_section(r: R, num: int) -> list:
                          f"{ps.source}, fetched {ps.fetched_at}. Margins and EV/EBITDA on "
                          f"{' / '.join(basis) or 'latest'} figures; EV = market cap + borrowings - cash - investments. "
                          "ROE and ROCE for the latest fiscal year, on average balances. "
-                         "P/E above 200x and EV/EBITDA above 100x are shown as n/a and left out of medians."))
+                         "P/E above 200x and EV/EBITDA above 100x are shown as n/a and left out of medians. "
+                         "EV/EBITDA median after Tukey trimming (1.5 x IQR)"
+                         + (": * excluded, " + "; ".join(f"{s} ({st})" for s, st in dropped.items()) if dropped
+                            else "; no peer excluded") + "."))
     out += ratios_vs_peers(r, subj, peers)
     out += peer_history_section(r, subj, peers)
     return out
@@ -215,6 +229,10 @@ def ratios_vs_peers(r: R, subj, peers) -> list:
         p_vals = [getattr(p, key) for p in peers]
         valid = [v for v in p_vals if _valid(key, v)]
         med = statistics.median(valid) if len(valid) >= 2 else None
+        pm = r.res.valuation.peer_multiple
+        if key == "ev_ebitda" and pm is not None:  # the trimmed set the valuation uses
+            med = pm.median
+            valid = [v for p, v in zip(peers, p_vals) if p.symbol in pm.kept] or valid
         rng = f"{_fmt(unit, min(valid))} to {_fmt(unit, max(valid))}" if valid else "n/a"
         vals = [s_val if _valid(key, s_val) else None] + [v if _valid(key, v) else None for v in p_vals]
         p = r.charts.peer_bars(f"peer_{key}", names, vals, 0, med, widths[5] - 6, ch_h, unit=unit)

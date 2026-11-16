@@ -73,6 +73,40 @@ class Peer:
 
 
 @dataclass
+class PeerMultiple:
+    """A peer multiple after validity filters and Tukey trimming (see ``PeerSet.trimmed``)."""
+    metric: str
+    status: Dict[str, str]  # symbol -> "kept", "Tukey outlier", "outside 0x-100x", "balance sheet ...", "not available"
+    valid: Dict[str, float]
+    fences: Optional[tuple]
+    kept: Dict[str, float]
+    median: Optional[float]
+    q1: Optional[float]  # 25th percentile of the kept values (bear case)
+    q3: Optional[float]  # 75th percentile (bull case)
+    k: float = 1.5
+
+    @property
+    def count(self) -> int:
+        return len(self.kept)
+
+    @property
+    def excluded(self) -> Dict[str, str]:
+        return {s: st for s, st in self.status.items() if st != "kept"}
+
+
+_MON = {m: i for i, m in enumerate(["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov",
+                                    "Dec"], 1)}
+
+
+def month_index(label: str) -> Optional[int]:
+    """'Sep 2026' -> months since year 0; None when the label is not a month and year."""
+    m = re.match(r"([A-Za-z]{3})\w*\s+(\d{4})", label or "")
+    if not m or m.group(1).title() not in _MON:
+        return None
+    return int(m.group(2)) * 12 + _MON[m.group(1).title()]
+
+
+@dataclass
 class PeerSet:
     subject: str
     peers: List[Peer]
@@ -95,6 +129,38 @@ class PeerSet:
 
     def count(self, metric: str) -> int:
         return len(self.values(metric))
+
+    @property
+    def analyst_selected(self) -> bool:
+        return self.source.startswith("Analyst-selected")
+
+    def trimmed(self, metric: str = "ev_ebitda", k: float = 1.5, subject_bs: str = "",
+                max_gap_months: int = 3) -> "PeerMultiple":
+        """Valid peer multiples (inside the metric range, balance sheet within ``max_gap_months`` of the subject's;
+        an unknown peer date is kept), then Tukey-trimmed; median and quartiles (QUARTILE.INC) of what is left."""
+        lo, hi = {"ev_ebitda": EV_EBITDA_RANGE, "pe": PE_RANGE}.get(metric, (-1e9, 1e9))
+        ref = month_index(subject_bs)
+        status: Dict[str, str] = {}
+        valid: Dict[str, float] = {}
+        for p in self.peers:
+            v = getattr(p, metric)
+            gap = month_index(p.bs_date)
+            if v is None:
+                status[p.symbol] = "not available"
+            elif not lo < v < hi:
+                status[p.symbol] = f"outside {lo:.0f}x-{hi:.0f}x"
+            elif ref is not None and gap is not None and abs(ref - gap) > max_gap_months:
+                status[p.symbol] = f"balance sheet {p.bs_date} vs {subject_bs}"
+            else:
+                valid[p.symbol] = v
+        fences = tukey_fences(list(valid.values()), k)
+        kept = {s: v for s, v in valid.items() if fences is None or fences[0] <= v <= fences[1]}
+        for s in valid:
+            status[s] = "kept" if s in kept else "Tukey outlier"
+        q = statistics.quantiles(sorted(kept.values()), n=4, method="inclusive") if len(kept) >= 2 else None
+        return PeerMultiple(metric=metric, status=status, valid=valid, fences=fences, kept=kept,
+                            median=statistics.median(kept.values()) if len(kept) >= 2 else None,
+                            q1=q[0] if q else None, q3=q[2] if q else None, k=k)
 
     @property
     def has_history(self) -> bool:

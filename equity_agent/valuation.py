@@ -25,9 +25,12 @@ Three-stage DCF (FCFF, mid-period discounting from the valuation date)
 
 12-month target
     * DCF rolled forward 12 months at Ke minus dividend yield.
-    * P/E: mean of the last 5 fiscal-year-end P/Es (actual traded prices, per-year share
-      count) x next-twelve-months EPS.
-    * EV/EBITDA: peer median trailing EV/EBITDA x next-twelve-months EBITDA.
+    * P/E: current P/E + 50% of the gap to the median of the last 5 fiscal-year-end P/Es (actual traded
+      prices, per-year share count, EPS excl. exceptional items; years above 2x the median dropped) x
+      next-twelve-months EPS. Bear = min(current, base - 1 SD), bull = max(current, base + 1 SD).
+    * EV/EBITDA: Tukey-trimmed peer median trailing EV/EBITDA x next-twelve-months EBITDA (25th / 75th
+      percentile in the bear / bull case). Weight 0 for a multi-segment company without a sourced SOTP,
+      unless the analyst chose the peers.
     Weights from ``target_weights``, renormalised over the methods available. A sourced
     sum-of-the-parts (analyst input) replaces the blend.
     Rating on expected total return = target / price - 1 + dividend yield.
@@ -248,8 +251,75 @@ def ntm_weight(fin: CompanyFinancials, valuation_date: date) -> float:
     return min(1.0, max(0.0, (fy1_end_date(fin) - valuation_date).days / 365.0))
 
 
+def pe_share_count(fin: CompanyFinancials, k: int) -> float:
+    """Share count for year ``k``: attributable profit / reported EPS when within 0.67x-1.5x of today's count."""
+    eps = fin.eps[k] if k < len(fin.eps) else None
+    npf = fin.lines["profit_attributable"][k]
+    if eps and eps > 0 and npf > 0 and 0.67 < (npf / eps) / fin.shares_cr < 1.5:
+        return npf / eps
+    return fin.shares_cr
+
+
+def current_pe(fin: CompanyFinancials):
+    """(P/E, source) on earnings excluding exceptional items: market cap / trailing-twelve-month Screener 'Profit for
+    PE', else the last fiscal year's; None when those earnings are not positive."""
+    ttm = fin.ttm.get("profit_for_pe")
+    if ttm and ttm > 0:
+        return fin.market_cap / ttm, "market cap / trailing-twelve-month profit excl. exceptional items (Screener)"
+    last = fin.lines["profit_for_pe"][-1]
+    if last > 0:
+        return fin.market_cap / last, f"market cap / {fin.year_labels[-1]} profit excl. exceptional items"
+    return None, "not meaningful (earnings not positive)"
+
+
+@dataclass
+class PEBand:
+    """Partial reversion of today's P/E towards its own history."""
+    history: Dict[str, float]
+    kept: Dict[str, float]
+    excluded: List[str]
+    median: Optional[float]
+    mean: Optional[float]
+    sd: Optional[float]
+    current: Optional[float]
+    base: Optional[float]
+    bear: Optional[float]
+    bull: Optional[float]
+    reversion: float
+    outlier_multiple: float
+
+
+def pe_band(history: Dict[str, float], current: Optional[float], reversion: float = 0.5,
+            outlier_multiple: float = 2.0) -> PEBand:
+    """Years above ``outlier_multiple`` x the median are dropped; base = current + reversion x (median - current);
+    bear = min(current, base - 1 SD), bull = max(current, base + 1 SD). Fewer than 2 years: base = current."""
+    kept, excluded = dict(history), []
+    if len(history) >= 2:
+        m0 = statistics.median(history.values())
+        kept = {y: x for y, x in history.items() if x <= outlier_multiple * m0}
+        excluded = [y for y in history if y not in kept]
+    med = statistics.median(kept.values()) if len(kept) >= 2 else None
+    mean = statistics.mean(kept.values()) if len(kept) >= 2 else None
+    sd = statistics.stdev(kept.values()) if len(kept) >= 2 else None
+    if current is not None and med is not None:
+        base = current + reversion * (med - current)
+    else:
+        base = current if current is not None else med
+    if base is None:
+        return PEBand(history, kept, excluded, med, mean, sd, current, None, None, None, reversion, outlier_multiple)
+    ref = current if current is not None else base
+    bear = min(ref, base - sd) if sd is not None else min(ref, base)
+    bull = max(ref, base + sd) if sd is not None else max(ref, base)
+    return PEBand(history, kept, excluded, med, mean, sd, current, base, bear, bull, reversion, outlier_multiple)
+
+
+def is_multi_segment(fin: CompanyFinancials, cfg: dict) -> bool:
+    return fin.symbol.upper() in {s.upper() for s in cfg.get("multi_segment", {}).get("symbols", [])}
+
+
 def historical_pe(fin: CompanyFinancials, md: Optional[MarketData], max_years: int = 5, notes: Optional[list] = None):
-    """Fiscal-year-end P/E = actual traded price / EPS on that year's share count.
+    """Fiscal-year-end P/E = actual traded price / EPS excluding exceptional items (Screener 'Profit for PE') on
+    that year's share count.
 
     Share count per year = net profit / reported EPS when it is within 0.67x-1.5x of today's count (buybacks,
     issuance); otherwise (splits / bonus issues not restated) today's count is used.
@@ -266,15 +336,10 @@ def historical_pe(fin: CompanyFinancials, md: Optional[MarketData], max_years: i
         lab = fin.period_labels[k]
         mon = _MONTH.get(lab[:3])
         key = f"{fin.years[k]}-{mon:02d}" if mon else None
-        npf = fin.lines["profit_attributable"][k]
-        if key in prices and npf > 0:
-            eps = fin.eps[k] if k < len(fin.eps) else None
-            shares = shares_now
-            if eps and eps > 0:
-                implied = npf / eps
-                if 0.67 < implied / shares_now < 1.5:
-                    shares = implied
-            out[f"FY{fin.years[k] % 100:02d}"] = prices[key] / (npf / shares)
+        earn = fin.lines["profit_for_pe"][k]  # attributable profit excluding exceptional items
+        if key in prices and earn > 0:
+            shares = pe_share_count(fin, k)
+            out[f"FY{fin.years[k] % 100:02d}"] = prices[key] / (earn / shares)
         if len(out) >= max_years:
             break
     return dict(reversed(list(out.items())))
@@ -469,6 +534,24 @@ class Valuation:
     warnings: List[str] = field(default_factory=list)
     year_fraction: List[float] = field(default_factory=list)  # share of each DCF year after the valuation date
     bridge_date: str = ""  # balance sheet used for the equity bridge
+    pe_band: Optional["PEBand"] = None  # current, median, base / bear / bull P/E multiples
+    pe_current_source: str = ""
+    peer_multiple: Optional[object] = None  # peers.PeerMultiple for EV/EBITDA (kept / excluded peers, quartiles)
+    multi_segment: bool = False  # config multi_segment.symbols
+    multi_segment_open: bool = False  # multi-segment and no sourced SOTP
+    ev_weight_zeroed: bool = False  # ... and no analyst peer set: peer EV/EBITDA weight 0
+
+    @property
+    def pe_median(self) -> Optional[float]:
+        return self.pe_band.median if self.pe_band else None
+
+    @property
+    def pe_current(self) -> Optional[float]:
+        return self.pe_band.current if self.pe_band else None
+
+    @property
+    def pe_base(self) -> Optional[float]:
+        return self.pe_band.base if self.pe_band else None
 
     @property
     def verdict(self) -> str:  # kept for callers written against the old engine
@@ -482,11 +565,13 @@ def _dividend_yield(fin: CompanyFinancials) -> float:
     return (fin.dividend_yield or 0.0) / 100.0
 
 
-def _relative_values(fc: Forecast, w: float, shares: float, pe_mean, peer_mult, bnet):
+def _relative_values(fc: Forecast, w: float, shares: float, pe_mult, peer_mult, bnet):
+    """NTM EPS (no exceptional items are forecast, so it is also the adjusted EPS), NTM EBITDA and the P/E and
+    EV/EBITDA values per share at the given multiples."""
     F = fc.lines
     eps = ntm(F["profit_attributable"][0], F["profit_attributable"][1], w) / shares
     ebitda = ntm(F["ebitda"][0], F["ebitda"][1], w)
-    pe_v = pe_mean * eps if pe_mean is not None and eps > 0 else None
+    pe_v = pe_mult * eps if pe_mult is not None and eps > 0 else None
     ev_v = (peer_mult * ebitda + bnet) / shares if peer_mult is not None and ebitda > 0 else None
     return eps, ebitda, pe_v, ev_v
 
@@ -539,31 +624,48 @@ def compute_valuation(fin: CompanyFinancials, drivers: Drivers, forecast: Foreca
 
     # relative valuation
     pe_notes: List[str] = []
-    pe_hist = historical_pe(fin, md, notes=pe_notes)
+    rel = cfg["relative"]
+    pe_hist = historical_pe(fin, md, max_years=int(rel["pe_history_years"]), notes=pe_notes)
     warnings += pe_notes
-    if len(pe_hist) >= 2:
-        pe_mean = statistics.mean(pe_hist.values())
-        pe_sd = statistics.stdev(pe_hist.values())
-        pe_source = (f"Mean of fiscal-year-end P/E for {', '.join(pe_hist)} (yfinance month-end traded price / EPS on "
-                     f"that year's share count)")
-    elif fin.pe:
-        pe_mean, pe_sd = fin.pe, None
-        pe_source = "Current trailing P/E from Screener (historical prices unavailable)"
+    pe_cur, pe_cur_src = current_pe(fin)
+    band = pe_band(pe_hist, pe_cur, float(rel["pe_reversion"]), float(rel["pe_outlier_multiple"]))
+    pe_mean, pe_sd = band.mean, band.sd
+    if band.median is not None and pe_cur is not None:
+        pe_source = (f"Current {pe_cur:.1f}x ({pe_cur_src}) + {band.reversion:.0%} of the gap to the median "
+                     f"{band.median:.1f}x of fiscal-year-end P/E for {', '.join(band.kept)} (month-end traded price / "
+                     f"EPS excl. exceptional items on that year's share count)"
+                     + (f"; {', '.join(band.excluded)} above {band.outlier_multiple:.0f}x the median excluded"
+                        if band.excluded else ""))
+    elif band.base is not None:
+        pe_source = (f"Current P/E {pe_cur:.1f}x ({pe_cur_src}); fewer than 2 years of P/E history, no reversion"
+                     if pe_cur is not None else f"Median historical P/E {band.median:.1f}x (current P/E not meaningful)")
     else:
-        pe_mean, pe_sd, pe_source = None, None, "Not available"
-    peer_mult = peers.median("ev_ebitda") if peers is not None else None
-    n_peers = peers.count("ev_ebitda") if peers is not None else 0
-    ev_source = (f"Median trailing EV/EBITDA of {n_peers} Screener.in peers" + (f" ({peers.source})" if peers is not None
-                 and peers.source else "")) if peer_mult is not None else "Not available (no peer data)"
-    eps_ntm, ebitda_ntm, pe_value, ev_value = _relative_values(forecast, wgt, shares, pe_mean, peer_mult, bnet)
-    pe_low = (pe_mean - pe_sd) * eps_ntm if pe_value is not None and pe_sd is not None else None
-    pe_high = (pe_mean + pe_sd) * eps_ntm if pe_value is not None and pe_sd is not None else None
+        pe_source = "Not available"
+    pe_mults = {"base": band.base, "bull": band.bull, "bear": band.bear}
+    pm = (peers.trimmed("ev_ebitda", float(rel["peer_iqr_k"]), (fin.latest_bs or {}).get("label", ""),
+                        int(rel["peer_bs_max_gap_months"])) if peers is not None else None)
+    peer_mult = pm.median if pm is not None else None
+    peer_mults = {"base": peer_mult, "bull": pm.q3 if pm else None, "bear": pm.q1 if pm else None}
+    n_peers = pm.count if pm is not None else 0
+    ev_source = (f"Median trailing EV/EBITDA of {n_peers} of {len(peers.peers)} Screener.in peers after the 0x-100x, "
+                 f"balance-sheet-date and Tukey (1.5 x IQR) filters" + (f" ({peers.source})" if peers.source else "")
+                 if peer_mult is not None else "Not available (fewer than 2 usable peer multiples)")
+    eps_ntm, ebitda_ntm, pe_value, ev_value = _relative_values(forecast, wgt, shares, band.base, peer_mult, bnet)
+    pe_low = band.bear * eps_ntm if pe_value is not None else None
+    pe_high = band.bull * eps_ntm if pe_value is not None else None
     ebitda_ttm = ttm_ebitda(fin)
     cur_ev = current_enterprise_value(fin)
     cur_ev_ebitda = cur_ev / ebitda_ttm if ebitda_ttm and ebitda_ttm > 0 else None
 
     # target
     weights_cfg = dict(cfg["target_weights"])
+    multi_seg = is_multi_segment(fin, cfg)
+    seg_open = multi_seg and not (analyst is not None and analyst.sotp)
+    ev_zeroed = seg_open and not (peers is not None and peers.analyst_selected)
+    if ev_zeroed:
+        weights_cfg["ev_ebitda"] = 0.0
+        warnings.append("Multi-segment company without a sourced sum-of-the-parts: the single-industry peer "
+                        "EV/EBITDA weight is set to 0 until the analyst supplies a SOTP or a peer set.")
     values = {"dcf": dcf_12m, "pe": pe_value, "ev_ebitda": ev_value}
     blended, used = blend(values, weights_cfg)
     if pe_value is None:
@@ -622,7 +724,7 @@ def compute_valuation(fin: CompanyFinancials, drivers: Drivers, forecast: Foreca
             r_s = three_stage(inp_s, wacc, g, drivers.value("ronic_share", s), ronic_override)
             dcf_s = (r_s.ev + bnet) / shares
             dcf_s12 = dcf_s * (1 + ke - dy)
-            eps_s, ebitda_s, pe_s, ev_s = _relative_values(fc_s, wgt, shares, pe_mean, peer_mult, bnet)
+            eps_s, ebitda_s, pe_s, ev_s = _relative_values(fc_s, wgt, shares, pe_mults[s], peer_mults[s], bnet)
             tgt_s, _ = blend({"dcf": dcf_s12, "pe": pe_s, "ev_ebitda": ev_s}, weights_cfg)
             scen_vals[s] = ScenarioValue(
                 scenario=s, sales_growth=drivers.value("sales_growth", s), ebitda_margin=drivers.value("ebitda_margin", s),
@@ -667,7 +769,8 @@ def compute_valuation(fin: CompanyFinancials, drivers: Drivers, forecast: Foreca
         sensitivity_wacc=w_list, sensitivity_g=g_list, sensitivity_grid=grid, sens_growth=list(GROWTH_STEPS),
         sens_margin=list(MARGIN_STEPS), sens_gm_grid=gm_grid, scenarios=scen_vals, prob_weighted_value=pw,
         reverse_dcf_growth=rev, warnings=warnings, year_fraction=list(r.year_fraction),
-        bridge_date=bridge_date(fin, vdate),
+        bridge_date=bridge_date(fin, vdate), pe_band=band, pe_current_source=pe_cur_src, peer_multiple=pm,
+        multi_segment=multi_seg, multi_segment_open=seg_open, ev_weight_zeroed=ev_zeroed,
     )
 
 

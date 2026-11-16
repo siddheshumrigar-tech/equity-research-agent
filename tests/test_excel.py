@@ -151,9 +151,9 @@ def test_excel_target_and_rating_match_python(recalc_tata, res_tata, wb_tata):
     v = res_tata.valuation
     labels = _labels(wb_tata["Valuation Summary"])
     get = lambda lab: recalc_tata[("VALUATION SUMMARY", f"C{labels[lab]}")]
-    assert get("Mean P/E (x)") == pytest.approx(v.pe_mean, rel=1e-9)
-    assert get("P/E value per share (₹) = mean P/E x NTM EPS") == pytest.approx(v.pe_value, abs=0.01)
-    assert get("Peer median EV/EBITDA (x)") == pytest.approx(v.peer_ev_ebitda, rel=1e-9)
+    assert get("Mean P/E of the kept years (x)") == pytest.approx(v.pe_mean, rel=1e-9)
+    assert get("P/E value per share (₹) = P/E used x NTM EPS") == pytest.approx(v.pe_value, abs=0.01)
+    assert get("Peer median EV/EBITDA (x), Tukey-trimmed (Peers)") == pytest.approx(v.peer_ev_ebitda, rel=1e-9)
     assert get("EV/EBITDA value per share (₹)") == pytest.approx(v.ev_ebitda_value, abs=0.01)
     assert get("TARGET PRICE, 12 months (₹)") == pytest.approx(v.target_price, abs=0.01)
     assert get("Expected total return (upside + dividend yield)") == pytest.approx(v.expected_total_return, abs=1e-6)

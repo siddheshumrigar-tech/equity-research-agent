@@ -133,9 +133,9 @@ def test_relative_methods(res_tata):
     F = fc.lines
     eps = (w * F["profit_attributable"][0] + (1 - w) * F["profit_attributable"][1]) / v.shares_cr
     assert v.ntm_eps == pytest.approx(eps)
-    assert v.pe_value == pytest.approx(v.pe_mean * eps)
-    assert v.pe_low < v.pe_value < v.pe_high
-    assert v.peer_ev_ebitda == pytest.approx(res_tata.peers.median("ev_ebitda"))
+    assert v.pe_value == pytest.approx(v.pe_base * eps)
+    assert v.pe_low <= v.pe_value <= v.pe_high
+    assert v.peer_ev_ebitda == pytest.approx(v.peer_multiple.median)
     bridge = v.cash + v.investments - v.borrowings - v.minority_interest
     assert v.ev_ebitda_value == pytest.approx((v.peer_ev_ebitda * v.ntm_ebitda + bridge) / v.shares_cr)
 
@@ -155,8 +155,10 @@ def test_historical_pe_uses_traded_prices_and_year_share_count(fin_tata, res_tat
     pe = historical_pe(fin_tata, md)
     k = fin_tata.n - 1
     price = md.month_end_prices_unadj[f"{fin_tata.years[k]}-03"]
-    eps = fin_tata.eps[k]
-    assert pe[f"FY{fin_tata.years[k] % 100:02d}"] == pytest.approx(price / eps, rel=1e-6)
+    L = fin_tata.lines
+    shares = L["profit_attributable"][k] / fin_tata.eps[k]  # that year's share count
+    eps_excl = L["profit_for_pe"][k] / shares  # EPS excluding exceptional items
+    assert pe[f"FY{fin_tata.years[k] % 100:02d}"] == pytest.approx(price / eps_excl, rel=1e-6)
 
 
 def test_three_stage_lowers_tv_share(res_tata, res_asian):

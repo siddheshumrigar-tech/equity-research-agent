@@ -51,12 +51,17 @@ def story_in_charts(r: R, num: int) -> list:
     e4 = r.ex.make(f"Cash generation ({RS} Cr)", r.img(p4, HALF_W, CH_H), "Screener.in cash flow, model estimates")
 
     # 5. valuation history
-    if v.pe_history and v.pe_mean:
-        p5 = ch.pe_band("story_pe", list(v.pe_history), list(v.pe_history.values()), v.pe_mean, f.pe, HALF_W, CH_H)
-        e5 = r.ex.make("P/E at each fiscal year-end vs its mean, and today", r.img(p5, HALF_W, CH_H),
-                       "yfinance month-end prices, Screener.in EPS; 'Now' = Screener trailing P/E")
+    if v.pe_history and v.pe_median:
+        p5 = ch.pe_band("story_pe", list(v.pe_history), list(v.pe_history.values()), v.pe_median, v.pe_current,
+                        HALF_W, CH_H, base=v.pe_base)
+        excl = v.pe_band.excluded
+        e5 = r.ex.make("P/E at each fiscal year-end vs its median, today and the target multiple",
+                       r.img(p5, HALF_W, CH_H),
+                       "yfinance month-end prices, Screener.in EPS excl. exceptional items; 'Now' = market cap / "
+                       "trailing profit excl. exceptional items" + (f"; {', '.join(excl)} left out of the median "
+                                                                    "(above 2x)" if excl else ""))
     else:
-        e5 = r.ex.make("P/E at each fiscal year-end vs its mean", r.img(None, HALF_W, CH_H), "yfinance, Screener.in")
+        e5 = r.ex.make("P/E at each fiscal year-end vs its median", r.img(None, HALF_W, CH_H), "yfinance, Screener.in")
 
     # 6. shareholding
     sh, sl = f.shareholding, f.shareholding_labels

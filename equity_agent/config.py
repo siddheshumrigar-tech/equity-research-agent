@@ -24,6 +24,10 @@ DEFAULTS = {
     "anchors": {"company_years": 10, "peer_years": 5, "peer_iqr_k": 1.5, "growth_cap": 0.20, "margin_years": 10,
                 "glide_to_year": 5, "method": "Long-run anchors for revenue growth and EBITDA margin (see "
                                               "config/market.json)."},
+    "relative": {"pe_history_years": 5, "pe_reversion": 0.5, "pe_outlier_multiple": 2.0, "peer_iqr_k": 1.5,
+                 "peer_bs_max_gap_months": 3,
+                 "method": "Partial P/E reversion and Tukey-trimmed peer EV/EBITDA (see config/market.json)."},
+    "multi_segment": {"symbols": [], "source": ""},
     "target_weights": {"dcf": 0.5, "pe": 0.25, "ev_ebitda": 0.25},
     "rating_thresholds": [[0.15, "BUY"], [0.05, "ADD"], [-0.05, "REDUCE"]],
     "rating_floor": "SELL",

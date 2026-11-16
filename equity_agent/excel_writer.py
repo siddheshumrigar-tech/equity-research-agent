@@ -222,7 +222,7 @@ def _put(ws, row: int, col: int, value, fmt: Optional[str] = None, bold: bool = 
 IS_KEYS = ["sales", "growth", "cogs", "gross_profit", "gross_margin", "opex", "ebitda", "ebitda_margin", None,
            "other_income", "exceptional_items", "depreciation", "ebit", "interest", "pbt", "pbt_margin", "tax",
            "tax_rate", "net_profit", "net_margin", "minority_share", "profit_attributable", "exceptional_items_at",
-           "adjusted_pat", None, "eps", "eps_adj", "dividend_payout", "dividends"]
+           "adjusted_pat", "profit_for_pe", None, "eps", "eps_adj", "dividend_payout", "dividends"]
 PPE_KEYS = ["opening_net", "capex", "cwip_increase", "lease_additions", "depreciation", "other_movements",
             "closing_net", None, "gross_block", "retirements", "acc_dep", "cwip", None, ("h_build",), "growth",
             "lease_dep", "non_lease_dep", "capex_maint", "delta_sales", "capex_growth", None, ("h_ratios",),
@@ -744,6 +744,8 @@ def write_income_statement(wb, ctx: Ctx):
     w("exceptional_items_at", "Exceptional items, after tax (none forecast)", L["exceptional_items_at"], lambda i: 0)
     w("adjusted_pat", "Adjusted PAT (excl. exceptional items; actual: Screener 'Profit excl Excep')", L["adjusted_pat"],
       lambda i: f"={c(i)}{R['net_profit']}-{c(i)}{R['exceptional_items_at']}")
+    w("profit_for_pe", "Earnings for P/E: attributable profit excl. exceptional items (actual: Screener 'Profit for "
+      "PE')", L["profit_for_pe"], lambda i: f"={c(i)}{R['profit_attributable']}-{c(i)}{R['exceptional_items_at']}")
     eps_act = [fin.eps[i] if fin.eps[i] is not None else f"={c(i)}{R['profit_attributable']}/{D['shares']}"
                for i in range(n)]
     w("eps", "Reported EPS (₹) (actual: Screener; forecast: attributable profit / current shares)", eps_act,
@@ -1660,16 +1662,27 @@ def write_peers(wb, ctx: Ctx):
     _title(ws, f"{ctx.fin.name} - Peer Comparison",
            f"{src}. EV = market cap + borrowings - cash - investments; multiples on TTM figures where Screener shows "
            "them. Blue cells are Screener values.", pal)
-    heads = [h for _, h, _ in PEER_COLS] + ["In EV/EBITDA median"]
+    heads = [h for _, h, _ in PEER_COLS] + ["Balance sheet", "Date aligned (1 = yes)", "EV/EBITDA valid",
+                                            "EV/EBITDA kept (Tukey)", "Status"]
     _head_row(ws, 4, heads, pal)
     ws.column_dimensions["A"].width = 30
     for j in range(2, len(heads) + 1):
         ws.column_dimensions[get_column_letter(j)].width = 13
+    ws.column_dimensions[get_column_letter(len(heads))].width = 28
     rows = [subject_snapshot(ctx.fin)] + (list(ps.peers) if ps is not None else [])
     r0 = 5
     evc = get_column_letter(1 + [k for k, _, _ in PEER_COLS].index("ev_ebitda"))
-    helper_col = len(PEER_COLS) + 1
+    c_bs, c_al, c_val, c_kept, c_st = (len(PEER_COLS) + k for k in range(1, 6))
+    L_al, L_val, L_kept = (get_column_letter(x) for x in (c_al, c_val, c_kept))
     lo, hi = EV_EBITDA_RANGE
+    pm = ctx.val.peer_multiple
+    last = r0 + len(rows) - 1
+    rm = last + 2
+    # trim block below the medians: quartiles of the valid values, fences, then quartiles of the kept values
+    tb = rm + 2
+    T = {key: tb + k for k, key in enumerate(("t_k", "t_q1", "t_q3", "t_lo", "t_hi", "t_med", "t_p25", "t_p75"))}
+    p1, pn = r0 + 1, max(last, r0 + 1)
+    vrng, krng = f"{L_val}{p1}:{L_val}{pn}", f"{L_kept}{p1}:{L_kept}{pn}"
     for i, p in enumerate(rows):
         r = r0 + i
         for j, (key, _, fmt) in enumerate(PEER_COLS, 1):
@@ -1679,32 +1692,59 @@ def write_peers(wb, ctx: Ctx):
             c = _put(ws, r, j, v, fmt)
             if i == 0:
                 c.font = Font(bold=True, color=BLUE if not isinstance(v, str) else BLACK)
-        if i > 0:
-            ws.cell(r, helper_col, f'=IF(AND(ISNUMBER({evc}{r}),{evc}{r}>{lo},{evc}{r}<{hi}),{evc}{r},"")').number_format = F_X1
-    last = r0 + len(rows) - 1
-    rm = last + 2
-    ws.cell(rm, 1, "Peer median (excl. subject)").font = Font(bold=True)
-    hcol = get_column_letter(helper_col)
+        ws.cell(r, c_bs, p.bs_date or "n/a")
+        if i == 0:
+            continue
+        status = pm.status.get(p.symbol, "") if pm is not None else ""
+        _put(ws, r, c_al, 0 if status.startswith("balance sheet") else 1, '0')
+        _put(ws, r, c_val, f'=IF(AND(ISNUMBER({evc}{r}),{evc}{r}>{lo},{evc}{r}<{hi},{L_al}{r}=1),{evc}{r},"")', F_X1)
+        _put(ws, r, c_kept, f'=IF(ISNUMBER({L_val}{r}),IF(COUNT({vrng})<2,{L_val}{r},IF(AND({L_val}{r}>=$C${T["t_lo"]},'
+                            f'{L_val}{r}<=$C${T["t_hi"]}),{L_val}{r},"")),"")', F_X1)
+        ws.cell(r, c_st, status).font = Font(size=9, color=GREY if status == "kept" else "C00000")
+    ws.cell(rm, 1, "Peer median (excl. subject; EV/EBITDA: Tukey-trimmed)").font = Font(bold=True)
     for j, (key, _, fmt) in enumerate(PEER_COLS, 1):
         if fmt is None or key in ("price", "market_cap", "ev"):
             continue
         col = get_column_letter(j)
         if key == "ev_ebitda":
-            f = (f'=IF(COUNT({hcol}{r0 + 1}:{hcol}{max(last, r0 + 1)})>=2,MEDIAN({hcol}{r0 + 1}:{hcol}{max(last, r0 + 1)}),"n/a")'
-                 if len(rows) > 1 else '="n/a"')
+            f = f"=C{T['t_med']}"
         else:
             f = (f'=IF(COUNT({col}{r0 + 1}:{col}{last})>=1,MEDIAN({col}{r0 + 1}:{col}{last}),"n/a")'
                  if len(rows) > 1 else '="n/a"')
         c = ws.cell(rm, j, f)
         c.number_format = fmt
         c.font = Font(bold=True)
-    ctx.refs["peer_ev_ebitda"] = f"{q(S_PEERS)}!${evc}${rm}"
-    ws.cell(rm + 1, 1, f"EV/EBITDA median uses values between {lo:.0f}x and {hi:.0f}x and needs at least two peers.") \
-        .font = Font(size=9, color=GREY)
-    nxt = rm + 3
+    k_iqr = float(ctx.cfg["relative"]["peer_iqr_k"])
+    two = f"COUNT({vrng})>=2"
+    trim = [("t_k", "Tukey multiple of the interquartile range", k_iqr, '0.0'),
+            ("t_q1", "Valid EV/EBITDA: quartile 1 (QUARTILE = QUARTILE.INC)", f'=IF({two},QUARTILE({vrng},1),"n/a")', F_X1),
+            ("t_q3", "Valid EV/EBITDA: quartile 3 (QUARTILE = QUARTILE.INC)", f'=IF({two},QUARTILE({vrng},3),"n/a")', F_X1),
+            ("t_lo", "Lower fence = Q1 - k x (Q3 - Q1)",
+             f'=IF({two},C{T["t_q1"]}-C{T["t_k"]}*(C{T["t_q3"]}-C{T["t_q1"]}),"n/a")', F_X1),
+            ("t_hi", "Upper fence = Q3 + k x (Q3 - Q1)",
+             f'=IF({two},C{T["t_q3"]}+C{T["t_k"]}*(C{T["t_q3"]}-C{T["t_q1"]}),"n/a")', F_X1),
+            ("t_med", "Trimmed median EV/EBITDA (base case)",
+             f'=IF(COUNT({krng})>=2,MEDIAN({krng}),"n/a")', F_X1),
+            ("t_p25", "Trimmed 25th percentile (bear case)", f'=IF(COUNT({krng})>=2,QUARTILE({krng},1),"n/a")',
+             F_X1),
+            ("t_p75", "Trimmed 75th percentile (bull case)", f'=IF(COUNT({krng})>=2,QUARTILE({krng},3),"n/a")',
+             F_X1)]
+    if len(rows) > 1:
+        for key, lab, f, fmt in trim:
+            ws.cell(T[key], 1, lab).font = Font(bold=key == "t_med")
+            _put(ws, T[key], 3, f, fmt, bold=key == "t_med")
+        ctx.refs["peer_ev_ebitda"] = f"{q(S_PEERS)}!$C${T['t_med']}"
+        ctx.refs["peer_p25"] = f"{q(S_PEERS)}!$C${T['t_p25']}"
+        ctx.refs["peer_p75"] = f"{q(S_PEERS)}!$C${T['t_p75']}"
+    else:
+        ctx.refs["peer_ev_ebitda"] = f"{q(S_PEERS)}!${evc}${rm}"
+    ws.cell(rm + 1, 1, f"EV/EBITDA uses peers between {lo:.0f}x and {hi:.0f}x whose balance sheet is within "
+                       f"{int(ctx.cfg['relative']['peer_bs_max_gap_months'])} months of the subject's (unknown dates "
+                       "kept), then drops Tukey outliers; at least two peers.").font = Font(size=9, color=GREY)
+    nxt = T["t_p75"] + 2
     if ps is not None and ps.warnings:
         for k, wtxt in enumerate(ps.warnings):
-            ws.cell(rm + 3 + k, 1, wtxt).font = Font(size=9, color=GREY)
+            ws.cell(nxt + k, 1, wtxt).font = Font(size=9, color=GREY)
         nxt += len(ps.warnings)
     if ps is not None and ps.has_history:
         _write_peer_history(ws, ctx, rows, nxt + 1)
@@ -1805,54 +1845,92 @@ def write_valuation_summary(wb, ctx: Ctx):
     prices = (md.month_end_prices_unadj or md.month_end_prices) if md is not None else {}
     from .valuation import _MONTH
 
-    rows = {"price": "Month-end price at fiscal year end (₹)", "np": "Attributable profit (₹ Cr)", "shares": "Share count (Cr)",
-            "pe": "P/E (x)"}
+    rel = ctx.cfg["relative"]
+    rows = {"price": "Month-end price at fiscal year end (₹)",
+            "earn": "Earnings for P/E: attributable profit excl. exceptional items (₹ Cr)",
+            "attrib": "Attributable profit (₹ Cr)", "eps": "Reported EPS (₹)",
+            "shares": "Share count (Cr) = attributable profit / EPS if within 0.67x-1.5x of today's, else today's",
+            "pe": "P/E (x)", "kept": "P/E kept (x) (years above the outlier multiple x median excluded)"}
     for j, key in enumerate(rows):
         R[f"pe_{key}"] = r + 1 + j
         ws.cell(r + 1 + j, 1, rows[key])
+    r = R["pe_kept"] + 1
+    for key in ("pe_out_mult", "pe_med_all"):
+        R[key] = r
+        r += 1
+    rng = f"B{R['pe_pe']}:{get_column_letter(max(2, len(hist) + 1))}{R['pe_pe']}"
+    krng = f"B{R['pe_kept']}:{get_column_letter(max(2, len(hist) + 1))}{R['pe_kept']}"
     for j, (lab, pe) in enumerate(hist, 2):
         k = labels_idx[lab]
         mon = _MONTH.get(fin.period_labels[k][:3])
         price = prices.get(f"{fin.years[k]}-{mon:02d}")
-        npf = fin.lines["net_profit"][k]
-        shares = npf * pe / price if price else None  # share count the engine used for that year
         cl = get_column_letter(j)
+        isc = lambda key: f"{q(S_IS)}!{ctx.col(k)}{is_r[key]}"
         _put(ws, R["pe_price"], j, price, F_EPS)
-        _put(ws, R["pe_np"], j, f"={q(S_IS)}!{ctx.col(k)}{is_r['profit_attributable']}", F_NUM)
-        _put(ws, R["pe_shares"], j, shares, '#,##0.00')
-        _put(ws, R["pe_pe"], j, f"={cl}{R['pe_price']}/({cl}{R['pe_np']}/{cl}{R['pe_shares']})", F_X1, bold=True)
-    r = R["pe_pe"] + 1
-    rng = f"B{R['pe_pe']}:{get_column_letter(max(2, len(hist) + 1))}{R['pe_pe']}"
-    items = [
-        ("pe_fallback", "Current trailing P/E (Screener; used if fewer than 2 history points)", fin.pe, F_X1, None),
-        ("pe_mean", "Mean P/E (x)", f'=IF(COUNT({rng})>=2,AVERAGE({rng}),IF(ISNUMBER(C{r}),C{r},"n/a"))', F_X1, None),
-        ("pe_sd", "Standard deviation (x)", f'=IF(COUNT({rng})>=2,STDEV({rng}),"n/a")', F_X1, None),
-    ]
+        _put(ws, R["pe_earn"], j, f"={isc('profit_for_pe')}", F_NUM)
+        _put(ws, R["pe_attrib"], j, f"={isc('profit_attributable')}", F_NUM)
+        _put(ws, R["pe_eps"], j, f"={isc('eps')}", F_EPS)
+        ratio = f"({cl}{R['pe_attrib']}/{cl}{R['pe_eps']})/{D['shares']}"
+        _put(ws, R["pe_shares"], j, f"=IF(AND({cl}{R['pe_eps']}>0,{cl}{R['pe_attrib']}>0),IF(AND({ratio}>0.67,"
+                                    f"{ratio}<1.5),{cl}{R['pe_attrib']}/{cl}{R['pe_eps']},{D['shares']}),{D['shares']})",
+             '#,##0.00')
+        _put(ws, R["pe_pe"], j, f"={cl}{R['pe_price']}/({cl}{R['pe_earn']}/{cl}{R['pe_shares']})", F_X1, bold=True)
+        _put(ws, R["pe_kept"], j, f'=IF(COUNT({rng})<2,{cl}{R["pe_pe"]},IF({cl}{R["pe_pe"]}<=$C${R["pe_out_mult"]}'
+                                  f'*$C${R["pe_med_all"]},{cl}{R["pe_pe"]},"excluded"))', F_X1)
+    ws.cell(R["pe_out_mult"], 1, "Outlier multiple of the median (config relative.pe_outlier_multiple)")
+    _put(ws, R["pe_out_mult"], 3, float(rel["pe_outlier_multiple"]), '0.0', color=BLUE)
+    ws.cell(R["pe_med_all"], 1, "Median P/E, all years (x)")
+    _put(ws, R["pe_med_all"], 3, f'=IF(COUNT({rng})>=1,MEDIAN({rng}),"n/a")', F_X1)
+    ttm_pe = fin.ttm.get("profit_for_pe")
+    cur_earn = ttm_pe if ttm_pe and ttm_pe > 0 else f"={q(S_IS)}!{ctx.col(n - 1)}{is_r['profit_for_pe']}"
     first_fc, second_fc = ctx.col(n), ctx.col(n + 1)
     shares = D["shares"]
     w_ = D["ntm_w"]
-    items += [
+    items = [
+        ("pe_median", "Median P/E of the kept years (x)", f'=IF(COUNT({krng})>=2,MEDIAN({krng}),"n/a")', F_X1),
+        ("pe_mean", "Mean P/E of the kept years (x)", f'=IF(COUNT({krng})>=2,AVERAGE({krng}),"n/a")', F_X1),
+        ("pe_sd", "Standard deviation of the kept years (x)", f'=IF(COUNT({krng})>=2,STDEV({krng}),"n/a")', F_X1),
+        ("pe_cur_earn", "Earnings for the current P/E (₹ Cr): " + ("trailing twelve months, Screener 'Profit for PE'"
+                                                                    if ttm_pe and ttm_pe > 0 else
+                                                                    f"{fin.year_labels[-1]} (no TTM figure)"),
+         cur_earn, F_NUM),
+        ("pe_current", "Current P/E (x) = market cap / earnings for P/E",
+         f'=IF(C{{cur_earn}}>0,{D["mcap"]}/C{{cur_earn}},"n/a")', F_X1),
+        ("pe_rev", "Share of the gap to the median closed (config relative.pe_reversion)", float(rel["pe_reversion"]),
+         '0%'),
+        ("pe_base", "Base P/E (x) = current + share x (median - current)",
+         '=IF(AND(ISNUMBER(C{cur}),ISNUMBER(C{med})),C{cur}+C{rev}*(C{med}-C{cur}),IF(ISNUMBER(C{cur}),C{cur},C{med}))',
+         F_X1),
+        ("pe_bear", "Bear P/E (x) = MIN(current, base - 1 SD)",
+         '=MIN(IF(ISNUMBER(C{cur}),C{cur},C{base}),C{base}-IF(ISNUMBER(C{sd}),C{sd},0))', F_X1),
+        ("pe_bull", "Bull P/E (x) = MAX(current, base + 1 SD)",
+         '=MAX(IF(ISNUMBER(C{cur}),C{cur},C{base}),C{base}+IF(ISNUMBER(C{sd}),C{sd},0))', F_X1),
         ("ntm_eps", f"NTM EPS (₹) = weight x {ctx.forecast.year_labels[0]} + (1 - weight) x {ctx.forecast.year_labels[1]}",
          f"=({w_}*{q(S_IS)}!{first_fc}{is_r['profit_attributable']}+(1-{w_})*{q(S_IS)}!{second_fc}{is_r['profit_attributable']})/{shares}",
-         F_EPS, None),
-        ("pe_value", "P/E value per share (₹) = mean P/E x NTM EPS", None, F_RS, None),
-        ("pe_low", "P/E band low (mean - 1 sd)", None, F_RS, None),
-        ("pe_high", "P/E band high (mean + 1 sd)", None, F_RS, None),
+         F_EPS),
+        ("pe_active", "P/E used, active scenario (x) = CHOOSE(Drivers scenario, base, bull, bear)",
+         "=CHOOSE(Drivers!$C$4,C{base},C{bull},C{bear})", F_X1),
+        ("pe_value", "P/E value per share (₹) = P/E used x NTM EPS", None, F_RS),
+        ("pe_low", "P/E value, bear multiple (₹)", None, F_RS),
+        ("pe_high", "P/E value, bull multiple (₹)", None, F_RS),
     ]
-    for key, lab, f, fmt, _ in items:
+    for key, *_ in items:
         R[key] = r
-        ws.cell(r, 1, lab)
         r += 1
-    _put(ws, R["pe_fallback"], 3, fin.pe, F_X1)
-    _put(ws, R["pe_mean"], 3, f'=IF(COUNT({rng})>=2,AVERAGE({rng}),IF(ISNUMBER(C{R["pe_fallback"]}),C{R["pe_fallback"]},"n/a"))',
-         F_X1, bold=True)
-    _put(ws, R["pe_sd"], 3, f'=IF(COUNT({rng})>=2,STDEV({rng}),"n/a")', F_X1)
-    _put(ws, R["ntm_eps"], 3, items[3][2], F_EPS)
-    pe_ok = f'AND(ISNUMBER(C{R["pe_mean"]}),C{R["ntm_eps"]}>0)'
-    _put(ws, R["pe_value"], 3, f'=IF({pe_ok},C{R["pe_mean"]}*C{R["ntm_eps"]},"n/a")', F_RS, bold=True)
-    _put(ws, R["pe_low"], 3, f'=IF(AND({pe_ok},ISNUMBER(C{R["pe_sd"]})),(C{R["pe_mean"]}-C{R["pe_sd"]})*C{R["ntm_eps"]},"n/a")', F_RS)
-    _put(ws, R["pe_high"], 3, f'=IF(AND({pe_ok},ISNUMBER(C{R["pe_sd"]})),(C{R["pe_mean"]}+C{R["pe_sd"]})*C{R["ntm_eps"]},"n/a")', F_RS)
-    ws.cell(R["pe_mean"], 9, v.pe_source).font = Font(size=9, color=GREY)
+    sub = dict(cur=R["pe_current"], med=R["pe_median"], rev=R["pe_rev"], base=R["pe_base"], sd=R["pe_sd"],
+               cur_earn=R["pe_cur_earn"], bull=R["pe_bull"], bear=R["pe_bear"])
+    for key, lab, f, fmt in items:
+        ws.cell(R[key], 1, lab)
+        if f is None:
+            continue
+        if isinstance(f, str) and "{" in f and key != "ntm_eps":
+            f = f.format(**sub)
+        _put(ws, R[key], 3, f, fmt, bold=key in ("pe_base",),
+             color=BLUE if key in ("pe_rev",) or (key == "pe_cur_earn" and not isinstance(f, str)) else None)
+    pe_ok = f'AND(ISNUMBER(C{R["pe_base"]}),C{R["ntm_eps"]}>0)'
+    for key, m in (("pe_value", "pe_active"), ("pe_low", "pe_bear"), ("pe_high", "pe_bull")):
+        _put(ws, R[key], 3, f'=IF({pe_ok},C{R[m]}*C{R["ntm_eps"]},"n/a")', F_RS, bold=key == "pe_value")
+    ws.cell(R["pe_base"], 9, v.pe_source).font = Font(size=9, color=GREY)
 
     r += 1
     _section(ws, r, "2. EV/EBITDA vs peer median", pal, 8)
@@ -1861,7 +1939,12 @@ def write_valuation_summary(wb, ctx: Ctx):
     bridge = (f"{q(S_DCF)}!$C${dcf['cash']}+{q(S_DCF)}!$C${dcf['inv']}-{q(S_DCF)}!$C${dcf['debt']}"
               f"-{q(S_DCF)}!$C${dcf['minority']}")
     ev_rows = [
-        ("peer_mult", "Peer median EV/EBITDA (x)", f"={ctx.refs['peer_ev_ebitda']}", F_X1),
+        ("peer_mult", "Peer median EV/EBITDA (x), Tukey-trimmed (Peers)", f"={ctx.refs['peer_ev_ebitda']}", F_X1),
+        ("peer_active", "EV/EBITDA used, active scenario (x) = CHOOSE(Drivers scenario, median, 75th pct., 25th pct.)",
+         (f"=CHOOSE(Drivers!$C$4,{ctx.refs['peer_ev_ebitda']},{ctx.refs['peer_p75']},{ctx.refs['peer_p25']})"
+          if "peer_p25" in ctx.refs else f"={ctx.refs['peer_ev_ebitda']}"), F_X1),
+        ("ev_guard", "Multi-segment guard: 1 = segments in different industries, no sourced SOTP and Screener's "
+                     "peers (EV/EBITDA weight 0)", 1 if v.ev_weight_zeroed else 0, '0'),
         ("ntm_ebitda", "NTM EBITDA (₹ Cr)",
          f"={w_}*{q(S_IS)}!{first_fc}{is_r['ebitda']}+(1-{w_})*{q(S_IS)}!{second_fc}{is_r['ebitda']}", F_NUM),
         ("bridge", "Cash + investments - borrowings - minority (₹ Cr)", f"={bridge}", F_NUM),
@@ -1873,8 +1956,8 @@ def write_valuation_summary(wb, ctx: Ctx):
         if f:
             _put(ws, r, 3, f, fmt)
         r += 1
-    _put(ws, R["ev_value"], 3, f'=IF(AND(ISNUMBER(C{R["peer_mult"]}),C{R["ntm_ebitda"]}>0),'
-                               f'(C{R["peer_mult"]}*C{R["ntm_ebitda"]}+C{R["bridge"]})/{shares},"n/a")', F_RS, bold=True)
+    _put(ws, R["ev_value"], 3, f'=IF(AND(ISNUMBER(C{R["peer_active"]}),C{R["ntm_ebitda"]}>0),'
+                               f'(C{R["peer_active"]}*C{R["ntm_ebitda"]}+C{R["bridge"]})/{shares},"n/a")', F_RS, bold=True)
     ws.cell(R["peer_mult"], 9, v.ev_source).font = Font(size=9, color=GREY)
 
     r += 1
@@ -1884,7 +1967,7 @@ def write_valuation_summary(wb, ctx: Ctx):
     r += 1
     methods = [("dcf", "DCF, rolled forward 12 months", f"={q(S_DCF)}!$C${dcf['dcf_12m']}", D["w_dcf"]),
                ("pe", "P/E vs own history", f"=C{R['pe_value']}", D["w_pe"]),
-               ("ev", "EV/EBITDA vs peers", f"=C{R['ev_value']}", D["w_ev"])]
+               ("ev", "EV/EBITDA vs peers", f"=C{R['ev_value']}", f"IF(C{R['ev_guard']}=1,0,{D['w_ev']})")]
     mrows = {}
     for key, lab, f, wref in methods:
         mrows[key] = r

@@ -15,10 +15,14 @@ def method_table(r: R, width: float = CONTENT_W):
     rows = [[r.P("Method", "thl"), r.P("Basis", "thl"), r.P(f"Value ({RS})", "th"), r.P("Weight", "th"),
              r.P(f"Contribution ({RS})", "th")]]
     basis = {"dcf": f"WACC {v.wacc:.1%}, g {v.terminal_growth:.1%}, RONIC {v.ronic:.0%}; rolled forward at Ke - yield",
-             "pe": (f"{v.pe_mean:.1f}x mean P/E" + (f" (+/-1 sd {v.pe_sd:.1f}x)" if v.pe_sd else "") +
-                    f" on NTM EPS {RS}{v.ntm_eps:,.1f}") if v.pe_mean else "n/a",
-             "ev_ebitda": (f"{v.peer_ev_ebitda:.1f}x peer median ({v.peer_count} peers) on NTM EBITDA "
-                           f"{RS}{v.ntm_ebitda:,.0f} Cr") if v.peer_ev_ebitda else "no peer data"}
+             "pe": (f"{v.pe_base:.1f}x = current {v.pe_current:.1f}x + {v.pe_band.reversion:.0%} of the gap to the "
+                    f"{v.pe_median:.1f}x median; NTM EPS {RS}{v.ntm_eps:,.1f}"
+                    if v.pe_current is not None and v.pe_median is not None else
+                    f"{v.pe_base:.1f}x on NTM EPS {RS}{v.ntm_eps:,.1f}") if v.pe_base else "n/a",
+             "ev_ebitda": (f"{v.peer_ev_ebitda:.1f}x trimmed peer median ({v.peer_count} peers) on NTM EBITDA "
+                           f"{RS}{v.ntm_ebitda:,.0f} Cr" + ("; weight 0 (multi-segment, no SOTP)"
+                                                            if v.ev_weight_zeroed else ""))
+             if v.peer_ev_ebitda else "no peer data"}
     if v.target_method == "sotp":
         for s in v.sotp:
             rows.append([r.P(f"SOTP: {s['segment']}", "tdl"), r.P(s.get("method", ""), "tdl"),
@@ -154,13 +158,12 @@ def football_rows(res) -> list:
         k = 1 + v.ke - v.dividend_yield
         rows.append(("DCF, 12m (WACC, g +/-1pp)", min(grid) * k, max(grid) * k))
     if v.pe_low is not None:
-        rows.append((f"P/E {v.pe_mean - v.pe_sd:.0f}x-{v.pe_mean + v.pe_sd:.0f}x NTM EPS", v.pe_low, v.pe_high))
-    if v.ev_ebitda_value is not None and res.peers is not None:
-        vals = res.peers.values("ev_ebitda")
-        if len(vals) >= 2:
-            lo_m, hi_m = min(vals), max(vals)
-            to_ps = lambda m: (m * v.ntm_ebitda + v.cash + v.investments - v.borrowings - v.minority_interest) / v.shares_cr
-            rows.append((f"Peer EV/EBITDA {lo_m:.0f}x-{hi_m:.0f}x", to_ps(lo_m), to_ps(hi_m)))
+        rows.append((f"P/E {v.pe_band.bear:.0f}x-{v.pe_band.bull:.0f}x NTM EPS (bear-bull)", v.pe_low, v.pe_high))
+    pm = v.peer_multiple
+    if v.ev_ebitda_value is not None and pm is not None and pm.q1 is not None:
+        lo_m, hi_m = pm.q1, pm.q3  # trimmed 25th-75th percentile, the bear and bull multiples
+        to_ps = lambda m: (m * v.ntm_ebitda + v.cash + v.investments - v.borrowings - v.minority_interest) / v.shares_cr
+        rows.append((f"Peer EV/EBITDA {lo_m:.0f}x-{hi_m:.0f}x (25th-75th pct.)", to_ps(lo_m), to_ps(hi_m)))
     if v.scenarios:
         rows.append(("Bear - bull scenarios", v.scenarios["bear"].target, v.scenarios["bull"].target))
     return rows
