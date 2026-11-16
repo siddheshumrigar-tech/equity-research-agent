@@ -67,6 +67,10 @@ def revenue_build_block(r: R) -> list:
         rows.append(row_cells(r, s.name, [rev.get(y) for y in hist] + s.revenue, fmt_num, bold=True))
         rows.append(row_cells(r, "  Revenue growth", [growth_hist(rev, y) for y in hist] + s.growth, fmt_pct))
         kpi_rows(s, tpl.segment(s.kind).kpis)
+        if rb.has_ebitda:
+            m = s.history[tpl.margin_kpi]
+            rows.append(row_cells(r, "  EBITDA", [rev[y] * m[y] if y in rev and y in m else None for y in hist]
+                                  + s.ebitda, fmt_num))
     seg_total = [rb.segment_total(y) for y in hist] + [sum(s.revenue[t] for s in rb.segments)
                                                        for t in range(len(fc.years))]
     sales = dict(zip(fin.years, fin.lines["sales"]))
@@ -77,6 +81,17 @@ def revenue_build_block(r: R) -> list:
     rows.append(row_cells(r, "Reconciling item", recon, fmt_num))
     rows.append(row_cells(r, "Revenue, base case", cons, fmt_num, bold=True))
     rows.append(row_cells(r, "  Revenue growth", [growth_hist(sales, y) for y in hist] + rb.growth, fmt_pct))
+    if rb.has_ebitda:
+        ebitda = dict(zip(fin.years, fin.lines["ebitda"]))
+        seg_e = [rb.segment_ebitda(y) for y in hist]
+        seg_f = [sum(s.ebitda[t] for s in rb.segments) for t in range(len(fc.years))]
+        rows.append(row_cells(r, "Segment EBITDA", seg_e + seg_f, fmt_num, bold=True))
+        rows.append(row_cells(r, "Eliminations / unallocated", [ebitda[y] - e if e is not None else None
+                                                               for y, e in zip(hist, seg_e)]
+                              + [x - e for x, e in zip(rb.ebitda, seg_f)], fmt_num))
+        rows.append(row_cells(r, "EBITDA, base case", [ebitda[y] for y in hist] + rb.ebitda, fmt_num, bold=True))
+        rows.append(row_cells(r, "  EBITDA margin", [ebitda[y] / sales[y] if sales[y] else None for y in hist]
+                              + rb.margin, fmt_pct))
     xc = tpl.cross_check
     if xc is not None and rb.cross_implied:
         co = rb.company.history
@@ -92,6 +107,9 @@ def revenue_build_block(r: R) -> list:
     note = (f"analyst_inputs.json (segment KPIs, each sourced), Screener.in (reported revenue). {tpl.formula_text}. "
             f"The reconciling item ({rb.base_gap:+.1%} of FY{rb.base_year % 100:02d} revenue) keeps its base-year share "
             "of the segments. Bull / bear add the scenario growth offset to the base-case growth.")
+    if rb.has_ebitda:
+        note += (f" Eliminations / unallocated EBITDA keep their FY{rb.base_year % 100:02d} share of segment EBITDA "
+                 f"({rb.elim_ratio:+.1%}); the build sets the EBITDA margin.")
     if any(s.kind == "other" for s in rb.segments):
         note += " Segments outside the template's KPIs carry sourced revenue growth."
     if xc is not None and rb.cross_implied:

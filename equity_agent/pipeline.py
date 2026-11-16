@@ -23,7 +23,7 @@ from .financials import CompanyFinancials, build_financials
 from .market_data import MarketData, MarketSnapshot, apply_snapshot, build_snapshot, fetch_market_data
 from .model_engine import Forecast, run_forecast
 from .peers import PeerSet, get_peers
-from .revenue_build import apply_build, build_revenue
+from .revenue_build import apply_build, build_revenue, link_sotp
 from .screener_client import ScreenerClient
 from .technicals import Technicals, compute_technicals
 from .valuation import Valuation, compute_valuation, load_market_config  # noqa: F401
@@ -82,7 +82,12 @@ def analyse(symbol: str, cache_dir: str | Path = "cache", offline: bool = False,
     labels = [f"FY{(fin.years[-1] + i) % 100:02d}E" for i in range(1, n_years + 1)]
     if analyst is not None:
         analyst.apply(drivers, labels)
-    rb = build_revenue(fin, analyst.revenue_build if analyst is not None else None, labels, fy1_anchor=drivers.fy1)
+    from .valuation import is_multi_segment
+
+    rb = build_revenue(fin, analyst.revenue_build if analyst is not None else None, labels, fy1_anchor=drivers.fy1,
+                       multi_segment=is_multi_segment(fin, cfg))
+    if analyst is not None:
+        link_sotp(rb, analyst)  # sotp.segments[].build_segment must name the build's segments
     apply_build(drivers, rb)  # the build (when given) replaces the revenue-growth path
     forecast = run_forecast(fin, drivers, "base", n_years)
     md = fetch_market_data(fin.symbol, cfg, cache_dir=client.cache_dir, offline=offline, refresh=refresh,
@@ -185,6 +190,11 @@ def summary_dict(res: RunResult) -> dict:
             "ev_ebitda_value": _r(v.ev_ebitda_value, 2),
             "peer_median_ev_ebitda": _r(v.peer_ev_ebitda, 2),
             "sotp_value": _r(v.sotp_value, 2),
+            "sotp_on_revenue_build": v.sotp_linked,
+            "sotp_segments": ([{"segment": s["segment"], "ntm_ebitda_cr": _r(s["ntm_ebitda_cr"], 2),
+                                "multiple": _r(s["multiple"], 4), "stake": s["stake"],
+                                "attributable_ev_cr": _r(s["attributable_ev_cr"], 2)} for s in v.sotp]
+                              if v.sotp_linked else None),
             "target_method": v.target_method,
             "weights": {k: round(w, 4) for k, w in v.weights.items()},
             "target_price": round(v.target_price, 2),

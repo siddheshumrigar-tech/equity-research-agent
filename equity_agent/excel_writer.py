@@ -289,9 +289,13 @@ def _rb_keys(rb) -> List:
     for j, s in enumerate(rb.segments):
         keys += [(f"s{j}_head",), f"s{j}_rev", f"s{j}_growth"]
         keys += [f"s{j}_{k.key}" for k in rb.tpl.segment(s.kind).kpis if k.key != "revenue_cr"]
+        keys += [f"s{j}_ebitda"] if rb.has_ebitda else []
         keys += [f"s{j}_share", None]
-    keys += [("h_total",), "seg_total", "reported", "recon", "recon_pct", "cons", "cons_growth", None,
-             ("h_scen",), "offset", "scen_rev", "scen_growth", None, ("h_check",), "gap", "fy1_q"]
+    keys += [("h_total",), "seg_total", "reported", "recon", "recon_pct", "cons", "cons_growth", None]
+    if rb.has_ebitda:
+        keys += [("h_ebitda",), "seg_ebitda", "reported_ebitda", "elim", "elim_pct", "cons_ebitda", "cons_margin",
+                 None]
+    keys += [("h_scen",), "offset", "scen_rev", "scen_growth", None, ("h_check",), "gap", "fy1_q"]
     if rb.tpl.cross_check is not None:
         keys += ["xc_implied", "xc_gap"]
     return keys
@@ -394,8 +398,9 @@ def write_drivers(wb, ctx: Ctx):
                 col = YEAR_COL0 + t
                 ov = ctx.drivers.overrides.get(key, {}).get(t)
                 p = ctx.drivers.paths.get(key)
-                if ov is not None and ov.kind == "build":  # base-case growth of the Revenue Build + scenario offset
-                    f = f"={q(S_RB)}!{ctx.col(n + t)}{ctx.r(S_RB, 'cons_growth')}+($F${r}-$C${r})"
+                if ov is not None and ov.kind == "build":  # base case of the Revenue Build + scenario offset
+                    rb_row = {"sales_growth": "cons_growth", "ebitda_margin": "cons_margin"}[key]
+                    f = f"={q(S_RB)}!{ctx.col(n + t)}{ctx.r(S_RB, rb_row)}+($F${r}-$C${r})"
                 elif ov is not None:
                     f = f"={ov.value}+($F${r}-$C${r})"
                 elif p is not None and t == 0:
@@ -416,7 +421,7 @@ def write_drivers(wb, ctx: Ctx):
                 c.number_format = fmt
                 if ov is not None and ov.kind == "build":
                     c.fill = _fill(BUILD_FILL)
-                    c.comment = Comment(f"{ov.source}: base-case growth + scenario offset", "equity-research-agent")
+                    c.comment = Comment(f"{ov.source}: base case + scenario offset", "equity-research-agent")
                 elif ov is not None:
                     c.fill = _fill(OVERRIDE_FILL)
                     c.font = Font(bold=True, color="C55A11")
@@ -872,6 +877,11 @@ def write_revenue_build(wb, ctx: Ctx):
                     put(k(kpi.key), i, "=" + kpi.excel_project(cells(i), cells(i - 1)), fmt_of(kpi))
             put(k("growth"), i, "=" + st.excel_growth(cells(i), cells(i - 1)), F_PCT)
             put(k("rev"), i, f"={c(i - 1)}{rev}*(1+{c(i)}{gr})", bold=True)
+        if rb.has_ebitda:
+            label(k("ebitda"), "  EBITDA (₹ Cr) = revenue x EBITDA margin")
+            mrow = R[k(tpl.margin_kpi)]
+            for i in [col_of[y] for y in hist if y in s.history[tpl.margin_kpi]] + list(fc_cols):
+                put(k("ebitda"), i, f"={c(i)}{rev}*{c(i)}{mrow}")
         label(k("share"), "  Share of segment total")
         for i in hist_cols + list(fc_cols):
             put(k("share"), i, f"={c(i)}{rev}/{c(i)}{R['seg_total']}", F_PCT)
@@ -894,6 +904,28 @@ def write_revenue_build(wb, ctx: Ctx):
         else:
             put("recon", i, f"={c(i)}{R['seg_total']}*{rr}")
             put("cons_growth", i, f"={c(i)}{R['cons']}/{c(i - 1)}{R['cons']}-1", F_PCT)
+
+    if rb.has_ebitda:
+        _section(ws, R["h_ebitda"], "EBITDA: segments + eliminations (Drivers EBITDA margin, green cells)", pal, width)
+        label("seg_ebitda", "Segment EBITDA (₹ Cr)", True)
+        label("reported_ebitda", "Reported EBITDA (Income Statement)")
+        label("elim", "Eliminations / unallocated (reported - segments; forecast at the base-year share)")
+        label("elim_pct", "  Eliminations, % of segment EBITDA")
+        label("cons_ebitda", "EBITDA, base case (₹ Cr)", True)
+        label("cons_margin", "  EBITDA margin, base case (Drivers)")
+        e_cols = [col_of[y] for y in rb.hist_years if rb.segment_ebitda(y) is not None]
+        er = f"${c(base_i)}${R['elim_pct']}"
+        for i in e_cols + list(fc_cols):
+            put("seg_ebitda", i, "=" + "+".join(f"{c(i)}{R[f's{j}_ebitda']}" for j in range(len(rb.segments))),
+                bold=True)
+            put("cons_ebitda", i, f"={c(i)}{R['seg_ebitda']}+{c(i)}{R['elim']}", bold=True)
+            put("cons_margin", i, f"={c(i)}{R['cons_ebitda']}/{c(i)}{R['cons']}", F_PCT)
+            if i < n:
+                put("reported_ebitda", i, f"={ctx.ref(S_IS, 'ebitda', i)}")
+                put("elim", i, f"={c(i)}{R['reported_ebitda']}-{c(i)}{R['seg_ebitda']}")
+                put("elim_pct", i, f"={c(i)}{R['elim']}/{c(i)}{R['seg_ebitda']}", F_PCT)
+            else:
+                put("elim", i, f"={c(i)}{R['seg_ebitda']}*{er}")
 
     _section(ws, R["h_scen"], "Active scenario (Drivers C4)", pal, width)
     g_row = ctx.drow["sales_growth"]
@@ -2240,7 +2272,10 @@ def write_valuation_summary(wb, ctx: Ctx):
     R["sotp_head"] = r
     _section(ws, r, "4. Sum of the parts (analyst input; replaces the blend when present)", pal, 8)
     r += 1
-    if sotp_rows:
+    if sotp_rows and v.sotp_linked:
+        r, sotp_ref = _write_linked_sotp(ws, ctx, R, r, f"C{R['bridge']}+{q(S_DCF)}!$C${dcf['minority']}", shares, w_)
+        sotp_active = 1
+    elif sotp_rows:
         _head_row(ws, r, ["Segment", "Metric (₹ Cr)", "Multiple (x)", "EV (₹ Cr)", "Method", "", "", "", "Source"], pal)
         r += 1
         s0 = r
@@ -2306,6 +2341,62 @@ def write_valuation_summary(wb, ctx: Ctx):
                      "blend": f"{q(S_VAL)}!$E${R['blend']}", "pe_value": f"{q(S_VAL)}!$C${R['pe_value']}",
                      "ev_value": f"{q(S_VAL)}!$C${R['ev_value']}"})
     ws.sheet_view.showGridLines = False
+
+
+def _write_linked_sotp(ws, ctx: Ctx, R: Dict[str, int], r: int, net_cash: str, shares: str, w_: str):
+    """SOTP on the Revenue Build segments: NTM segment EBITDA x sourced multiple, minorities as (1 - stake) x EV,
+    eliminations at the EBITDA-weighted average multiple, net cash once. Returns (next row, value-per-share cell)."""
+    from .valuation import ELIM_SEGMENT
+
+    v, ai, n = ctx.val, ctx.analyst, ctx.n_act
+    rb = ctx.drivers.revenue_build
+    f1, f2 = ctx.col(n), ctx.col(n + 1)
+    rbq = q(S_RB)
+    ntm_rb = lambda row: f"({w_}*{rbq}!{f1}{row}+(1-{w_})*{rbq}!{f2}{row})"
+    R["sotp_scale"] = r
+    ws.cell(r, 1, "Scenario scale: NTM EBITDA, active scenario / base-case Revenue Build")
+    _put(ws, r, 2, f"=C{R['ntm_ebitda']}/{ntm_rb(ctx.r(S_RB, 'cons_ebitda'))}", '0.0000')
+    r += 1
+    _head_row(ws, r, ["Segment", "NTM EBITDA (₹ Cr)", "Multiple (x)", "EV (₹ Cr)", "Stake", "Minority (₹ Cr)",
+                      "Attributable EV (₹ Cr)", "", "Source"], pal=ctx.palette)
+    r += 1
+    s0 = r
+    seg_row = {s.name: j for j, s in enumerate(rb.segments)}
+    k = f"$B${R['sotp_scale']}"
+    for s in v.sotp:
+        ws.cell(r, 1, s["segment"])
+        if s["segment"] == ELIM_SEGMENT:
+            _put(ws, r, 2, f"={ntm_rb(ctx.r(S_RB, 'cons_ebitda'))}*{k}-SUM(B{s0}:B{r - 1})", F_NUM)
+            _put(ws, r, 3, f"=SUM(D{s0}:D{r - 1})/SUM(B{s0}:B{r - 1})", F_X1)
+            _put(ws, r, 5, 1, '0%')
+        else:
+            j = seg_row[s["build_segment"]]
+            _put(ws, r, 2, f"={ntm_rb(ctx.r(S_RB, f's{j}_ebitda'))}*{k}", F_NUM)
+            for col, val, fmt in ((3, s["multiple"], F_X1), (5, s["stake"], '0%')):
+                cell = _put(ws, r, col, float(val), fmt, color="C55A11")
+                cell.fill = _fill(OVERRIDE_FILL)
+        _put(ws, r, 4, f"=B{r}*C{r}", F_NUM)
+        _put(ws, r, 6, f"=(1-E{r})*D{r}", F_NUM)
+        _put(ws, r, 7, f"=D{r}-F{r}", F_NUM)
+        ws.cell(r, 9, s["source_text"]).font = Font(size=9, color=GREY)
+        r += 1
+    R["sotp_ev"] = r
+    ws.cell(r, 1, "Total (₹ Cr)").font = Font(bold=True)
+    for col in (2, 4, 6, 7):
+        _put(ws, r, col, f"=SUM({get_column_letter(col)}{s0}:{get_column_letter(col)}{r - 1})", F_NUM, bold=True)
+    r += 1
+    R["sotp_cash"] = r
+    ws.cell(r, 1, "Add: cash + investments - borrowings (₹ Cr; minorities are in the stakes, not at book)")
+    _put(ws, r, 7, f"={net_cash}", F_NUM)
+    r += 1
+    R["sotp_adj"] = r
+    ws.cell(r, 1, "Less: other adjustment (₹ Cr) " + (f"- {ai.sotp_adjustment_note}" if ai else ""))
+    _put(ws, r, 7, ai.sotp_other_adjustment_cr if ai else 0.0, F_NUM, color="C55A11")
+    r += 1
+    R["sotp_value"] = r
+    ws.cell(r, 1, "SOTP value per share (₹)").font = Font(bold=True)
+    _put(ws, r, 7, f"=(G{R['sotp_ev']}+G{R['sotp_cash']}-G{R['sotp_adj']})/{shares}", F_RS, bold=True)
+    return r + 1, f"G{R['sotp_value']}"
 
 
 def _write_target_sensitivity(ws, ctx: Ctx, R: Dict[str, int], mrows: Dict[str, int], sotp_ref: str, r: int):
@@ -2397,9 +2488,13 @@ def write_scenarios(wb, ctx: Ctx):
             "ronic": f"={q(S_DCF)}!$C${dcf['ronic']}",
             "wacc": f"={q(S_DCF)}!$C${dcf['wacc']}", "terminal_growth": f"={q(S_DCF)}!$C${dcf['g']}",
             "dcf_value": f"={q(S_DCF)}!$C${dcf['dcf_value']}", "dcf_value_12m": f"={q(S_DCF)}!$C${dcf['dcf_12m']}",
-            "pe_value": f"={ctx.refs['pe_value']}", "ev_ebitda_value": f"={ctx.refs['ev_value']}",
-            "target": f"={ctx.refs['blend']}",
-            "expected_total_return": f"={ctx.refs['blend']}/{D['price']}-1+{D['div_yield']}"}
+            "pe_value": f"={ctx.refs['pe_value']}", "ev_ebitda_value": f"={ctx.refs['ev_value']}"}
+    # the SOTP on the revenue build values every scenario; otherwise the scenario value is the model blend
+    tgt_ref = ctx.refs["target"] if v.sotp_linked else ctx.refs["blend"]
+    if v.sotp_linked:
+        labels["target"] = ("Scenario value, sum of the parts (₹)", F_RS)
+    live["target"] = f"={tgt_ref}"
+    live["expected_total_return"] = f"={tgt_ref}/{D['price']}-1+{D['div_yield']}"
     R = {}
     for i, key in enumerate(SCEN_ROWS):
         r = 5 + i

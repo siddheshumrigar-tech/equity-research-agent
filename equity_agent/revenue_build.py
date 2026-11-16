@@ -20,7 +20,9 @@ Schema::
          "kpis": {"revenue_cr": {...}, "revenue_growth": {"history": {...}, "forecast": {...}, "source": {...}}}}],
       "company_kpis": {...}}                        # templates with company-level KPIs (IT services)
 
-Templates: ``REGISTRY`` (IT services, autos, consumer, generic). A template's growth rule sees this year's and last
+Templates: ``REGISTRY`` (IT services, autos, multi-segment, consumer, generic). Multi-segment (detected from config
+``multi_segment.symbols``) also builds segment EBITDA, sets the EBITDA margin and feeds the linked sum of the parts
+(``valuation.linked_sotp``; ``sotp.segments[].build_segment``, checked by ``link_sotp``). A template's growth rule sees this year's and last
 year's KPI values (company KPIs merged in), so level KPIs (units, USD/INR) work; history-only KPIs with a ``project``
 rule (US$ revenue) are forecast by the build. ``CrossCheck`` compares a company-level revenue estimate with the build
 (a lint, not a block).
@@ -43,6 +45,7 @@ from .errors import InputValidationError
 MIN_HISTORY = 3
 BASE_YEAR_TOLERANCE = 0.02
 FY1_LINT = 0.03
+EBITDA_LINT = 0.05  # segment EBITDA vs reported EBITDA in the base year (a note, not a block)
 FALLBACK_WARNING = "Revenue build not provided; top-down growth used"
 _FY = re.compile(r"^FY(\d{2})E?$", re.I)
 
@@ -92,6 +95,8 @@ class Template:
     formula_text: str = ""
     company_kpis: Tuple[KPI, ...] = ()  # one set for the company (``revenue_build.company_kpis``)
     cross_check: Optional[CrossCheck] = None
+    margin_kpi: Optional[str] = None  # segment EBITDA margin KPI: the build also sets the EBITDA margin
+    allows_other: bool = True  # segments of kind "other" allowed
 
     @property
     def builds(self) -> bool:
@@ -149,6 +154,16 @@ REGISTRY: Dict[str, Template] = {
         growth=lambda k, p: k["units"] / p["units"] * (1 + k["revenue_per_unit_growth"]) - 1,
         excel_growth=lambda c, p: f"{c['units']}/{p['units']}*(1+{c['revenue_per_unit_growth']})-1",
         formula_text="revenue growth = units / last year's units x (1 + revenue per unit growth) - 1"),
+    "multi_segment": Template(
+        "multi_segment", "Multi-segment",
+        "Per segment: revenue growth and EBITDA margin; consolidated EBITDA = segments + eliminations; the segments "
+        "feed the sum of the parts (sotp.segments[].build_segment)",
+        sectors=(), industries=(),  # detected from config multi_segment.symbols, not from the sector
+        kpis=(REVENUE, KPI("revenue_growth", "Revenue growth", "pct", True, *_PCT),
+              KPI("ebitda_margin", "EBITDA margin", "pct", True, -1.0, 1.0)),
+        growth=lambda k, p: k["revenue_growth"], excel_growth=lambda c, p: c["revenue_growth"],
+        formula_text="revenue growth as sourced; segment EBITDA = revenue x EBITDA margin",
+        margin_kpi="ebitda_margin", allows_other=False),
     "consumer": Template(
         "consumer", "Consumer", "Per segment: volume growth and price / mix growth",
         sectors=("fast moving consumer goods", "consumer durables"),
@@ -164,7 +179,10 @@ REGISTRY: Dict[str, Template] = {
 }
 
 
-def detect_template(sector: str, industry: str) -> str:
+def detect_template(sector: str, industry: str, multi_segment: bool = False) -> str:
+    """``multi_segment``: the symbol is in config ``multi_segment.symbols`` (Screener has no segment data)."""
+    if multi_segment:
+        return "multi_segment"
     s, i = (sector or "").lower(), (industry or "").lower()
     for key, t in REGISTRY.items():
         if t.builds and (any(x in s for x in t.sectors) or any(x in i for x in t.industries)):
@@ -186,7 +204,7 @@ def template_info(key: str) -> dict:
         out["company_kpis"] = [_kpi_info(k) for k in t.company_kpis]
     if t.cross_check:
         out["cross_check"] = t.cross_check.text
-    if t.builds:
+    if t.builds and t.allows_other:
         out["other_segment"] = {"kind": "other", "description": OTHER.description,
                                 "kpis": [_kpi_info(k) for k in OTHER.kpis]}
     return out
@@ -217,6 +235,9 @@ def validate_revenue_build(rb, source_errors: Callable[[object, str], List[str]]
         return ["revenue_build.segments must list at least one segment."]
     if any(ov.get("driver") == "sales_growth" for ov in driver_overrides or []):
         errs.append("revenue_build and a sales_growth driver override both set revenue growth; keep one.")
+    if key and REGISTRY[key].margin_kpi and any(ov.get("driver") == "ebitda_margin" for ov in driver_overrides or []):
+        errs.append(f"the {key} revenue build and an ebitda_margin driver override both set the EBITDA margin; "
+                    "keep one.")
     names = [str(s.get("name", "")).strip() for s in segs if isinstance(s, dict)]
     if len(set(names)) != len(names):
         errs.append("revenue_build.segments: names must be unique.")
@@ -230,6 +251,10 @@ def validate_revenue_build(rb, source_errors: Callable[[object, str], List[str]]
         kind = s.get("kind")
         if kind not in (None, "other"):
             errs.append(f"{where}: kind must be 'other' or omitted.")
+            continue
+        if kind == "other" and t is not None and not t.allows_other:
+            errs.append(f"{where}: the {t.key} template takes no 'other' segments (every segment needs an EBITDA "
+                        "margin).")
             continue
         spec_t = OTHER if kind == "other" else t
         errs += _kpi_errors(s.get("kpis"), spec_t, where,
@@ -301,6 +326,7 @@ class SegmentBuild:
     revenue: List[float] = field(default_factory=list)  # forecast revenue per year
     growth: List[float] = field(default_factory=list)  # forecast revenue growth per year
     kind: Optional[str] = None  # None = the template's KPIs; "other" = sourced revenue growth
+    ebitda: List[float] = field(default_factory=list)  # forecast EBITDA per year (templates with margin_kpi)
 
 
 @dataclass
@@ -321,6 +347,11 @@ class RevenueBuild:
     warnings: List[str] = field(default_factory=list)
     rationale: str = ""
     company: Optional[SegmentBuild] = None  # company-level KPIs (template.company_kpis)
+    # segment EBITDA (templates with margin_kpi): consolidated = segments x (1 + base-year eliminations share)
+    reported_ebitda_base: Optional[float] = None
+    seg_ebitda_base: Optional[float] = None
+    ebitda: List[float] = field(default_factory=list)  # consolidated build EBITDA (base case) per forecast year
+    margin: List[float] = field(default_factory=list)  # its EBITDA margin per forecast year
     cross_implied: List[float] = field(default_factory=list)  # cross-check revenue per forecast year
     cross_gap: List[float] = field(default_factory=list)  # cross-check / build revenue - 1 per forecast year
 
@@ -354,6 +385,30 @@ class RevenueBuild:
             return None
         return self.revenue[0] / self.fy1_quarters - 1
 
+    @property
+    def has_ebitda(self) -> bool:
+        return bool(self.ebitda)
+
+    @property
+    def elim_base(self) -> Optional[float]:
+        """Eliminations / unallocated EBITDA in the base year: reported - segment total."""
+        if self.reported_ebitda_base is None or self.seg_ebitda_base is None:
+            return None
+        return self.reported_ebitda_base - self.seg_ebitda_base
+
+    @property
+    def elim_ratio(self) -> float:
+        """Eliminations as a share of segment EBITDA in the base year (held in the forecast)."""
+        return self.elim_base / self.seg_ebitda_base if self.seg_ebitda_base else 0.0
+
+    def segment_ebitda(self, year: int) -> Optional[float]:
+        mk = self.tpl.margin_kpi
+        vals = [s.history["revenue_cr"].get(year, None) for s in self.segments]
+        ms = [s.history[mk].get(year) for s in self.segments]
+        if not vals or any(v is None for v in vals + ms):
+            return None
+        return sum(v * m for v, m in zip(vals, ms))
+
     def segment_total(self, year: int) -> Optional[float]:
         vals = [s.history.get("revenue_cr", {}).get(year) for s in self.segments]
         return sum(vals) if vals and all(v is not None for v in vals) else None
@@ -368,13 +423,17 @@ class RevenueBuild:
                 "fy1_vs_quarter_anchor": (round(self.fy1_vs_quarters, 6) if self.fy1_vs_quarters is not None
                                           else None),
                 "cross_check_gap": [round(x, 6) for x in self.cross_gap] or None,
+                "ebitda_cr": [round(x, 2) for x in self.ebitda] or None,
+                "ebitda_margin": [round(x, 6) for x in self.margin] or None,
+                "eliminations_share_of_segment_ebitda": round(self.elim_ratio, 6) if self.has_ebitda else None,
                 "lint": list(self.lint), "warning": None if self.provided else FALLBACK_WARNING}
 
 
-def build_revenue(fin, raw: Optional[dict], labels: List[str], fy1_anchor=None) -> RevenueBuild:
+def build_revenue(fin, raw: Optional[dict], labels: List[str], fy1_anchor=None, multi_segment: bool = False
+                  ) -> RevenueBuild:
     """Run the build from ``analyst_inputs.revenue_build`` (``raw``, already structurally valid) or return the
     fallback. Raises ``InputValidationError`` when the inputs do not fit the reported financials."""
-    detected = detect_template(fin.sector, fin.industry)
+    detected = detect_template(fin.sector, fin.industry, multi_segment)
     key = (raw or {}).get("template") or detected
     if not raw or not REGISTRY[key].builds or not raw.get("segments"):
         return RevenueBuild(template="generic", detected=detected, provided=False, labels=list(labels),
@@ -474,6 +533,22 @@ def build_revenue(fin, raw: Optional[dict], labels: List[str], fy1_anchor=None) 
         rb.growth.append(cons / cons_prev - 1 if cons_prev else 0.0)
         cons_prev = cons
 
+    mk = tpl.margin_kpi
+    if mk:
+        for s in segments:
+            s.ebitda = [rv * m for rv, m in zip(s.revenue, s.forecast[mk])]
+        rb.reported_ebitda_base = float(fin.lines["ebitda"][-1])
+        rb.seg_ebitda_base = rb.segment_ebitda(base_year)
+        for t in range(len(labels)):
+            e = sum(s.ebitda[t] for s in segments) * (1 + rb.elim_ratio)
+            rb.ebitda.append(e)
+            rb.margin.append(e / rb.revenue[t] if rb.revenue[t] else 0.0)
+        gap = rb.elim_base / rb.reported_ebitda_base if rb.reported_ebitda_base else None
+        if gap is not None and abs(gap) > EBITDA_LINT:
+            rb.lint.append(f"Segment EBITDA in FY{base_year % 100:02d} ({rb.seg_ebitda_base:,.0f} Cr) is {abs(gap):.1%} "
+                           f"{'below' if gap > 0 else 'above'} reported EBITDA ({rb.reported_ebitda_base:,.0f} Cr); "
+                           "the gap is carried as eliminations at its base-year share of segment EBITDA.")
+
     xc = tpl.cross_check
     if xc is not None and company is not None:
         rb.cross_implied = [xc.implied(year_vals(company, t)) for t in range(len(labels))]
@@ -494,6 +569,28 @@ def build_revenue(fin, raw: Optional[dict], labels: List[str], fy1_anchor=None) 
     return rb
 
 
+def link_sotp(rb: RevenueBuild, analyst) -> None:
+    """Sets ``analyst.sotp_linked`` when the SOTP segments name build segments; each build segment once."""
+    entries = analyst.sotp or []
+    if not any(e.get("build_segment") for e in entries):
+        return
+    errs: List[str] = []
+    if not (rb.provided and rb.has_ebitda):
+        errs.append("sotp.segments[].build_segment needs the multi-segment revenue build (segment EBITDA).")
+    else:
+        names = [s.name for s in rb.segments]
+        used = [e["build_segment"] for e in entries]
+        for u in used:
+            if u not in names:
+                errs.append(f"sotp: build_segment '{u}' is not a revenue_build segment ({', '.join(names)}).")
+        for nm in names:
+            if used.count(nm) != 1:
+                errs.append(f"sotp: revenue_build segment '{nm}' must be valued exactly once (found {used.count(nm)}).")
+    if errs:
+        raise InputValidationError("analyst_inputs.json failed validation:\n  - " + "\n  - ".join(errs))
+    analyst.sotp_linked = True
+
+
 def apply_build(drivers, rb: RevenueBuild) -> None:
     """The build's base-case growth replaces the revenue-growth path in every forecast year."""
     from .drivers import Override
@@ -505,3 +602,7 @@ def apply_build(drivers, rb: RevenueBuild) -> None:
     drivers.overrides["sales_growth"] = {t: Override(g, src, kind="build") for t, g in enumerate(rb.growth)}
     drivers.notes.append(f"Revenue growth from the revenue build ({rb.tpl.label.lower()} template: "
                          f"{rb.tpl.formula_text}); bull / bear offsets apply on top.")
+    if rb.has_ebitda:
+        drivers.overrides["ebitda_margin"] = {t: Override(m, src, kind="build") for t, m in enumerate(rb.margin)}
+        drivers.notes.append("EBITDA margin from the segment build (segment EBITDA + eliminations); bull / bear "
+                             "offsets apply on top.")

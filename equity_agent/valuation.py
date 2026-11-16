@@ -569,6 +569,10 @@ class Valuation:
     sens_pe: List[float] = field(default_factory=list)  # P/E multiples (x) of the P/E x NTM EPS target grid
     sens_eps: List[float] = field(default_factory=list)  # NTM EPS (Rs) of that grid
     target_grid_pe_eps: List[List[Optional[float]]] = field(default_factory=list)
+    # SOTP on the multi-segment build (sotp.segments[].build_segment): minorities as (1 - stake) x segment EV
+    sotp_linked: bool = False
+    sotp_net_cash: Optional[float] = None  # cash + investments - borrowings (no book minority)
+    sotp_scale: Optional[float] = None  # active-scenario NTM EBITDA / base-case build NTM EBITDA
 
     @property
     def pe_median(self) -> Optional[float]:
@@ -603,6 +607,40 @@ def _relative_values(fc: Forecast, w: float, shares: float, pe_mult, peer_mult, 
     pe_v = pe_mult * eps if pe_mult is not None and eps > 0 else None
     ev_v = (peer_mult * ebitda + bnet) / shares if peer_mult is not None and ebitda > 0 else None
     return eps, ebitda, pe_v, ev_v
+
+
+ELIM_SEGMENT = "Eliminations / unallocated"
+
+
+def linked_sotp(rb, entries: List[dict], w: float, scale: float, net_cash: float, other_adj: float,
+                shares: float):
+    """Sum of the parts on the multi-segment build. Segment EV = NTM segment EBITDA (base-case build x ``scale``,
+    the active scenario's NTM EBITDA / the build's) x sourced multiple; minorities = (1 - stake) x segment EV;
+    eliminations / unallocated EBITDA at the EBITDA-weighted average multiple (stake 1); net cash (no book minority)
+    added once. Returns (rows, value per share)."""
+    from .analyst_inputs import source_text
+
+    by_name = {s.name: s for s in rb.segments}
+    rows = []
+    for e in entries:
+        s = by_name[e["build_segment"]]
+        ebitda = ntm(s.ebitda[0], s.ebitda[1], w) * scale
+        mult, stake = float(e["multiple"]), float(e["stake"])
+        ev = ebitda * mult
+        rows.append({**e, "method": e.get("method") or "EV/EBITDA", "ntm_ebitda_cr": ebitda, "multiple": mult,
+                     "ev_cr": ev, "stake": stake, "minority_cr": (1 - stake) * ev, "attributable_ev_cr": stake * ev,
+                     "source_text": source_text(e["source"])})
+    seg_e = sum(x["ntm_ebitda_cr"] for x in rows)
+    avg = sum(x["ev_cr"] for x in rows) / seg_e if seg_e else 0.0
+    elim = [sum(s.ebitda[t] for s in rb.segments) * rb.elim_ratio for t in (0, 1)]
+    e_elim = ntm(elim[0], elim[1], w) * scale
+    rows.append({"segment": ELIM_SEGMENT, "method": "EV/EBITDA (weighted average multiple)", "ntm_ebitda_cr": e_elim,
+                 "multiple": avg, "ev_cr": e_elim * avg, "stake": 1.0, "minority_cr": 0.0,
+                 "attributable_ev_cr": e_elim * avg,
+                 "source_text": "Reported EBITDA - segment EBITDA (base-year share), at the EBITDA-weighted average "
+                                "of the segment multiples"})
+    total = sum(x["attributable_ev_cr"] for x in rows)
+    return rows, (total + net_cash - other_adj) / shares
 
 
 def compute_valuation(fin: CompanyFinancials, drivers: Drivers, forecast: Forecast, md: Optional[MarketData],
@@ -707,7 +745,21 @@ def compute_valuation(fin: CompanyFinancials, drivers: Drivers, forecast: Foreca
         warnings.append("EV/EBITDA value unavailable (no peer multiples or negative forward EBITDA); weight moved to "
                         "other methods.")
     sotp_rows, sotp_value = [], None
-    if analyst is not None and analyst.sotp:
+    rb = getattr(drivers, "revenue_build", None)
+    linked = analyst is not None and analyst.sotp_linked
+    net_cash = bnet + br["minority_interest"]
+
+    def sotp_for(fc: Forecast):
+        """Linked SOTP for a forecast (the active scenario or a scenario column)."""
+        base_ntm = ntm(rb.ebitda[0], rb.ebitda[1], wgt)
+        k = ntm(fc.lines["ebitda"][0], fc.lines["ebitda"][1], wgt) / base_ntm if base_ntm else 1.0
+        rows_, val_ = linked_sotp(rb, analyst.sotp, wgt, k, net_cash, analyst.sotp_other_adjustment_cr, shares)
+        return rows_, val_, k
+
+    sotp_k = None
+    if linked:
+        sotp_rows, sotp_value, sotp_k = sotp_for(forecast)
+    elif analyst is not None and analyst.sotp:
         sotp_rows, sotp_ev = analyst.sotp_rows()
         sotp_value = (sotp_ev + bnet - analyst.sotp_other_adjustment_cr) / shares
     if sotp_value is not None:
@@ -760,6 +812,8 @@ def compute_valuation(fin: CompanyFinancials, drivers: Drivers, forecast: Foreca
             dcf_s12 = dcf_s * (1 + ke - dy)
             eps_s, ebitda_s, pe_s, ev_s = _relative_values(fc_s, wgt, shares, pe_mults[s], peer_mults[s], bnet)
             tgt_s, _ = blend({"dcf": dcf_s12, "pe": pe_s, "ev_ebitda": ev_s}, weights_cfg)
+            if linked:  # the linked SOTP replaces the blend in every scenario too
+                tgt_s = sotp_for(fc_s)[1]
             scen_vals[s] = ScenarioValue(
                 scenario=s, sales_growth=drivers.value("sales_growth", s), ebitda_margin=drivers.value("ebitda_margin", s),
                 capex_pct=capex_share(fc_s), ronic=r_s.ronic, dcf_value=dcf_s, dcf_value_12m=dcf_s12,
@@ -825,6 +879,7 @@ def compute_valuation(fin: CompanyFinancials, drivers: Drivers, forecast: Foreca
         multi_segment=multi_seg, multi_segment_open=seg_open, ev_weight_zeroed=ev_zeroed,
         wacc_base=wacc_base, terminal_growth_base=g_base, reverse_dcf_grid=rev_grid, target_grid_wacc_g=tgt_wg,
         sens_pe=sens_pe, sens_eps=sens_eps, target_grid_pe_eps=tgt_pe,
+        sotp_linked=linked, sotp_net_cash=net_cash if linked else None, sotp_scale=sotp_k,
     )
 
 

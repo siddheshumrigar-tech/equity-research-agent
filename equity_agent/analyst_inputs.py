@@ -104,6 +104,7 @@ class AnalystInputs:
     sotp: List[dict] = field(default_factory=list)
     sotp_other_adjustment_cr: float = 0.0
     sotp_adjustment_note: str = ""
+    sotp_linked: bool = False  # every sotp segment names a build_segment of the multi-segment revenue build
     segments: List[dict] = field(default_factory=list)
     catalysts: List[dict] = field(default_factory=list)
     revenue_build: Optional[dict] = None  # raw block; revenue_build.build_revenue runs it against the financials
@@ -156,7 +157,12 @@ class AnalystInputs:
         if self.peer_symbols:
             out.append({"item": "Peer set", "value": ", ".join(self.peer_symbols), "model": None,
                         "rationale": self.peer_reason, "source": self._peer_src})
-        for r in self.sotp_rows()[0]:
+        if self.sotp_linked:
+            for s in self.sotp:
+                out.append({"item": f"SOTP: {s['segment']}", "value": f"{_num(s['multiple'])}x, stake {s['stake']:.0%}",
+                            "model": None, "rationale": s.get("method") or "EV/EBITDA on NTM segment EBITDA",
+                            "source": source_text(s["source"])})
+        for r in ([] if self.sotp_linked else self.sotp_rows()[0]):
             out.append({"item": f"SOTP: {r['segment']}", "value": r["ev_cr"], "model": None,
                         "rationale": r.get("method", ""), "source": r["source_text"]})
         for s in self.segments:
@@ -228,11 +234,25 @@ def validate_analyst_inputs(data: dict, symbol: Optional[str] = None) -> List[st
         segs = sotp.get("segments") or []
         if not segs:
             errs.append("sotp.segments must list at least one segment.")
+        linked = [bool(s.get("build_segment")) for s in segs if isinstance(s, dict)]
+        if any(linked) and not all(linked):
+            errs.append("sotp.segments: either every segment names a build_segment (SOTP on the revenue build) or "
+                        "none does.")
+        num = lambda x: isinstance(x, (int, float)) and not isinstance(x, bool)
         for i, s in enumerate(segs):
             where = f"sotp.segments[{i}]"
             if not str(s.get("segment", "")).strip():
                 errs.append(f"{where}: segment name is required.")
-            if s.get("value_cr") is None and (s.get("metric_value_cr") is None or s.get("multiple") is None):
+            if s.get("build_segment"):
+                if s.get("value_cr") is not None or s.get("metric_value_cr") is not None:
+                    errs.append(f"{where}: a build_segment takes its EBITDA from the revenue build; drop value_cr / "
+                                "metric_value_cr.")
+                if not (num(s.get("multiple")) and s["multiple"] > 0):
+                    errs.append(f"{where}: multiple (EV/EBITDA, x) must be a positive number.")
+                if not (num(s.get("stake")) and 0 < s["stake"] <= 1):
+                    errs.append(f"{where}: stake (economic interest, 0-1) is required; minorities are deducted as "
+                                "(1 - stake) x segment EV.")
+            elif s.get("value_cr") is None and (s.get("metric_value_cr") is None or s.get("multiple") is None):
                 errs.append(f"{where}: give value_cr, or metric_value_cr and multiple.")
             errs += source_errors(s.get("source"), where)
         if sotp.get("other_adjustment_cr"):

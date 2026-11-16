@@ -51,7 +51,14 @@ investor presentations, exchange filings), then industry and news sources. Then 
   `revenue_build.company_kpis`, `cross_currency`, `usdinr` (average rate), `headcount` and
   `revenue_per_employee_lakh` (history and forecasts); headcount x revenue per employee is a
   cross-check (lint above 5%). Autos: per segment (domestic, exports) `revenue_cr`, `units`
-  and `revenue_per_unit_growth`. Any template: a segment with `"kind": "other"` (spares,
+  and `revenue_per_unit_growth`. Multi-segment (symbols in `config/market.json`
+  `multi_segment.symbols`, e.g. RELIANCE): per segment `revenue_cr`, `revenue_growth` and
+  `ebitda_margin`; consolidated EBITDA = segments + eliminations (the base-year gap to
+  reported EBITDA, held at its share), and the build sets the EBITDA margin (do not also
+  override `ebitda_margin`). Its sum of the parts: every `sotp.segments[]` entry names a
+  `build_segment` (each build segment once) with a sourced `multiple` (EV / NTM EBITDA) and
+  `stake` (0-1); minorities are deducted as (1 - stake) x segment EV, not at book, and net
+  debt once. Any other template: a segment with `"kind": "other"` (spares,
   services) takes `revenue_cr` and sourced `revenue_growth` only. Each KPI needs a `source`,
   at least 3 reported years (including the last one) and a value for every forecast year
   unless marked history only; segments must add up to reported revenue in the last reported

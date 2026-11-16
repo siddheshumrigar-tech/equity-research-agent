@@ -26,9 +26,16 @@ def method_table(r: R, width: float = CONTENT_W):
              if v.peer_ev_ebitda else "no peer data"}
     if v.target_method == "sotp":
         for s in v.sotp:
-            rows.append([r.P(f"SOTP: {s['segment']}", "tdl"), r.P(s.get("method", ""), "tdl"),
-                         r.P(f"{s['ev_cr']:,.0f} Cr", "td"), r.P("", "td"), r.P("", "td")])
-        rows.append([r.P("<b>Sum of the parts (analyst input)</b>", "tdl"), r.P("EV + net cash - minority", "tdl"),
+            if v.sotp_linked:
+                basis_s = (f"{s['multiple']:.1f}x NTM EBITDA {RS}{s['ntm_ebitda_cr']:,.0f} Cr; stake {s['stake']:.0%}")
+                val_s = f"{s['attributable_ev_cr']:,.0f} Cr"
+            else:
+                basis_s, val_s = s.get("method", ""), f"{s['ev_cr']:,.0f} Cr"
+            rows.append([r.P(f"SOTP: {s['segment']}", "tdl"), r.P(basis_s, "tdl"), r.P(val_s, "td"), r.P("", "td"),
+                         r.P("", "td")])
+        rows.append([r.P("<b>Sum of the parts (analyst input)</b>", "tdl"),
+                     r.P("attributable EV ((1 - stake) x EV to minorities) + net cash" if v.sotp_linked
+                         else "EV + net cash - minority", "tdl"),
                      r.P(fmt_rs(v.sotp_value), "tdb"), r.P("100%", "tdb"), r.P(fmt_rs(v.sotp_value), "tdb")])
     else:
         for m in ("dcf", "pe", "ev_ebitda"):
