@@ -11,6 +11,7 @@ from datetime import date
 from typing import List, Optional
 
 from .config import with_defaults
+from .market_data import trading_days_between
 
 HIGH, MEDIUM, LOW = "high", "medium", "low"
 
@@ -32,7 +33,7 @@ def relative_value(val) -> Optional[float]:
 
 
 def run_checks(fin, drivers, val, md, cfg: Optional[dict] = None, valuation_date: Optional[date] = None,
-               peers=None) -> List[Flag]:
+               peers=None, snapshot=None) -> List[Flag]:
     cfg = with_defaults(cfg)
     c = cfg["checks"]
     flags: List[Flag] = []
@@ -87,6 +88,13 @@ def run_checks(fin, drivers, val, md, cfg: Optional[dict] = None, valuation_date
             flags.append(Flag("YTD_GROWTH_GAP", MEDIUM,
                               f"Revenue grew {ytd:+.1%} in the {n_q} reported quarter(s) of FY{(fin.years[-1] + 1) % 100:02d} "
                               f"vs {g1:+.1%} forecast for the year ({gap * 100:+.1f} pp).", gap))
+    if snapshot is not None and snapshot.price_date:
+        lag = trading_days_between(date.fromisoformat(snapshot.price_date), vdate)
+        if lag > c.get("price_lag_days", 3):
+            flags.append(Flag("PRICE_DATE_LAG", MEDIUM,
+                              f"The price ({snapshot.price_source}) is from {snapshot.price_date_text}, {lag} trading "
+                              f"days before the report date {vdate:%d %b %Y} (limit {c.get('price_lag_days', 3)}); "
+                              "upside, multiples and the rating are at that price.", float(lag)))
     if md is None or md.beta_raw is None:
         flags.append(Flag("BETA_DEFAULT", LOW, "No price history for a regression beta; default beta used.", None))
     if val.peer_ev_ebitda is None:

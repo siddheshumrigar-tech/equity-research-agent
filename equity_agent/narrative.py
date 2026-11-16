@@ -100,8 +100,8 @@ def build_tokens(res) -> Dict[str, str]:
         "target_price": _rs(v.target_price), "upside": _signed(v.upside), "rating": v.rating,
         "expected_total_return": _signed(v.expected_total_return), "dividend_yield": _pct(v.dividend_yield),
         "dcf_value": _rs(v.dcf_value), "dcf_value_12m": _rs(v.dcf_value_12m), "pe_value": _rs(v.pe_value),
-        "ev_ebitda_value": _rs(v.ev_ebitda_value), "sotp_value": _rs(v.sotp_value), "wacc": _pct(v.wacc, 2),
-        "cost_of_equity": _pct(v.ke, 2), "beta": f"{v.beta:.2f}", "terminal_growth": _pct(v.terminal_growth),
+        "ev_ebitda_value": _rs(v.ev_ebitda_value), "sotp_value": _rs(v.sotp_value), "wacc": _pct(v.wacc, 1),
+        "cost_of_equity": _pct(v.ke, 1), "beta": f"{v.beta:.2f}", "terminal_growth": _pct(v.terminal_growth),
         "roic": _pct(v.roic), "terminal_ronic": _pct(v.ronic), "tv_share": _pct(v.tv_share, 0),
         "mean_pe": _x(v.pe_mean), "peer_ev_ebitda": _x(v.peer_ev_ebitda), "current_ev_ebitda": _x(v.current_ev_ebitda),
         "trailing_pe": _x(f.pe), "reverse_dcf_growth": _pct(v.reverse_dcf_growth),
@@ -132,6 +132,10 @@ def build_tokens(res) -> Dict[str, str]:
                     "return_12m": _signed(t.returns.get("12M")), "relative_12m": _signed(t.relative.get("12M")),
                     "rsi": f"{t.rsi14:.0f}" if t.rsi14 is not None else "n/a", "sma200": _rs(t.sma200),
                     "high_52w": _rs(t.high_52w), "low_52w": _rs(t.low_52w)})
+    snap = getattr(res, "snapshot", None)
+    if snap is not None:  # one price, price date and 52-week range, as on page 1
+        tok.update({"price": _rs(snap.price), "price_date": snap.price_date_text,
+                    "high_52w": _rs(snap.high_52), "low_52w": _rs(snap.low_52)})
     if f.shareholding:
         for k, lab in (("promoter_holding", "Promoters"), ("fii_holding", "FIIs"), ("dii_holding", "DIIs")):
             vals = f.shareholding.get(lab)

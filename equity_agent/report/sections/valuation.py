@@ -46,10 +46,10 @@ def _wacc_table(r: R, width: float):
             [r.P("Risk-free rate", "tdl"), r.P(fmt_pct(v.rf, 2), "td"), r.P(cfg.get("risk_free_source", ""), "small")],
             [r.P("Equity risk premium", "tdl"), r.P(fmt_pct(v.erp, 2), "td"), r.P(cfg.get("equity_risk_premium_source", ""), "small")],
             [r.P("Beta", "tdl"), r.P(f"{v.beta:.2f}", "td"), r.P(v.beta_source, "small")],
-            [r.P("Cost of equity", "tdl"), r.P(fmt_pct(v.ke, 2), "td"), r.P("CAPM", "small")],
+            [r.P("Cost of equity", "tdl"), r.P(fmt_pct(v.ke, 1), "td"), r.P("CAPM", "small")],
             [r.P("Post-tax cost of debt", "tdl"), r.P(fmt_pct(v.kd_post, 2), "td"), r.P("Historical interest / borrowings x (1 - t)", "small")],
             [r.P("Weights E / D", "tdl"), r.P(f"{v.weight_equity:.0%} / {v.weight_debt:.0%}", "td"), r.P("Market cap; book borrowings", "small")],
-            [r.P("<b>WACC</b>", "tdl"), r.P(f"<b>{fmt_pct(v.wacc, 2)}</b>", "tdb"), r.P("", "small")],
+            [r.P("<b>WACC</b>", "tdl"), r.P(f"<b>{fmt_pct(v.wacc, 1)}</b>", "tdb"), r.P("", "small")],
             [r.P("Terminal growth", "tdl"), r.P(fmt_pct(v.terminal_growth, 2), "td"), r.P(cfg.get("terminal_growth_source", ""), "small")],
             [r.P("Current ROIC / terminal RONIC", "tdl"), r.P(f"{v.roic:.0%} / {v.ronic:.0%}", "td"), r.P(v.ronic_source, "small")]]
     return data_table(r.theme, rows, [width * 0.33, width * 0.16, width * 0.51], total_rows=(7,))
@@ -124,9 +124,23 @@ def valuation(r: R, num: int) -> list:
     else:
         right = Spacer(1, 1)
     out.append(pair(left, right))
+    rows = football_rows(res)
+    p = r.charts.football("football", rows, f.price, v.target_price, CONTENT_W, 40 + 24 * len(rows))
+    if p:
+        out.append(r.ex.make(f"Valuation football field ({RS} per share)", r.img(p, CONTENT_W, 40 + 24 * len(rows))))
+    out += scenarios(r)
+    out += flags_block(r)
+    return out
+
+
+def football_rows(res) -> list:
+    """(label, low, high) per bar; the 52-week range is the market snapshot's, as on page 1 and the technical page."""
+    f, v = res.fin, res.valuation
     rows = []
-    if f.low_52 and f.high_52:
-        rows.append(("52-week range", f.low_52, f.high_52))
+    snap = getattr(res, "snapshot", None)
+    lo52, hi52 = (snap.low_52, snap.high_52) if snap else (f.low_52, f.high_52)
+    if lo52 and hi52:
+        rows.append(("52-week range", lo52, hi52))
     grid = [x for row in v.sensitivity_grid for x in row if x is not None]
     if grid:
         k = 1 + v.ke - v.dividend_yield
@@ -141,12 +155,7 @@ def valuation(r: R, num: int) -> list:
             rows.append((f"Peer EV/EBITDA {lo_m:.0f}x-{hi_m:.0f}x", to_ps(lo_m), to_ps(hi_m)))
     if v.scenarios:
         rows.append(("Bear - bull scenarios", v.scenarios["bear"].target, v.scenarios["bull"].target))
-    p = r.charts.football("football", rows, f.price, v.target_price, CONTENT_W, 40 + 24 * len(rows))
-    if p:
-        out.append(r.ex.make(f"Valuation football field ({RS} per share)", r.img(p, CONTENT_W, 40 + 24 * len(rows))))
-    out += scenarios(r)
-    out += flags_block(r)
-    return out
+    return rows
 
 
 def scenarios(r: R) -> list:

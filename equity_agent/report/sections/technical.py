@@ -92,7 +92,7 @@ def _levels_table(r: R, t):
                                                                       "tdb" if bold else "td"),
                      r.P(fmt_pct(_vs(last, lvl), 1, True) if show_vs else "", "td")])
 
-    add(f"Last close ({_date(t.last_date)})", last, show_vs=False, bold=True)
+    add(f"Price ({_date(t.last_date)})", last, show_vs=False, bold=True)
     for k in range(len(t.resistances) - 1, -1, -1):
         add(f"Resistance R{k + 1}", t.resistances[k])
     for k, lvl in enumerate(t.supports):
@@ -147,7 +147,7 @@ def technical_view(r: R, num: int) -> list:
                          "uses Wilder smoothing. Support / resistance = closes that are the low / high of the "
                          "surrounding 21 sessions over the last year, grouped within 2%."))
     left = r.ex.make("Technical levels", _levels_table(r, t),
-                     "yfinance, computed. Resistances above and supports below the last close.")
+                     "yfinance, computed. Resistances above and supports below the price; 52-week range as on page 1.")
     right = r.ex.make("Price performance vs the Nifty 50", _returns_table(r, t),
                       "yfinance; 1M / 3M / 6M / 12M = 21 / 63 / 126 / 252 sessions. Relative = stock minus index "
                       "return.")

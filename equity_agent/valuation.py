@@ -385,10 +385,6 @@ class Valuation:
     def verdict(self) -> str:  # kept for callers written against the old engine
         return self.rating
 
-    @property
-    def pe_median(self) -> Optional[float]:  # old name
-        return self.pe_mean
-
 
 # --------------------------------------------------------------------------- #
 # engine

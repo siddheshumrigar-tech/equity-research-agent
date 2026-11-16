@@ -152,9 +152,11 @@ def _sidebar(r: R, width: float):
     f, v, t = res.fin, res.valuation, res.technicals
     st = r.st
     out = [_rating_box(r, width), Spacer(1, 2)]
-    hi = t.high_52w if t else f.high_52
-    lo = t.low_52w if t else f.low_52
+    snap = res.snapshot
+    hi = snap.high_52 if snap else f.high_52
+    lo = snap.low_52 if snap else f.low_52
     stock = [("NSE code", f.symbol)] + ([("BSE code", f.bse_code)] if f.bse_code else []) + [
+             ("Price date", snap.price_date_text if snap else "n/a"),
              (f"Market cap ({RS} Cr)", f"{f.market_cap:,.0f}"), ("Shares (Cr)", f"{f.shares_cr:,.2f}"),
              ("52-week high / low", f"{fmt_num(hi)} / {fmt_num(lo)}"),
              ("Beta (Blume adj.)", f"{v.beta:.2f}"), ("Trailing P/E", fmt_x(f.pe)), ("WACC / g", f"{v.wacc:.1%} / {v.terminal_growth:.1%}")]

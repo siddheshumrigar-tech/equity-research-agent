@@ -541,7 +541,8 @@ def build_dashboard(wb, ctx: Ctx):
     i0 = lay.info
     rows = [("NSE -", fin.symbol, None), ("Sector -", f"={q(S_CALC)}!$B${i0}", None),
             ("Market Cap (₹ Cr) -", f"={q(S_CALC)}!$B${i0 + 1}", F_NUM),
-            ("Price (₹) -", f"={q(S_CALC)}!$B${i0 + 2}", '#,##0.00'),
+            (f"Price (₹, {ctx.snapshot.price_date_text}) -" if ctx.snapshot is not None else "Price (₹) -",
+             f"={q(S_CALC)}!$B${i0 + 2}", '#,##0.00'),
             ("Fair Value (₹) -", f"={q(S_CALC)}!$B${i0 + 3}", '#,##0.00'),
             ("STATUS", f"={q(S_CALC)}!$B${i0 + 4}", None)]
     box = Side(style="thin", color="D9D9D9")

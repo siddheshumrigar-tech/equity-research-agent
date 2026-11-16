@@ -25,7 +25,7 @@ DEFAULTS = {
     "scenarios": {"growth_offset": 0.03, "margin_offset": 0.015, "capex_mult": {"bull": 0.9, "bear": 1.1},
                   "probabilities": {"bull": 0.25, "base": 0.5, "bear": 0.25}},
     "checks": {"tv_share_max": 0.75, "dcf_relative_ratio_max": 2.0, "upside_abs_max": 0.40, "stale_days": 90,
-               "ytd_gap_pp": 0.05},
+               "ytd_gap_pp": 0.05, "price_lag_days": 3},
     "max_peers": 6,
 }
 

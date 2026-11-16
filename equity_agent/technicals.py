@@ -98,7 +98,12 @@ class Technicals:
         return d
 
 
-def compute_technicals(dates: List[str], close: List[float], index: Optional[List[float]] = None) -> Optional[Technicals]:
+def compute_technicals(dates: List[str], close: List[float], index: Optional[List[float]] = None,
+                       price: Optional[float] = None, price_date: Optional[str] = None,
+                       high_52: Optional[float] = None, low_52: Optional[float] = None) -> Optional[Technicals]:
+    """``price`` / ``price_date`` / ``high_52`` / ``low_52`` come from the market snapshot so the technical page
+    shows the same price and 52-week range as the rest of the report; without them the last close and the
+    closes of the last 252 sessions are used."""
     if len(close) < 60:
         return None
     s50, s200, r = sma(close, 50), sma(close, 200), rsi(close, 14)
@@ -111,7 +116,9 @@ def compute_technicals(dates: List[str], close: List[float], index: Optional[Lis
             cross, cross_date = ("golden" if a1 > b1 else "death"), dates[i]
             break
     yr = close[-252:]
-    hi, lo, last = max(yr), min(yr), close[-1]
+    last = price if price else close[-1]
+    hi = high_52 if high_52 else max(yr)
+    lo = low_52 if low_52 else min(yr)
     ph, pl = pivots(yr)
     res = [x for x in cluster(ph) if x > last * 1.005]
     sup = [x for x in cluster(pl) if x < last * 0.995]
@@ -129,7 +136,7 @@ def compute_technicals(dates: List[str], close: List[float], index: Optional[Lis
             trend = "downtrend (price below 50-day below 200-day average)"
         else:
             trend = "range-bound (moving averages not aligned)"
-    return Technicals(last_date=dates[-1], last_close=last, sma50=s50[-1], sma200=s200[-1], last_cross=cross,
+    return Technicals(last_date=price_date or dates[-1], last_close=last, sma50=s50[-1], sma200=s200[-1], last_cross=cross,
                       last_cross_date=cross_date, rsi14=r[-1], high_52w=hi, low_52w=lo, from_high=last / hi - 1,
                       from_low=last / lo - 1, supports=sorted(sup, reverse=True)[:3], resistances=sorted(res)[:3],
                       returns=rets, relative=rel, trend=trend, sma50_series=s50, sma200_series=s200, rsi_series=r)

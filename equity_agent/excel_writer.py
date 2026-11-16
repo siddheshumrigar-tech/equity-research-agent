@@ -70,6 +70,7 @@ class Ctx:
     peers: object = None
     analyst: object = None
     flags: list = field(default_factory=list)
+    snapshot: object = None  # market_data.MarketSnapshot: the one price, price date and 52-week range
     rows: Dict[str, Dict[str, int]] = field(default_factory=dict)
     drv: Dict[str, str] = field(default_factory=dict)  # driver/input key -> absolute ref (active value)
     drow: Dict[str, int] = field(default_factory=dict)  # driver key -> Drivers row
@@ -361,7 +362,9 @@ def write_drivers(wb, ctx: Ctx):
         ("fade_years", "Fade years (structural; edit in config)", int(cfg.get("fade_years", 5)), '0', ""),
         ("glide", "Working-capital glide years", int(cfg.get("wc_glide_years", 2)), '0',
          "Days move from the last reported year to the driver over this many years"),
-        ("price", "Current share price (₹)", ctx.fin.price, F_EPS, f"Screener.in close, fetched {ctx.fin.fetched_at}"),
+        ("price", "Current share price (₹)", ctx.fin.price, F_EPS,
+         (f"{ctx.snapshot.price_source}; price date {ctx.snapshot.price_date}" if ctx.snapshot is not None
+          else f"Screener.in price, fetched {ctx.fin.fetched_at}")),
         ("mcap", "Market capitalisation (₹ Cr)", ctx.fin.market_cap, F_NUM, "Screener.in"),
     ]
     for key, label, value, fmt, note in inputs:
@@ -1452,6 +1455,9 @@ def write_cover(wb, ctx: Ctx):
                          f"{ctx.forecast.year_labels[0]} - {ctx.forecast.year_labels[-1]} forecast, then "
                          f"{int(ctx.cfg.get('fade_years', 5))} fade years"),
         ("Current price (₹)", f"{fin.price:,.2f}"),
+        ("Price date", ctx.snapshot.price_date if ctx.snapshot is not None else "n/a"),
+        ("52-week high / low (₹)", (f"{ctx.snapshot.high_52:,.0f} / {ctx.snapshot.low_52:,.0f}"
+                                    if ctx.snapshot is not None and ctx.snapshot.high_52 else "n/a")),
         ("Market cap (₹ Cr)", f"{fin.market_cap:,.0f}"),
         ("12-month target price (₹, base case)", f"{val.target_price:,.2f}"),
         ("Upside / (downside)", f"{val.upside:+.1%}"),
@@ -1503,12 +1509,13 @@ def write_cover(wb, ctx: Ctx):
 # entry point
 # --------------------------------------------------------------------------- #
 def build_workbook(fin: CompanyFinancials, drivers: Drivers, forecast: Forecast, val: Valuation, palette: Palette,
-                   cfg: dict, md: Optional[MarketData] = None, peers=None, analyst=None, flags=None) -> Workbook:
+                   cfg: dict, md: Optional[MarketData] = None, peers=None, analyst=None, flags=None,
+                   snapshot=None) -> Workbook:
     from .config import with_defaults
     from .dashboard import build_dashboard  # local import: dashboard needs the row layouts
 
     ctx = Ctx(fin=fin, drivers=drivers, forecast=forecast, val=val, palette=palette, cfg=with_defaults(cfg), md=md,
-              peers=peers, analyst=analyst, flags=list(flags or []))
+              peers=peers, analyst=analyst, flags=list(flags or []), snapshot=snapshot)
     build_layouts(ctx)
     ctx.rows[S_DCF] = DCF_ROWS
     wb = Workbook()

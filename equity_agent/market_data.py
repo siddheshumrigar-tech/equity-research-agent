@@ -14,6 +14,7 @@ import json
 import math
 import time
 from dataclasses import dataclass, field, fields
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -31,6 +32,10 @@ class MarketData:
     index_close: List[float] = field(default_factory=list)
     month_end_prices: Dict[str, float] = field(default_factory=dict)  # "YYYY-MM" -> close (split + dividend adjusted)
     month_end_prices_unadj: Dict[str, float] = field(default_factory=dict)  # split adjusted only (actual traded)
+    # daily traded (not dividend-adjusted) close, high and low aligned with price_dates; empty in older caches
+    price_close_unadj: List[float] = field(default_factory=list)
+    price_high_unadj: List[float] = field(default_factory=list)
+    price_low_unadj: List[float] = field(default_factory=list)
     fetched_at: str = ""
     warnings: List[str] = field(default_factory=list)
 
@@ -105,6 +110,19 @@ def download_market_data(symbol: str, cfg: dict) -> MarketData:
             md.price_dates = [d.strftime("%Y-%m-%d") for d in j.index]
             md.price_close = [float(v) for v in j["s"]]
             md.index_close = [float(v) for v in j["i"]]
+            try:
+                h = yf.Ticker(tick).history(period="2y", interval="1d", auto_adjust=False)[["Close", "High", "Low"]]
+                h.index = h.index.tz_localize(None).normalize()
+                h = h.reindex(j.index)
+                if not h.isna().any().any():
+                    md.price_close_unadj = [float(v) for v in h["Close"]]
+                    md.price_high_unadj = [float(v) for v in h["High"]]
+                    md.price_low_unadj = [float(v) for v in h["Low"]]
+                else:
+                    md.warnings.append("Unadjusted daily prices incomplete; 52-week range taken from Screener.in.")
+            except Exception as exc:
+                md.warnings.append(f"Unadjusted daily prices failed ({exc.__class__.__name__}); 52-week range taken "
+                                   "from Screener.in.")
         else:
             md.warnings.append("Less than 20 days of price history; price chart omitted.")
     except Exception as exc:
@@ -127,7 +145,7 @@ def fetch_market_data(symbol: str, cfg: dict, cache_dir: str | Path = "cache", o
     if fresh and not offline:
         # caches written before unadjusted prices / 2-year daily history were stored are refreshed
         raw = json.loads(cache.read_text(encoding="utf-8"))
-        if "month_end_prices_unadj" not in raw:
+        if "month_end_prices_unadj" not in raw or "price_close_unadj" not in raw:
             fresh = False
     if fresh:
         md = MarketData.from_dict(json.loads(cache.read_text(encoding="utf-8")))
@@ -161,3 +179,104 @@ def _apply_beta_bounds(md: MarketData, cfg: dict) -> MarketData:
     if md.beta != adj:
         md.warnings.append(f"Adjusted beta {adj:.2f} clamped to {md.beta:.2f}.")
     return md
+
+
+# --------------------------------------------------------------------------- #
+# one market snapshot: the price, price date and 52-week range every output uses
+# --------------------------------------------------------------------------- #
+MARKET_OPEN, MARKET_CLOSE = (9, 15), (15, 30)  # NSE session, local (IST) time
+YEAR_SESSIONS = 252
+
+
+def trading_date(stamp: str) -> Optional[date]:
+    """NSE session a price fetched at ``stamp`` ("YYYY-MM-DD HH:MM", IST) belongs to. Before the open or at a
+    weekend it is the previous weekday; exchange holidays are not modelled."""
+    try:
+        dt = datetime.strptime(stamp.strip()[:16], "%Y-%m-%d %H:%M")
+    except (ValueError, AttributeError):
+        return None
+    d = dt.date()
+    if d.weekday() < 5 and (dt.hour, dt.minute) >= MARKET_OPEN:
+        return d
+    d -= timedelta(days=1)
+    while d.weekday() >= 5:
+        d -= timedelta(days=1)
+    return d
+
+
+def trading_days_between(a: date, b: date) -> int:
+    """Weekdays after ``a`` up to and including ``b`` (0 when ``b`` is not after ``a``)."""
+    n, d = 0, a
+    while d < b:
+        d += timedelta(days=1)
+        n += d.weekday() < 5
+    return n
+
+
+@dataclass
+class MarketSnapshot:
+    price: float
+    price_date: str  # ISO date of the session the price belongs to
+    price_source: str
+    high_52: Optional[float]
+    low_52: Optional[float]
+    range_source: str
+    dates: List[str] = field(default_factory=list)  # daily series for technicals
+    closes: List[float] = field(default_factory=list)
+    closes_adjusted: bool = False  # True when only dividend-adjusted closes were available
+    warnings: List[str] = field(default_factory=list)
+
+    @property
+    def price_date_text(self) -> str:
+        return date.fromisoformat(self.price_date).strftime("%d %b %Y") if self.price_date else "n/a"
+
+
+def build_snapshot(fin, md: Optional[MarketData]) -> MarketSnapshot:
+    """CMP = the newer of Screener's price (timestamped at fetch) and yfinance's last traded close; 52-week high /
+    low from unadjusted daily highs and lows (Screener's High / Low when those are not cached)."""
+    warns: List[str] = []
+    s_date = trading_date(fin.fetched_at or "")
+    s_stamp = datetime.strptime(fin.fetched_at.strip()[:16], "%Y-%m-%d %H:%M") if s_date else None
+    price, pdate, psrc = fin.price, s_date, f"Screener.in price, fetched {fin.fetched_at}"
+    dates = list(md.price_dates) if md is not None else []
+    unadj = md is not None and len(md.price_close_unadj) == len(dates) > 0
+    closes = (list(md.price_close_unadj) if unadj else list(md.price_close)) if md is not None else []
+    if dates and closes:
+        y_date = date.fromisoformat(dates[-1])
+        y_stamp = datetime.combine(y_date, datetime.min.time()).replace(hour=MARKET_CLOSE[0], minute=MARKET_CLOSE[1])
+        if s_stamp is None or y_stamp > s_stamp:
+            # the last adjusted close equals the traded close (adjustments only rescale earlier prices)
+            price, pdate, psrc = closes[-1], y_date, f"yfinance last close (unadjusted), {y_date:%d %b %Y}"
+    hi = lo = None
+    if md is not None and unadj and len(md.price_high_unadj) == len(dates) == len(md.price_low_unadj):
+        hi, lo = max(md.price_high_unadj[-YEAR_SESSIONS:]), min(md.price_low_unadj[-YEAR_SESSIONS:])
+        rsrc = f"yfinance daily highs and lows (unadjusted), {min(len(dates), YEAR_SESSIONS)} sessions to {dates[-1]}"
+    elif fin.high_52 and fin.low_52:
+        hi, lo = fin.high_52, fin.low_52
+        rsrc = f"Screener.in 52-week high / low, fetched {fin.fetched_at}"
+    elif closes:
+        hi, lo = max(closes[-YEAR_SESSIONS:]), min(closes[-YEAR_SESSIONS:])
+        rsrc = "yfinance daily closes" + (" (dividend-adjusted)" if not unadj else "")
+    else:
+        rsrc = "not available"
+    if hi is not None:
+        hi, lo = max(hi, price), min(lo, price)  # the range always contains the price shown with it
+    if closes and not unadj:
+        warns.append("Technical indicators use dividend-adjusted daily closes (unadjusted closes not in the cached "
+                     "market data); levels before ex-dividend dates are slightly understated.")
+    return MarketSnapshot(price=price, price_date=pdate.isoformat() if pdate else "", price_source=psrc, high_52=hi,
+                          low_52=lo, range_source=rsrc, dates=dates, closes=closes, closes_adjusted=bool(closes) and not unadj,
+                          warnings=warns)
+
+
+def apply_snapshot(fin, snap: MarketSnapshot) -> None:
+    """Re-price ``fin`` at the snapshot price, keeping the share count (market cap, trailing P/E, yield move)."""
+    if not fin.price or snap.price == fin.price:
+        return
+    shares, ratio = fin.shares_cr, snap.price / fin.price
+    fin.price = snap.price
+    fin.market_cap = shares * snap.price
+    if fin.pe:
+        fin.pe = fin.pe * ratio
+    if fin.dividend_yield:
+        fin.dividend_yield = fin.dividend_yield / ratio

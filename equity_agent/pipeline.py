@@ -20,7 +20,7 @@ from .config import with_defaults
 from .drivers import Drivers, build_drivers
 from .errors import NetworkError
 from .financials import CompanyFinancials, build_financials
-from .market_data import MarketData, fetch_market_data
+from .market_data import MarketData, MarketSnapshot, apply_snapshot, build_snapshot, fetch_market_data
 from .model_engine import Forecast, run_forecast
 from .peers import PeerSet, get_peers
 from .screener_client import ScreenerClient
@@ -39,6 +39,7 @@ class RunResult:
     cfg: dict
     peers: Optional[PeerSet] = None
     technicals: Optional[Technicals] = None
+    snapshot: Optional[MarketSnapshot] = None  # the one price, price date and 52-week range every output uses
     flags: List[Flag] = field(default_factory=list)
     analyst: Optional[AnalystInputs] = None
     narrative: object = None
@@ -73,6 +74,8 @@ def analyse(symbol: str, cache_dir: str | Path = "cache", offline: bool = False,
     forecast = run_forecast(fin, drivers, "base", n_years, cfg.get("cwip_years"))
     md = fetch_market_data(fin.symbol, cfg, cache_dir=client.cache_dir, offline=offline, refresh=refresh,
                            ttl_seconds=ttl)
+    snap = build_snapshot(fin, md)
+    apply_snapshot(fin, snap)  # one price everywhere (valuation, tables, Excel)
     peer_warn: List[str] = []
     try:
         peers = get_peers(client, raw, cfg, symbols=analyst.peer_symbols if analyst else None,
@@ -83,13 +86,15 @@ def analyse(symbol: str, cache_dir: str | Path = "cache", offline: bool = False,
     if peers is None and not peer_warn:
         peer_warn.append("No peer snapshot available; EV/EBITDA method left out.")
     val = compute_valuation(fin, drivers, forecast, md, cfg, peers=peers, analyst=analyst)
-    tech = compute_technicals(md.price_dates, md.price_close, md.index_close) if md.price_close else None
-    flags = run_checks(fin, drivers, val, md, cfg, peers=peers)
+    tech = (compute_technicals(snap.dates, snap.closes, md.index_close, price=snap.price, price_date=snap.price_date,
+                               high_52=snap.high_52, low_52=snap.low_52) if snap.closes else None)
+    flags = run_checks(fin, drivers, val, md, cfg, peers=peers, snapshot=snap)
     palette = get_brand(fin.symbol, fin.logo_url, fin.website, client)
-    warnings = (list(fin.warnings) + list(drivers.notes) + list(md.warnings) + list(val.warnings) + peer_warn
+    warnings = (list(fin.warnings) + list(drivers.notes) + list(md.warnings) + list(snap.warnings) + list(val.warnings)
+                + peer_warn
                 + (list(peers.warnings) if peers else []))
     return RunResult(fin=fin, drivers=drivers, forecast=forecast, valuation=val, palette=palette, market=md, cfg=cfg,
-                     peers=peers, technicals=tech, flags=flags, analyst=analyst, warnings=warnings)
+                     peers=peers, technicals=tech, snapshot=snap, flags=flags, analyst=analyst, warnings=warnings)
 
 
 def write_outputs(res: RunResult, output_dir: str | Path = "output", make_pdf: bool = True) -> RunResult:
@@ -100,7 +105,7 @@ def write_outputs(res: RunResult, output_dir: str | Path = "output", make_pdf: b
     sym = res.fin.symbol
     xlsx = out / f"{sym}_Financial_Model.xlsx"
     write_model(xlsx, res.fin, res.drivers, res.forecast, res.valuation, res.palette, res.cfg, res.market,
-                peers=res.peers, analyst=res.analyst, flags=res.flags)
+                peers=res.peers, analyst=res.analyst, flags=res.flags, snapshot=res.snapshot)
     res.xlsx_path = str(xlsx)
     if make_pdf:
         from .pdf_report import write_pdf
@@ -137,6 +142,10 @@ def summary_dict(res: RunResult) -> dict:
         "fiscal_years_reported": [f.years[0], f.years[-1]],
         "forecast_years": res.forecast.years,
         "price": f.price,
+        "price_date": res.snapshot.price_date if res.snapshot else None,
+        "price_source": res.snapshot.price_source if res.snapshot else None,
+        "high_52w": res.snapshot.high_52 if res.snapshot else None,
+        "low_52w": res.snapshot.low_52 if res.snapshot else None,
         "market_cap_cr": f.market_cap,
         "latest_year": {
             "fiscal_year": f.years[-1],
@@ -158,7 +167,6 @@ def summary_dict(res: RunResult) -> dict:
             "dcf_value_12m": round(v.dcf_value_12m, 2),
             "pe_value": _r(v.pe_value, 2),
             "mean_pe": _r(v.pe_mean, 2),
-            "median_pe": _r(v.pe_mean, 2),  # kept for older callers (now the mean)
             "ev_ebitda_value": _r(v.ev_ebitda_value, 2),
             "peer_median_ev_ebitda": _r(v.peer_ev_ebitda, 2),
             "sotp_value": _r(v.sotp_value, 2),
