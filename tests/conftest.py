@@ -141,6 +141,20 @@ def built_reliance(res_reliance, out_dir):
     return write_outputs(res_reliance, out_dir / "reliance", make_pdf=True)
 
 
+@pytest.fixture(scope="session")
+def built_tata_final(out_dir):
+    """TATATECH final report: sample analyst inputs and the narrative fixture (every narrative section)."""
+    from equity_agent.checks import high_flags
+    from equity_agent.narrative import load_narrative
+    from equity_agent.pipeline import analyse, write_outputs
+
+    agent = ROOT / "tests" / "fixtures" / "agent"
+    res = analyse("TATATECH", cache_dir=FIXTURES, offline=True,
+                  analyst_inputs_path=agent / "TATATECH_analyst_inputs.json")
+    res.narrative = load_narrative(agent / "TATATECH_narrative.json", res, [f.code for f in high_flags(res.flags)])
+    return write_outputs(res, out_dir / "tata_final", make_pdf=True)
+
+
 def _recalc(built):
     import recalc
 

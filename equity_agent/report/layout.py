@@ -7,6 +7,8 @@ from typing import List, Optional
 
 from reportlab.lib import colors
 from reportlab.lib.utils import ImageReader
+from reportlab.platypus.doctemplate import ActionFlowable, NullActionFlowable, _ktAllow
+from reportlab.platypus.flowables import PageBreak, UseUpSpace
 from reportlab.platypus import (BaseDocTemplate, Flowable, Frame, KeepTogether, NextPageTemplate, PageTemplate,
                                 Paragraph, Spacer)
 
@@ -43,6 +45,59 @@ class ReportDoc(BaseDocTemplate):
             PageTemplate(id="two_col", frames=[left, right], onPage=self._body_page),
         ])
         self.front_height = PAGE_H - front_top - FOOT_H
+        self.keepTogetherClass = KeepHeading
+        self.layout: dict = {}
+
+    def handle_keepWithNext(self, flowables):
+        """reportlab skips container flowables when it ties a heading to what follows, so a heading before an
+        exhibit could end a page. Here a heading run absorbs a kept exhibit (moving with it) or opens a large one
+        (joining its title and first part)."""
+        i = 0
+        while i < len(flowables) and flowables[i].getKeepWithNext() and _ktAllow(flowables[i]):
+            i += 1
+        if i and i < len(flowables) and isinstance(flowables[i], KeepTogether):
+            nxt = flowables[i]
+            if isinstance(nxt, Group):
+                flowables[i:i + 1] = list(nxt._content)
+            else:
+                heads = flowables[:i]
+                for f in heads:
+                    f.__dict__["keepWithNext"] = 0
+                flowables[:i + 1] = [KeepHeading(heads + list(nxt._content))]
+                return
+        super().handle_keepWithNext(flowables)
+
+    # ------------------------------------------------------------------ page-fill metrics
+    def afterFlowable(self, flowable):
+        """Record, per page, how far down each frame is used and the last flowable drawn on it."""
+        fr = getattr(self, "frame", None)
+        if fr is None or not hasattr(self, "pageTemplate"):
+            return  # action flowables handled before the first page starts
+        top = fr._y2 - fr._topPadding
+        cap = fr._height - fr._topPadding - fr._bottomPadding
+        page = self.layout.setdefault(self.page, {"page": self.page, "template": self.pageTemplate.id,
+                                                  "frames": {}, "last": None})
+        used = page["frames"].setdefault(fr.id, [0.0, cap])
+        if isinstance(flowable, PageBreak):
+            page["hard_break"] = True
+        if not isinstance(flowable, (Spacer, ActionFlowable, UseUpSpace)):
+            used[0] = max(used[0], top - fr._y)
+            page["last"] = flowable_kind(flowable)
+            page["last_text"] = flowable.getPlainText()[:60] if isinstance(flowable, Paragraph) else ""
+
+    def page_layout(self) -> List[dict]:
+        """One row per page: template, share of the page's frame height used (0-1) and the last flowable's kind."""
+        out = []
+        for n in sorted(self.layout):
+            p = self.layout[n]
+            used = sum(u for u, _ in p["frames"].values())
+            cap = sum(cp for _, cp in p["frames"].values())
+            if p["template"] == "two_col" and len(p["frames"]) == 1:
+                cap *= 2  # the right column was never reached
+            out.append({"page": n, "template": p["template"], "fill": round(used / cap, 3) if cap else 0.0,
+                        "last": p["last"], "last_text": p.get("last_text", ""),
+                        "hard_break_after": p.get("hard_break", False)})
+        return out
 
     # ------------------------------------------------------------------ decorations
     def _footer(self, cv):
@@ -139,6 +194,8 @@ class Exhibits:
 
     def make(self, title: str, content, source: str = "Screener.in, model estimates", keep: bool = True,
              width: Optional[float] = None):
+        """Title, content and source. ``keep``: kept on one page when under ``KEEP_MAX`` of the frame height; a
+        larger exhibit flows (its title stays with the first part, a table repeats its header)."""
         self.n += 1
         self.titles.append(title)
         st = self.theme.st
@@ -148,7 +205,58 @@ class Exhibits:
         parts += content if isinstance(content, list) else [content]
         parts.append(Paragraph(f"Source: {source}", st["source"]))
         parts.append(Spacer(1, 5))
-        return KeepTogether(parts) if keep else parts
+        if not keep:
+            return parts
+        return KeepTogether(parts) if height_of(parts, width or CONTENT_W) <= KEEP_MAX * BODY_H else Group(parts)
+
+
+BODY_H = PAGE_H - BODY_TOP - FOOT_H
+KEEP_MAX = 0.45  # exhibits taller than this share of the frame are not kept on one page
+MIN_PART = 60  # a heading moves to the next page unless this much of the flowable after it fits below it
+
+
+def height_of(flowables, width: float) -> float:
+    """Height of a list of flowables at ``width`` (as laid out in a fresh frame)."""
+    h = 0.0
+    for fl in flowables:
+        _, fh = fl.wrap(width, BODY_H * 4)
+        h += fh + fl.getSpaceBefore() + fl.getSpaceAfter()
+    return h
+
+
+class Group(KeepTogether):
+    """A list of flowables that stays one story item but is never kept together (always splits into its parts)."""
+
+    def split(self, aW, aH):
+        # the leading no-op sends every part back through the document's keepWithNext handling
+        return [NullActionFlowable()] + list(self._content)
+
+
+class KeepHeading(KeepTogether):
+    """The document's keepWithNext group (headings and exhibit titles with what follows). Kept whole when small;
+    when the last flowable is a large one that can split, the headings only need room for its first part, so a long
+    table starts under its title instead of leaving the rest of the page blank."""
+
+    def split(self, aW, aH):
+        if getattr(self, "_wrapInfo", None) != (aW, aH):
+            self.wrap(aW, aH)
+        if self._H > aH and len(self._content) > 1:
+            *heads, last = self._content
+            room = aH - height_of(heads, aW)
+            if (room >= MIN_PART and height_of([last], aW) > KEEP_MAX * BODY_H
+                    and not isinstance(last, KeepTogether) and len(last.split(aW, room) or []) >= 2):
+                return list(self._content)
+        return super().split(aW, aH)
+
+
+HEADING_STYLES = ("headline", "h1", "h2", "h3", "exhibit")
+
+
+def flowable_kind(fl) -> str:
+    """'heading' for titles (and the rule under a section title), else the flowable's class name."""
+    if isinstance(fl, HRule) or (isinstance(fl, Paragraph) and getattr(fl.style, "name", "") in HEADING_STYLES):
+        return "heading"
+    return type(fl).__name__
 
 
 class HRule(Flowable):

@@ -13,6 +13,7 @@ from ..styles import CONTENT_W, INK, MUTED, RATING_COLOURS, RS, SHADE, c, data_t
 
 MAIN_SHARE = 0.655
 GAP = 12
+FRONT_CHART_H = (118, 230)  # page-1 revenue chart: at least / at most (points); it takes the space left
 
 
 def auto_headline(r: R) -> str:
@@ -229,18 +230,23 @@ def front_page(r: R) -> list:
     ebitda = f.lines["ebitda"][-6:] + fc.lines["ebitda"]
     na = min(6, f.n)
     ch_w = (wm - 10) * 0.52
-    p = r.charts.bars_line("front_rev", labels, sales, [e / s if s else 0 for e, s in zip(ebitda, sales)], na, ch_w, 118,
-                           f"Revenue ({RS} Cr)", "EBITDA margin")
-    left_col = [Paragraph("Revenue and EBITDA margin", st["h3"]), r.img(p, ch_w, 118),
-                Paragraph("Dark = reported, light = forecast. Source: Screener.in, model.", st["source"])]
+    height = r.front_h - 4
+    left_head = Paragraph("Revenue and EBITDA margin", st["h3"])
+    left_src = Paragraph("Dark = reported, light = forecast. Source: Screener.in, model.", st["source"])
     right_col = [Paragraph("Valuation: methods to target", st["h3"]), _valuation_strip(r, wm - 10 - ch_w),
                  Paragraph(f"DCF rolled forward 12 months; multiples on next-twelve-months earnings. "
                            f"Bull / bear: {RS}{res.valuation.scenarios['bull'].target:,.0f} / "
                            f"{RS}{res.valuation.scenarios['bear'].target:,.0f}." if res.valuation.scenarios else "",
                            st["source"])]
+    # the chart takes the height left in the main column (within FRONT_CHART_H), so page 1 has no blank foot
+    from ..layout import height_of
+    left_room = height - height_of(main, wm) - 6 - height_of([left_head, left_src], ch_w)
+    ch_h = max(FRONT_CHART_H[0], min(FRONT_CHART_H[1], left_room - 2))
+    p = r.charts.bars_line("front_rev", labels, sales, [e / s if s else 0 for e, s in zip(ebitda, sales)], na, ch_w,
+                           ch_h, f"Revenue ({RS} Cr)", "EBITDA margin")
+    left_col = [left_head, r.img(p, ch_w, ch_h), left_src]
     from ..common import pair
     main += [Spacer(1, 6), pair(left_col, right_col, w_left=0.52, gap=10, width=wm)]
-    height = r.front_h - 4
     left = KeepInFrame(wm, height, main, mode="shrink")
     right = KeepInFrame(ws, height, _sidebar(r, ws), mode="shrink")
     t = Table([[left, "", right]], colWidths=[wm, GAP, ws])

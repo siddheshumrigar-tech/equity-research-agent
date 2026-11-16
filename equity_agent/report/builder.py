@@ -15,6 +15,9 @@ from .sections.story import story_in_charts as story_charts
 from .styles import Theme
 
 
+SECTION_ROOM = 120  # points; below this a new section starts on the next page
+
+
 def write_report(path, res) -> str:
     theme = Theme(res.palette)
     tmp = Path(tempfile.mkdtemp(prefix="eq_report_"))
@@ -41,39 +44,26 @@ def write_report(path, res) -> str:
             num += 1
             return ([brk] if brk is not None else []) + items
 
+        # Sections run on from each other: a section starts on a new page only when less than SECTION_ROOM is left
+        # (headings keep with what follows them; see layout.KeepHeading). The one hard break is before the
+        # financial statements, so those start on a fresh page.
+        brk = lambda: CondPageBreak(SECTION_ROOM)
         story += story_charts(r, nxt())
+        for fn in (research.thesis, research.company_overview, research.industry, research.pestle_esg):
+            story += maybe(fn, brk())
+        for fn in (quarterly.quarterly_results, financials.performance, financials.costs_and_working_capital,
+                   financials.balance_sheet_cash_flow, financials.returns, peers.peer_section,
+                   forecasts.forecasts_vs_history, appendix.assumptions, valuation.valuation, technical.technical_view):
+            story += [brk()] + fn(r, nxt())
+        story += maybe(research.risks_catalysts, brk()) + maybe(research.corporate_actions, brk())
         story.append(PageBreak())
-        narrative = []
-        narrative += maybe(research.thesis)
-        narrative += maybe(research.company_overview, CondPageBreak(300))
-        narrative += maybe(research.industry, CondPageBreak(300))
-        narrative += maybe(research.pestle_esg, CondPageBreak(300))
-        if narrative:
-            story += narrative + [PageBreak()]
-        story += quarterly.quarterly_results(r, nxt())
-        story += financials.performance(r, nxt())
-        story += financials.costs_and_working_capital(r, nxt())
-        story += financials.balance_sheet_cash_flow(r, nxt())
-        story += financials.returns(r, nxt())
-        story.append(CondPageBreak(260))
-        story += peers.peer_section(r, nxt())
-        story.append(CondPageBreak(260))
-        story += forecasts.forecasts_vs_history(r, nxt())
-        story += appendix.assumptions(r, nxt())
-        story.append(PageBreak())
-        story += valuation.valuation(r, nxt())
-        story.append(PageBreak())
-        story += technical.technical_view(r, nxt())
-        story.append(PageBreak())
-        later = maybe(research.risks_catalysts) + maybe(research.corporate_actions, CondPageBreak(200))
-        if later:
-            story += later + [PageBreak()]
         story += statements.financial_statements(r, nxt())
-        story.append(PageBreak())
+        story.append(brk())
         story += appendix.data_notes(r, nxt())
         story += appendix.disclosures(r)
         doc.build(story)
         res.report_exhibits = list(r.ex.titles)
+        res.report_layout = doc.page_layout()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     return str(path)

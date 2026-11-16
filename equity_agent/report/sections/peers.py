@@ -163,8 +163,6 @@ def years_above(subj_vals: List[Optional[float]], med_vals: List[Optional[float]
 
 def peer_history_section(r: R, subj, peers) -> list:
     """Multi-year ratios: the company against the peer median, year by year, on one set of definitions."""
-    from reportlab.platypus import CondPageBreak
-
     ps = r.res.peers
     if not ps.has_history:
         return [r.P("Peer history is not available (peer pages not cached); the comparison above is a snapshot.",
@@ -208,7 +206,7 @@ def peer_history_section(r: R, subj, peers) -> list:
            + note)
     ch_h = 128
     p = r.charts.peer_history("peer_hist", years, panels, CONTENT_W, ch_h, subject=_plain(subj.name))
-    return [CondPageBreak(300), Spacer(1, 4),
+    return [Spacer(1, 4),
             r.ex.make(f"{len(years)}-year ratios vs the peer median", t, src),
             r.ex.make("Ratio history: company, peer median and each peer", r.img(p, CONTENT_W, ch_h),
                       "Screener.in; same definitions as the table above")]
@@ -243,10 +241,8 @@ def ratios_vs_peers(r: R, subj, peers) -> list:
     from reportlab.platypus import TableStyle
 
     t.setStyle(TableStyle([("VALIGN", (0, 1), (-1, -1), "MIDDLE")]))
-    # The table may continue on the next page (header row repeats) instead of leaving a half-empty page: no
-    # KeepTogether, and the title is not tied to the whole table (a tall table would move to the next page with it).
+    # The table may continue on the next page (header row repeats) instead of leaving a half-empty page.
     parts = r.ex.make("Ratios vs peers", t,
                       "Screener.in (peers' headline ratios and P&amp;L; the company on the same definitions). Snapshot "
                       "at the latest reported period; comments are computed, not analyst views.", keep=False)
-    parts[0].keepWithNext = False
     return [Spacer(1, 4)] + parts

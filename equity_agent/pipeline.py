@@ -50,6 +50,7 @@ class RunResult:
     pack_path: Optional[str] = None
     warnings: List[str] = field(default_factory=list)
     report_exhibits: List[str] = field(default_factory=list)
+    report_layout: List[dict] = field(default_factory=list)  # per PDF page: template, fill (0-1), last flowable
 
     @property
     def is_final(self) -> bool:
