@@ -12,8 +12,8 @@ locations, the decisions agreed with the user, the success criteria and the full
   so use absolute paths.
 * v1 (16 tasks, 136 tests) is committed and pushed on `main`, HEAD `0f36110` ("fix: one ratio definition shared by the
   PDF and the Excel model").
-* **Next: Session 2 (Tasks 4-5), Quarterly sheet and FY1 anchor, then driver paths to long-run anchors, on
-  `feature/institutional-v2` (HEAD `970b2eb` after Session 1).**
+* **Next: Session 3 (Tasks 6-7), capex / depreciation / CWIP / fade reinvestment, then lease, minority and share-count
+  schedules, on `feature/institutional-v2` (HEAD `5ae4d4a` after Session 2).**
 * The user approved the plan and asked for every task to be done, taking the plan's recommended option at each
   decision. The aim is a report an institutional investment committee can use as decision support.
 
@@ -26,8 +26,8 @@ Update this table after every task (status, commit hash, one line on what change
 | 1 | Branch, TCS and RELIANCE fixtures, results snapshot | done | `6b1cb26` | Branch off `0f36110` (plan commit `d39a52d`). Fixtures copied from `cache/` incl. RELIANCE `website.html` (brand colour). `tests/fixtures/baseline_snapshot.json` (offline, no analyst inputs): TCS 3,108 BUY, RELIANCE 794 SELL, TATATECH 501 SELL, ASIANPAINT 1,373 SELL. 146 tests. No git identity is configured; commits pass the repo's existing author with `git -c user.name=... -c user.email=...`. |
 | 2 | Exact tax, minority, attributable profit, exceptional and adjusted figures | done | `b8fe2ea` | `net_profit` stays PAT (before minorities); new lines `minority_share` (Screener sign), `profit_attributable`, `exceptional_items_at`, `adjusted_pat`, forecast `eps` / `eps_adj`. EPS, P/E history and NTM EPS, dividends and reserves use attributable profit; forecast minority interest accrues the minority share (balance sheet still balances). Tax driver = (adj. PBT - adj. PAT) / adj. PBT. Missing "Minority share" alone is normal (no minorities), no warning. Offline effect: RELIANCE minorities 15.6% of PAT, P/E value 1,690 -> 1,443, target 794 -> 731; TCS 3,108 -> 3,100; others within 1%. 153 tests. |
 | 3 | One market snapshot (price, date, 52-week range) and consistent tokens | done | `970b2eb` | `market_data.MarketSnapshot` on `RunResult.snapshot`; `apply_snapshot` re-prices `fin` (shares kept) so valuation, tables and Excel share one price. 52-week range: unadjusted yfinance daily highs / lows (new cache fields), else Screener High / Low, widened to contain the price; technicals take price, date and range from it. `PRICE_DATE_LAG` (MEDIUM, `checks.price_lag_days` = 3). Sidebar "Price date" row; Cover price date and 52-week rows; dashboard price label carries the date. WACC and Ke at 1 decimal in tokens and the WACC table; `roe` token was already the latest-FY ratio; `Valuation.pe_median` and summary `median_pe` removed; summary adds `price_date`, `price_source`, `high_52w`, `low_52w`. Fixture numbers unchanged (Screener price is the newer one); TCS 52-week now 3,350 / 1,976 everywhere (technical page showed 3,187 / 1,961). 162 tests. |
-| 4 | Quarterly sheet and FY1 anchored on reported quarters | not started | | |
-| 5 | Driver paths to long-run anchors; Drivers history as formulas | not started | | |
+| 4 | Quarterly sheet and FY1 anchored on reported quarters | done | `3cf5aaa` | `quarterly.fy1_anchor` (needs >= 1 FY1 quarter, its year-earlier quarter and all 4 FY0 quarters); `Drivers.paths` (`DriverPath` start / scale / ref / years) and `Drivers.fy1`; override still wins. Choice: bull / bear offsets apply only to the unreported part of FY1 (growth x remaining-LY / FY0 revenue, margin x remaining / FY1E revenue). Reverse DCF drops the path (one flat rate). Excel "Quarterly" sheet after Income Statement: last 12 quarters, YoY / QoQ / margin, TTM, FY1 block; Drivers G7 / G9 link to it. HIGH `FY1E_BELOW_TTM`, `IMPLIED_REMAINING_DECLINE` (remaining-quarter YoY < 0 and > `ytd_gap_pp` below YTD); the TATATECH sample override (12%) raises both, so the narrative fixture answers them. PDF "FY27E: year to date + remaining quarters = full year" table. MARUTI financials fixture added (`fin_maruti`). Offline effect: YTD_GROWTH_GAP gone everywhere; TCS 3,100 -> 3,271 BUY, RELIANCE 731 -> 998, TATATECH 501 -> 606, ASIANPAINT 1,373 -> 1,581 (all SELL). 170 tests. |
+| 5 | Driver paths to long-run anchors; Drivers history as formulas | done | `5ae4d4a` | `drivers.long_run_anchors` / `Drivers.anchors`; config `anchors` (company_years 10, peer_years 5, peer_iqr_k 1.5, growth_cap 0.20, margin_years 10, glide_to_year 5, method). For growth and margin, base / bull / bear = anchor +/- offset; `historical` stays the 3-yr figure; FY1 start = quarters, else the clamped 3-yr figure (`Driver.clamp_value`, scale 1; DRIVER_CLAMPED only then). Peers fetched before drivers; analyst terminal growth is the floor. Peer CAGR (`peers.revenue_cagr`) needs all 5 yearly growth rates; `peers.tukey_fences` (QUARTILE.INC) reusable in Task 9. Choice: an analyst input pins its year and the straight line resumes from it to the anchor. Other income driver now (other income - exceptional items) / revenue on the Income Statement lines (<= 1 Cr/yr vs Screener "Other income normal"). Drivers sheet: B = history formulas over statement rows, C = anchor cells for growth / margin, D / E = offset formulas (new scenario offset, capex multiple, glide-year and growth-cap inputs appended to the input block), G:K straight-line formulas, anchor block with peer table, Tukey fences and FY1 start / offset-share cells (link to Quarterly). PDF: drivers table shows every forecast year; forecasts-vs-history table adds the 10-year column and the anchors; scenario rows say "long run"; reverse-DCF notes compare with the forecast revenue CAGR (`model_engine.forecast_revenue_cagr`). Tokens: `growth_forecast` = forecast revenue CAGR, `margin_forecast` = forecast average margin; new `growth_fy1`, `margin_fy1`, `growth_long_run`, `margin_long_run`. Research pack drivers carry `base_per_year`. Offline effect (growth path / target): TCS 12.6% -> 10.6%, 3,271 -> 3,682 BUY (EXTREME_UPSIDE); RELIANCE 28.6% -> 15.6%, 998 -> 1,564 BUY (was SELL); TATATECH 31.0% -> 20.0% (cap; peers IKS / NETWEB / AFFLE at 39-73%), 606 -> 791 BUY (was SELL); ASIANPAINT 17.5% -> 10.7% (SIRCA trimmed), 1,581 -> 1,854 SELL. TV share now 58-67%. 180 tests. |
 | 6 | Capex = maintenance + growth, depreciation cap, CWIP ratio, fade reinvestment | not started | | |
 | 7 | Lease, minority and share-count schedules; one EV definition | not started | | |
 | 8 | DCF from the valuation date | not started | | |
@@ -56,7 +56,7 @@ updates the tracker, marks the session done here and stops. The next session is 
 | Session | Tasks | Size | Notes | Done |
 |---|---|---|---|---|
 | 1 | 1, 2, 3 | medium | Fixtures, exact tax / minority / EPS, one market snapshot | done |
-| 2 | 4, 5 | medium-large | Both reshape the forecast drivers (FY1 anchor, paths to anchors) | |
+| 2 | 4, 5 | medium-large | Both reshape the forecast drivers (FY1 anchor, paths to anchors) | done |
 | 3 | 6, 7 | large | Reinvestment and schedules; balance sheet must still balance | |
 | 4 | 8, 9 | medium | Valuation date, partial P/E reversion, trimmed peers | |
 | 5 | 10, 11 | large | Ask the user about installing LibreOffice at the start (UAC prompt) | |
@@ -129,6 +129,10 @@ updates the tracker, marks the session done here and stops. The next session is 
 * Screener's quarterly table has no minority split: the PDF quarterly table shows exact tax (PBT - PAT) and PAT, and
   EPS on attributable profit. Task 4 decides the Quarterly sheet.
 * Forecast minority interest now accrues the minority share with no minority dividends; Task 7 builds the schedule.
+* Long-run growth anchors follow Screener's same-industry peers: TATATECH's (IKS, NETWEB, AFFLE) push it to the 20%
+  cap and RELIANCE's refiners grow 14-23% a year from the FY21 trough. Ratings moved to BUY for both offline. Task 9
+  (peer trimming), Task 13 (IT services template) and Task 23 (analyst `peer_symbols`) revisit this.
+* The Quarterly-sheet FY1 block and the Drivers anchor block are not yet in the Checks sheet (Task 11).
 
 ## v1 summary (for the before/after table)
 
