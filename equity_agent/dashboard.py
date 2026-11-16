@@ -11,7 +11,7 @@ from __future__ import annotations
 import io
 from typing import List
 
-from openpyxl.chart import BarChart, LineChart, PieChart, Reference, Series
+from openpyxl.chart import BarChart, LineChart, Reference, ScatterChart, Series
 from openpyxl.chart.data_source import AxDataSource, NumDataSource, NumRef, StrRef
 from openpyxl.chart.label import DataLabelList
 from openpyxl.chart.legend import Legend
@@ -30,26 +30,83 @@ from openpyxl.utils import get_column_letter
 from openpyxl.utils.units import pixels_to_EMU
 from openpyxl.worksheet.datavalidation import DataValidation
 
+from .brand import text_on
 from .excel_writer import (F_NUM, INPUT_FILL, S_BS, S_CALC, S_CB, S_CF, S_DASH, S_DRV, S_IS, S_WC, Ctx, _fill,
                            mark_input, q)
 
 RED = "C00000"
 GREEN = "00B050"
+NEUTRAL = "7F7F7F"  # card change text when no colour rule fires (zero or n/a)
+HIGHLIGHT = "FFC000"  # the year picked in Dashboard!E6
+LINE_DARK = "404040"
 CHART_BG = "F2F2F2"
 
-# Tesla column widths; F..S hold the seven 2-column KPI cards.
-COL_WIDTHS = {"A": 1.5, "B": 11.2, "C": 11.2, "D": 1.5, "E": 12.8, "T": 19, "U": 11.2, "V": 4.8, "W": 13,
+# Tesla column widths; F..S hold the seven 2-column KPI cards; T..X the share box (header T, labels U:V,
+# values W:X).
+COL_WIDTHS = {"A": 1.5, "B": 11.2, "C": 11.2, "D": 1.5, "E": 12.8, "T": 16, "U": 13, "V": 10, "W": 13,
               "X": 15, "Y": 11.2, "Z": 11.2}
 CARD_COL_WIDTH = 10.5
-CARDS = [  # (title, calc row key, number format, is_ratio)
-    ("Revenue", "rev", '#,##0', False),
-    ("COGS", "cogs", '#,##0', False),
-    ("OPEX", "opex", '#,##0', False),
-    ("Gross Profit", "gp", '#,##0', False),
-    ("Net Profit", "np", '#,##0', False),
-    ("ROA", "roa", '0.0%', True),
-    ("ROE", "roe", '0.0%', True),
+CARDS = [  # (title, calc row key, number format, is_ratio, good_when_up)
+    ("Revenue", "rev", '#,##0', False, True),
+    ("COGS", "cogs", '#,##0', False, False),
+    ("OPEX", "opex", '#,##0', False, False),
+    ("Gross Profit", "gp", '#,##0', False, True),
+    ("Net Profit", "np", '#,##0', False, True),
+    ("ROA", "roa", '0.0%', True, True),
+    ("ROE", "roe", '0.0%', True, True),
 ]
+# share box rows 1-7: (key, label); values sit in W:X
+SHARE_BOX = [("industry", "Industry"), ("mcap", "Market cap (₹ Cr)"), ("price", "Price (₹)"),
+             ("target", "12-month target (₹)"), ("upside", "Upside to target"), ("rating", "Rating"),
+             ("checks", "Model checks")]
+RATING_COLOURS = {"BUY": ("006100", "C6EFCE"), "ADD": ("375623", "E2EFDA"), "REDUCE": ("9C5700", "FFEB9C"),
+                  "SELL": ("9C0006", "FFC7CE")}
+SLICE_GROUP_BELOW = 0.03  # "where revenue goes": uses below this share of the total go into one "Other" slice
+EXPENSE_GROUP_BELOW = 0.01  # expense items below this share of expenses in every reported year join "Other"
+# "where revenue goes": (label, Income Statement key, sign, side); side "in" = income column, "use" = where it goes
+PIE_ROWS = [("Revenue", "sales", "", "in"), ("Other income", "other_income", "", "in"),
+            ("COGS", "cogs", "", "use"), ("Operating expenses", "opex", "", "use"),
+            ("Depreciation", "depreciation", "", "use"), ("Interest", "interest", "", "use"),
+            ("Tax", "tax", "", "use"), ("Minority share", "minority_share", "-", "use"),
+            ("Attributable profit", "profit_attributable", "", "use"), ("Other", None, "", "other")]
+
+
+def _other_slice_label() -> str:
+    return f"Other (each < {SLICE_GROUP_BELOW:.0%})"
+
+
+def slice_format(name: str) -> str:
+    """Number format of a "where revenue goes" share: the slice name and the share, nothing for a zero share
+    (conditional sections, so the hygiene pass leaves it as is)."""
+    name = name.replace('"', "'")
+    return f'[>=0.005]"{name} "0%;[>-0.005]"";-0%'
+
+
+def share_box_cell(key: str) -> str:
+    """Dashboard address of a share-box value (e.g. ``share_box_cell("rating")`` -> ``"W6"``)."""
+    return f"W{1 + [k for k, _ in SHARE_BOX].index(key)}"
+
+
+def expense_groups(fin, threshold: float = EXPENSE_GROUP_BELOW):
+    """Expense-breakup bars: (label, [expense item indexes]). Items below ``threshold`` of total expenses in every
+    reported year are summed into the company's "Other ..." item when there is one, else into one "Other" bar.
+    The grouping is fixed at build time (so the chart has no empty bars); the values follow Dashboard!E6."""
+    items = list(fin.expense_items)
+    tots = [sum(it.values[i] for it in items) for i in range(fin.n)]
+    small = [k for k, it in enumerate(items)
+             if all(t <= 0 or abs(it.values[i]) / t < threshold for i, t in enumerate(tots))]
+    if not small or len(small) == len(items):
+        return [(it.name, [k]) for k, it in enumerate(items)]
+    pct = f"{threshold:.0%}"
+    other = next((k for k, it in enumerate(items) if k not in small and it.name.lower().startswith("other")), None)
+    out = []
+    for k, it in enumerate(items):
+        if k in small:
+            continue
+        out.append((f"{it.name} (incl. items < {pct})", [k] + small) if k == other else (it.name, [k]))
+    if other is None:
+        out.append((f"Other (items < {pct} each)", small))
+    return out
 # (from col, from row, to col, to row) as 0-based marker positions
 CHART_ANCHORS = {
     "revenue": (1, 7, 9, 24), "expenses": (9, 7, 14, 24), "pie": (14, 7, 19, 24), "margins": (19, 7, 26, 24),
@@ -65,15 +122,17 @@ class CalcLayout:
         self.year = 3
         self.kpi = {"rev": 5, "cogs": 6, "opex": 7, "gp": 8, "np": 9, "roa": 10, "roe": 11}
         self.margins = 14  # 4 rows
-        self.pie = 20  # 7 rows
-        self.items = 29
+        self.pie = 20  # header (categories, threshold) one row above; PIE_ROWS, then a totals row
+        self.pie_total = self.pie + len(PIE_ROWS)
+        self.items = self.pie_total + 3
         self.n_items = n_items
         self.wf = self.items + n_items + 2  # header row; 9 steps follow
         self.trade = self.wf + 12  # 4 rows
         self.liq = self.trade + 6  # 3 rows
-        self.hist = self.liq + 5  # labels row, values row
-        self.fcf = self.hist + 4  # labels, actual, forecast
-        self.info = self.fcf + 5  # share info rows
+        # labels, revenue, growth, revenue (other years), revenue (selected year), fiscal year
+        self.hist = self.liq + 5
+        self.fcf = self.hist + 8  # labels, x (year - 2000), CFO - capex, selected year (x, y)
+        self.info = self.fcf + 6  # share info rows
 
 
 def _lookup(ctx: Ctx, sheet: str, key: str, year_cell: str) -> str:
@@ -85,7 +144,8 @@ def _lookup(ctx: Ctx, sheet: str, key: str, year_cell: str) -> str:
 def build_calc(wb, ctx: Ctx) -> CalcLayout:
     ws = wb.create_sheet(S_CALC)
     fin = ctx.fin
-    lay = CalcLayout(len(fin.expense_items))
+    groups = expense_groups(fin)
+    lay = CalcLayout(len(groups))
     ws.column_dimensions["A"].width = 34
     for c in "BCDEFGHIJ":
         ws.column_dimensions[c].width = 12
@@ -117,18 +177,47 @@ def build_calc(wb, ctx: Ctx) -> CalcLayout:
         ws.cell(lay.margins + k, 1, label)
         ws.cell(lay.margins + k, 2, f"={_lookup(ctx, S_IS, key, cur)}").number_format = '0.0%'
 
-    ws.cell(lay.pie - 1, 1, "Where revenue goes (selected year, negatives shown as 0)").font = Font(bold=True)
-    for k, (label, key, sign) in enumerate((("COGS", "cogs", ""), ("Operating expenses", "opex", ""),
-                                            ("Depreciation", "depreciation", ""), ("Interest", "interest", ""),
-                                            ("Tax", "tax", ""), ("Minority share", "minority_share", "-"),
-                                            ("Attributable profit", "profit_attributable", ""))):
-        ws.cell(lay.pie + k, 1, label)
-        ws.cell(lay.pie + k, 2, f"=MAX(0,{sign}{_lookup(ctx, S_IS, key, cur)})")
+    # where revenue goes: column C = share of revenue + other income, D = share of the uses (costs, tax, minority,
+    # profit; uses below the threshold in H go into "Other"), E = slice label (blank for a zero slice), F = raw share
+    p, tot = lay.pie, lay.pie_total
+    hdr = p - 1
+    ws.cell(hdr, 1, "Where revenue goes (selected year, ₹ Cr; negatives shown as 0)").font = Font(bold=True)
+    ws.cell(hdr, 3, "Revenue + other income")
+    ws.cell(hdr, 4, "Costs, tax and profit")
+    ws.cell(hdr, 6, "Raw share")
+    ws.cell(hdr, 7, "Group below")
+    ws.cell(hdr, 8, SLICE_GROUP_BELOW).number_format = "0%"
+    th = f"$H${hdr}"
+    uses = [p + k for k, row in enumerate(PIE_ROWS) if row[3] == "use"]
+    u1, u2 = uses[0], uses[-1]
+    for k, (label, key, sign, side) in enumerate(PIE_ROWS):
+        r = p + k
+        if side == "other":
+            ws.cell(r, 1, _other_slice_label())
+            ws.cell(r, 2, f'=SUMIF($F${u1}:$F${u2},"<"&{th},$B${u1}:$B${u2})')
+            ws.cell(r, 3, 0)
+            ws.cell(r, 4, f'=SUMIF($F${u1}:$F${u2},"<"&{th},$F${u1}:$F${u2})')
+            ws.cell(r, 6, 0)
+        else:
+            ws.cell(r, 1, label)
+            ws.cell(r, 2, f"=MAX(0,{sign}{_lookup(ctx, S_IS, key, cur)})")
+            if side == "in":
+                ws.cell(r, 3, f"=IF($C${tot}>0,B{r}/$C${tot},0)")
+                ws.cell(r, 4, 0)
+                ws.cell(r, 6, 0)
+            else:
+                ws.cell(r, 3, 0)
+                ws.cell(r, 6, f"=IF($D${tot}>0,B{r}/$D${tot},0)")
+                ws.cell(r, 4, f"=IF(F{r}>={th},F{r},0)")
+    ws.cell(tot, 1, "Totals")
+    ws.cell(tot, 3, f"=SUM(B{p}:B{p + 1})")
+    ws.cell(tot, 4, f"=SUM(B{u1}:B{u2})")
 
-    ws.cell(lay.items - 1, 1, "Expense breakup (₹ Cr, selected year)").font = Font(bold=True)
-    for k, it in enumerate(fin.expense_items):
-        ws.cell(lay.items + k, 1, it.name)
-        ws.cell(lay.items + k, 2, f"={_lookup(ctx, S_CB, f'item_{k}', cur)}")
+    ws.cell(lay.items - 1, 1, f"Expense breakup (₹ Cr, selected year; items below {EXPENSE_GROUP_BELOW:.0%} of "
+                              f"expenses in every reported year grouped)").font = Font(bold=True)
+    for k, (name, idx) in enumerate(groups):
+        ws.cell(lay.items + k, 1, name)
+        ws.cell(lay.items + k, 2, "=" + "+".join(_lookup(ctx, S_CB, f"item_{j}", cur) for j in idx))
 
     # waterfall
     w0 = lay.wf
@@ -176,44 +265,67 @@ def build_calc(wb, ctx: Ctx) -> CalcLayout:
         ws.cell(lay.liq + k, 1, label)
         ws.cell(lay.liq + k, 2, f"=ROUND({_lookup(ctx, S_BS, key, cur)},2)")
 
-    ws.cell(lay.hist - 1, 1, "Revenue history (all years)").font = Font(bold=True)
-    ws.cell(lay.hist, 1, "Year")
-    ws.cell(lay.hist + 1, 1, "Revenue")
-    ws.cell(lay.fcf - 1, 1, "Free cash flow (actual = CFO - capex; forecast = FCFF)").font = Font(bold=True)
-    ws.cell(lay.fcf, 1, "Year")
-    ws.cell(lay.fcf + 1, 1, "Actual")
-    ws.cell(lay.fcf + 2, 1, "Forecast")
+    h = lay.hist
+    ws.cell(h - 1, 1, "Revenue history (all years; the selected year is highlighted)").font = Font(bold=True)
+    for k, label in enumerate(("Year", "Revenue", "Growth Y-o-Y", "Revenue (other years)",
+                               "Revenue (selected year)", "Fiscal year")):
+        ws.cell(h + k, 1, label)
+    fc = lay.fcf
+    ws.cell(fc - 1, 1, "Free cash flow = CFO - capex, reported and forecast (the DCF uses FCFF)").font = Font(bold=True)
+    for k, label in enumerate(("Year", "Chart x (fiscal year - 2000)", "CFO - capex", "Selected year (x, y)")):
+        ws.cell(fc + k, 1, label)
+    yr_row = f"$B${h + 5}:${get_column_letter(1 + ctx.n_all)}${h + 5}"
     for i in range(ctx.n_all):
         col = 2 + i
+        L = get_column_letter(col)
         src = ctx.col(i)
-        ws.cell(lay.hist, col, ctx.labels[i])
-        ws.cell(lay.hist + 1, col, f"={q(S_IS)}!{src}{ctx.r(S_IS, 'sales')}")
-        ws.cell(lay.fcf, col, ctx.labels[i])
-        fcf_ref = f"={q(S_CF)}!{src}{ctx.r(S_CF, 'fcf')}"
-        actual = i < ctx.n_act
-        ws.cell(lay.fcf + 1, col, fcf_ref if actual else "=NA()")
-        ws.cell(lay.fcf + 2, col, fcf_ref if (not actual or i == ctx.n_act - 1) else "=NA()")
+        ws.cell(h, col, ctx.labels[i])
+        ws.cell(h + 1, col, f"={q(S_IS)}!{src}{ctx.r(S_IS, 'sales')}")
+        if i > 0:
+            P = get_column_letter(col - 1)
+            ws.cell(h + 2, col, f"=IF({P}{h + 1}>0,{L}{h + 1}/{P}{h + 1}-1,NA())")
+        ws.cell(h + 3, col, f"=IF({L}{h + 5}={cur},0,{L}{h + 1})")
+        ws.cell(h + 4, col, f"=IF({L}{h + 5}={cur},{L}{h + 1},0)")
+        ws.cell(h + 5, col, ctx.years[i])
+        ws.cell(fc, col, ctx.labels[i])
+        ws.cell(fc + 1, col, ctx.years[i] - 2000)
+        ws.cell(fc + 2, col, f"={q(S_CF)}!{src}{ctx.r(S_CF, 'cfo')}+{q(S_CF)}!{src}{ctx.r(S_CF, 'capex')}")
+    ws.cell(fc + 3, 2, f"={cur}-2000")
+    ws.cell(fc + 3, 3, f"=INDEX($B${fc + 2}:${get_column_letter(1 + ctx.n_all)}${fc + 2},MATCH({cur},{yr_row},0))")
 
-    info = [("Sector", f"{fin.sector} / {fin.industry}"), ("Market cap (₹ Cr)", f"={ctx.drv['mcap']}"),
-            ("Price (₹)", f"={ctx.drv['price']}"), ("Fair value (₹)", f"={ctx.refs['target']}"),
-            ("Status", f"={ctx.refs['rating']}"), ("Upside", f"={ctx.refs['upside']}")]
+    checks = f"={ctx.refs['model_checks']}" if "model_checks" in ctx.refs else "n/a"
+    info = [("Industry", fin.industry or fin.sector), ("Market cap (₹ Cr)", f"={ctx.drv['mcap']}"),
+            ("Price (₹)", f"={ctx.drv['price']}"), ("12-month target (₹)", f"={ctx.refs['target']}"),
+            ("Upside to target", f"={ctx.refs['upside']}"), ("Rating", f"={ctx.refs['rating']}"),
+            ("Model checks", checks)]
     for k, (label, f) in enumerate(info):
         ws.cell(lay.info + k, 1, label)
         ws.cell(lay.info + k, 2, f)
     # number formats (also used by chart data labels)
     fmt_ranges = [(lay.kpi["rev"], lay.kpi["np"], "BC", "#,##0"), (lay.kpi["roa"], lay.kpi["roe"], "BC", "0.0%"),
                   (lay.kpi["rev"], lay.kpi["np"], "D", "0.0%"), (lay.kpi["roa"], lay.kpi["roe"], "D", "0.0"),
-                  (lay.pie, lay.pie + 6, "B", "#,##0"), (lay.items, lay.items + max(lay.n_items, 1) - 1, "B", "#,##0"),
+                  (lay.pie, lay.pie_total, "B", "#,##0"), (lay.pie_total, lay.pie_total, "CD", "#,##0"),
+                  (lay.pie, lay.pie_total - 1, "F", "0.0%"),
+                  (lay.items, lay.items + max(lay.n_items, 1) - 1, "B", "#,##0"),
                   (lay.wf + 1, lay.wf + 9, "BCDEFGHIJ", "#,##0"), (lay.trade, lay.trade + 3, "B", "0"),
                   (lay.liq, lay.liq + 2, "B", "0.00"), (lay.info + 1, lay.info + 3, "B", "#,##0.00"),
-                  (lay.info + 5, lay.info + 5, "B", "+0.0%;-0.0%")]
+                  (lay.info + 4, lay.info + 4, "B", "+0.0%;-0.0%"), (lay.fcf + 3, lay.fcf + 3, "C", "#,##0")]
     for r1, r2, cols, fmt in fmt_ranges:
         for r in range(r1, r2 + 1):
             for col in cols:
                 ws[f"{col}{r}"].number_format = fmt
-    for r in (lay.hist + 1, lay.fcf + 1, lay.fcf + 2):
+    # slice shares carry their name in the number format ("COGS 58%"); a zero point prints nothing, so a series
+    # (one per slice, two columns) is labelled only in the column where it has a value
+    for k, row in enumerate(PIE_ROWS):
+        for col in "CD":
+            ws[f"{col}{lay.pie + k}"].number_format = slice_format(_other_slice_label() if row[3] == "other"
+                                                                   else row[0])
+    for r in (lay.hist + 1, lay.hist + 3, lay.hist + 4, lay.fcf + 2):
         for i in range(ctx.n_all):
             ws.cell(r, 2 + i).number_format = "#,##0"
+    for i in range(ctx.n_all):
+        ws.cell(lay.hist + 2, 2 + i).number_format = "0.0%"
+        ws.cell(lay.fcf + 1, 2 + i).number_format = '"FY"00'
     ws.sheet_state = "hidden"
     return lay
 
@@ -297,18 +409,42 @@ def add_charts(ws, calc, lay: CalcLayout, ctx: Ctx):
     pal = ctx.palette
     n_all, n_act = ctx.n_all, ctx.n_act
 
-    # 1. Revenue growth Y-o-Y (column, all years; forecast bars lighter)
+    # 1. Revenue bars (reported dark, forecast light, selected year highlighted) + growth line on its own axis;
+    #    from the second year, which is the first with a growth rate
+    h = lay.hist
     ch = BarChart()
-    ch.type, ch.grouping, ch.gapWidth = "col", "clustered", 75
-    s = _row_series(calc, lay.hist + 1, 2, 1 + n_all, lay.hist, "Revenue (₹ Cr)")
-    s.graphicalProperties = GraphicalProperties(solidFill=pal.dark, ln=LineProperties(solidFill=pal.dark))
+    ch.type, ch.grouping, ch.overlap, ch.gapWidth = "col", "stacked", 100, 60
+    s = _row_series(calc, h + 3, 3, 1 + n_all, h, "Revenue (₹ Cr)")
+    s.graphicalProperties = GraphicalProperties(solidFill=pal.dark, ln=LineProperties(noFill=True))
     for i in range(n_act, n_all):
-        dp = DataPoint(idx=i)
-        dp.graphicalProperties = GraphicalProperties(solidFill=pal.light, ln=LineProperties(solidFill=pal.light))
+        dp = DataPoint(idx=i - 1)
+        dp.graphicalProperties = GraphicalProperties(solidFill=pal.light, ln=LineProperties(noFill=True))
         s.dPt.append(dp)
     ch.series.append(s)
-    _base_style(ch, "Revenue Growth Y-o-Y (₹ Cr)", ctx)
+    s = _row_series(calc, h + 4, 3, 1 + n_all, h, "Selected year")
+    s.graphicalProperties = GraphicalProperties(solidFill=HIGHLIGHT, ln=LineProperties(noFill=True))
+    ch.series.append(s)
+    line = LineChart()
+    s = _row_series(calc, h + 2, 3, 1 + n_all, h, "Growth Y-o-Y (right)")
+    s.graphicalProperties = GraphicalProperties(ln=LineProperties(solidFill=LINE_DARK, w=22225))
+    s.marker = Marker(symbol="circle", size=4)
+    s.marker.graphicalProperties = GraphicalProperties(solidFill=LINE_DARK, ln=LineProperties(solidFill=LINE_DARK))
+    s.smooth = False
+    line.series.append(s)
+    _base_style(ch, "Revenue (₹ Cr) and Growth Y-o-Y", ctx)
     _axes(ch, '#,##0')
+    line.y_axis.axId = 200
+    line.y_axis.crosses = "max"
+    line.y_axis.delete = False
+    line.y_axis.majorGridlines = None
+    line.y_axis.number_format = '0%'
+    line.y_axis.txPr = _rich(800)
+    line.y_axis.graphicalProperties = GraphicalProperties(ln=LineProperties(noFill=True))
+    ch += line
+    ch.legend = Legend()
+    ch.legend.position = "t"
+    ch.legend.overlay = False
+    ch.legend.txPr = _rich(750)
     _place(ws, ch, "revenue")
 
     # 2. Expense breakup (horizontal bar)
@@ -323,27 +459,23 @@ def add_charts(ws, calc, lay: CalcLayout, ctx: Ctx):
     ch.x_axis.scaling.orientation = "maxMin"
     _place(ws, ch, "expenses")
 
-    # 3. Where revenue goes (pie)
-    ch = PieChart()
-    s = _series(calc, 2, lay.pie, lay.pie + 6, 1, "Share", pal.primary)
-    s.graphicalProperties = None
-    for i, colr in enumerate(pal.shades(7)):
-        dp = DataPoint(idx=i)
-        dp.graphicalProperties = GraphicalProperties(solidFill=colr, ln=LineProperties(solidFill="FFFFFF"))
-        s.dPt.append(dp)
-    lbl = DataLabelList()
-    lbl.showPercent = True
-    lbl.showVal = lbl.showCatName = lbl.showSerName = lbl.showLegendKey = False
-    lbl.showLeaderLines = True
-    lbl.position = "bestFit"
-    lbl.txPr = _rich(800, "000000", True)
-    s.dLbls = lbl
-    ch.series.append(s)
+    # 3. Where revenue goes: 100% stacked; left column revenue + other income, right column the uses; uses below
+    #    SLICE_GROUP_BELOW are one "Other" slice; zero slices are invisible and unlabelled
+    ch = BarChart()
+    ch.type, ch.grouping, ch.overlap, ch.gapWidth = "col", "percentStacked", 100, 45
+    p = lay.pie
+    use_colours = iter(pal.shades(sum(1 for row in PIE_ROWS if row[3] == "use")))
+    for k, (label, _key, _sign, side) in enumerate(PIE_ROWS):
+        r = p + k
+        colr = {"in": pal.dark if k == 0 else pal.light, "other": "A6A6A6"}.get(side) or next(use_colours)
+        s = Series(Reference(calc, min_col=3, max_col=4, min_row=r, max_row=r),
+                   title=_other_slice_label() if side == "other" else label)
+        s.cat = AxDataSource(strRef=StrRef(f=f"{q(calc.title)}!$C${p - 1}:$D${p - 1}"))
+        s.graphicalProperties = GraphicalProperties(solidFill=colr, ln=LineProperties(solidFill="FFFFFF"))
+        s.dLbls = _labels(slice_format(label), pos="ctr", sz=750, color=text_on(colr))  # name + share, from C:D
+        ch.series.append(s)
     _base_style(ch, "Where Revenue Goes", ctx)
-    ch.legend = Legend()
-    ch.legend.position = "r"
-    ch.legend.overlay = False  # reserve space, so legend entries do not sit on the pie or on each other
-    ch.legend.txPr = _rich(750)
+    _axes(ch, '0%', hide_value_axis=True)
     _place(ws, ch, "pie")
 
     # 4. Margins (horizontal bar)
@@ -395,21 +527,40 @@ def add_charts(ws, calc, lay: CalcLayout, ctx: Ctx):
     ch.x_axis.scaling.orientation = "maxMin"
     _place(ws, ch, "liquidity")
 
-    # 8. Free cash flow (line, actual vs forecast; not year-dependent)
-    ch = LineChart()
-    for row, title, colr, dash in ((lay.fcf + 1, "Actual FCF", pal.dark, None), (lay.fcf + 2, "Forecast FCFF", pal.primary, "dash")):
-        s = _row_series(calc, row, 2, 1 + n_all, lay.fcf, title)
+    # 8. Free cash flow = CFO - capex (one definition for reported and forecast years; the DCF uses FCFF).
+    #    Scatter lines: the reported series ends at the last reported year and the forecast starts at the first
+    #    forecast year (a break, no joining segment, no #N/A cells); the selected year is a marker.
+    fc = lay.fcf
+    ch = ScatterChart()
+    ch.scatterStyle = "lineMarker"
+    for c1, c2, title, colr, dash in ((2, 1 + n_act, "Reported", pal.dark, None),
+                                      (2 + n_act, 1 + n_all, "Forecast", pal.primary, "dash")):
+        xs = Reference(calc, min_col=c1, max_col=c2, min_row=fc + 1, max_row=fc + 1)
+        ys = Reference(calc, min_col=c1, max_col=c2, min_row=fc + 2, max_row=fc + 2)
+        s = Series(ys, xs, title=title)
         s.graphicalProperties = GraphicalProperties(ln=LineProperties(solidFill=colr, w=28575, prstDash=dash))
         s.marker = Marker(symbol="none")
         s.smooth = False
         ch.series.append(s)
-    _base_style(ch, "Free Cash Flow (₹ Cr)", ctx)
+    s = Series(Reference(calc, min_col=3, min_row=fc + 3), Reference(calc, min_col=2, min_row=fc + 3),
+               title="Selected year")
+    s.graphicalProperties = GraphicalProperties(ln=LineProperties(noFill=True))
+    s.marker = Marker(symbol="circle", size=9)
+    s.marker.graphicalProperties = GraphicalProperties(solidFill=HIGHLIGHT, ln=LineProperties(solidFill=LINE_DARK))
+    s.smooth = False
+    ch.series.append(s)
+    _base_style(ch, "Free Cash Flow = CFO - Capex (₹ Cr)", ctx)
     ch.legend = Legend()
     ch.legend.position = "t"
     ch.legend.overlay = False  # reserve space, so the legend does not cover the year labels
     ch.legend.txPr = _rich(750)
     _axes(ch, '#,##0')
-    ch.display_blanks = "gap"
+    ch.x_axis.number_format = '"FY"00'
+    ch.x_axis.scaling.min = ctx.years[0] - 2000
+    ch.x_axis.scaling.max = ctx.years[-1] - 2000
+    ch.x_axis.majorUnit = 1
+    ch.x_axis.majorGridlines = None
+    ch.x_axis.tickLblPos = "low"
     _place(ws, ch, "fcf")
 
 
@@ -484,8 +635,8 @@ def build_dashboard(wb, ctx: Ctx):
     ws["E6"] = fin.years[-1]
     ws["E6"].font = Font(name="Calibri", size=18, bold=True, color="E7E6E6" if pal.text_on_dark == "FFFFFF" else "000000")
     ws["E6"].alignment = Alignment(horizontal="center", vertical="center")
-    ws["E6"].number_format = "0"
     mark_input(ws["E6"], bold=True)  # the one input style (Drivers!C4 and the Drivers inputs use it too)
+    ws["E6"].number_format = f'[>={fin.years[-1] + 1}]0" E";[>0]0" A";0'  # 2026 A (reported) / 2027 E (forecast)
     ws["E7"].fill = _fill(INPUT_FILL)
     dv = DataValidation(type="list", formula1='"' + ",".join(str(y) for y in ctx.years) + '"', allow_blank=False,
                         showDropDown=False)
@@ -497,7 +648,7 @@ def build_dashboard(wb, ctx: Ctx):
     # KPI cards F1:S7
     card_fill = _fill(pal.card_bg)
     sep = Side(style="medium", color="FFFFFF")
-    for k, (title, key, fmt, is_ratio) in enumerate(CARDS):
+    for k, (title, key, fmt, is_ratio, good_when_up) in enumerate(CARDS):
         c1, c2 = 6 + 2 * k, 7 + 2 * k
         L1, L2 = get_column_letter(c1), get_column_letter(c2)
         for r in range(1, 8):
@@ -521,70 +672,69 @@ def build_dashboard(wb, ctx: Ctx):
         ch = ws[f"{L1}5"]
         ch.value = f"={q(S_CALC)}!$D${crow}"
         ch.number_format = '+0.0" pp";-0.0" pp";0.0" pp"' if is_ratio else '+0.0%;-0.0%;0.0%'
-        ch.font = Font(name="Calibri", size=12, bold=True, color=GREEN)
+        ch.font = Font(name="Calibri", size=12, bold=True, color=NEUTRAL)  # zero or n/a stays grey
         ch.alignment = Alignment(horizontal="center", vertical="center")
-        ws.conditional_formatting.add(f"{L1}5", FormulaRule(formula=[f"AND(ISNUMBER({L1}5),{L1}5<0)"], font=Font(color=RED, bold=True)))
-        ws.conditional_formatting.add(f"{L1}5", FormulaRule(formula=[f"AND(ISNUMBER({L1}5),{L1}5>=0)"], font=Font(color=GREEN, bold=True)))
+        up, down = f"AND(ISNUMBER({L1}5),{L1}5>0)", f"AND(ISNUMBER({L1}5),{L1}5<0)"
+        good, bad = (up, down) if good_when_up else (down, up)  # costs: a rise is red
+        ws.conditional_formatting.add(f"{L1}5", FormulaRule(formula=[good], font=Font(color=GREEN, bold=True)))
+        ws.conditional_formatting.add(f"{L1}5", FormulaRule(formula=[bad], font=Font(color=RED, bold=True)))
         ws.merge_cells(f"{L1}6:{L2}6")
         lab = ws[f"{L1}6"]
         lab.value = "VS Pre Year"
         lab.font = Font(name="Calibri", size=10, color="595959")
         lab.alignment = Alignment(horizontal="center", vertical="center")
 
-    # share price info T2:X7
-    ws.merge_cells("T2:V6")
-    hdr = ws["T2"]
+    # share box T1:X7: header T1:T7 (filled through the last row), labels U:V, values W:X
+    ws.merge_cells("T1:T7")
+    hdr = ws["T1"]
     short = fin.name.replace(" Ltd", "").replace(" Limited", "")
-    hdr.value = f"{short} Share Price Info."
-    hdr.font = Font(name="Arial", size=14, bold=True, color=pal.text_on_light)
+    hdr.value = f"{short}\nNSE: {fin.symbol}"
+    hdr.font = Font(name="Arial", size=13, bold=True, color=pal.text_on_light)
     hdr.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
-    for r in range(2, 7):
-        for col in range(20, 23):
-            ws.cell(r, col).fill = _fill(pal.light)
-    i0 = lay.info
-    rows = [("NSE -", fin.symbol, None), ("Sector -", f"={q(S_CALC)}!$B${i0}", None),
-            ("Market Cap (₹ Cr) -", f"={q(S_CALC)}!$B${i0 + 1}", F_NUM),
-            (f"Price (₹, {ctx.snapshot.price_date_text}) -" if ctx.snapshot is not None else "Price (₹) -",
-             f"={q(S_CALC)}!$B${i0 + 2}", '#,##0.00'),
-            ("Fair Value (₹) -", f"={q(S_CALC)}!$B${i0 + 3}", '#,##0.00'),
-            ("STATUS", f"={q(S_CALC)}!$B${i0 + 4}", None)]
+    for r in range(1, 8):
+        ws.cell(r, 20).fill = _fill(pal.light)
+    fmts = {"mcap": F_NUM, "price": '#,##0.00', "target": '#,##0.00', "upside": '+0.0%;-0.0%;0.0%'}
     box = Side(style="thin", color="D9D9D9")
-    for k, (label, value, fmt) in enumerate(rows):
-        r = 2 + k
-        a = ws.cell(r, 23, label)
-        a.font = Font(name="Calibri", size=11, bold=label == "STATUS")
-        b = ws.cell(r, 24, value)
-        b.font = Font(name="Calibri", size=11, bold=True)
-        b.alignment = Alignment(horizontal="center" if label == "STATUS" else "left", shrink_to_fit=True)
-        if fmt:
-            b.number_format = fmt
-        for col in (23, 24):
-            ws.cell(r, col).border = Border(top=box, bottom=box, left=box, right=box)
-    ws.conditional_formatting.add("X7", FormulaRule(formula=['ISNUMBER(SEARCH("ACCUMULATE",$X$7))'],
-                                                    font=Font(color="006100", bold=True), fill=_fill("C6EFCE")))
-    ws.conditional_formatting.add("X7", FormulaRule(formula=['ISNUMBER(SEARCH("HOLD",$X$7))'],
-                                                    font=Font(color="9C5700", bold=True), fill=_fill("FFEB9C")))
-    ws.conditional_formatting.add("X7", FormulaRule(formula=['OR(ISNUMBER(SEARCH("SELL",$X$7)),ISNUMBER(SEARCH("REDUCE",$X$7)))'],
-                                                    font=Font(color="9C0006", bold=True), fill=_fill("FFC7CE")))
-
-    if "model_checks" in ctx.refs:  # master status of the Checks sheet, above the share box
-        lab = ws.cell(1, 23, "Model checks")
-        lab.font = Font(name="Calibri", size=11, bold=True)
-        st = ws.cell(1, 24, f"={ctx.refs['model_checks']}")
-        st.font = Font(name="Calibri", size=11, bold=True)
-        st.alignment = Alignment(horizontal="center", shrink_to_fit=True)
-        for col in (23, 24):
-            ws.cell(1, col).border = Border(top=box, bottom=box, left=box, right=box)
-        ws.conditional_formatting.add("X1", FormulaRule(formula=['$X$1="OK"'], font=Font(color="006100", bold=True),
-                                                        fill=_fill("C6EFCE")))
-        ws.conditional_formatting.add("X1", FormulaRule(formula=['LEFT($X$1,4)="FAIL"'],
-                                                        font=Font(color="9C0006", bold=True), fill=_fill("FFC7CE")))
+    for k, (key, label) in enumerate(SHARE_BOX):
+        r = 1 + k
+        if key == "price" and ctx.snapshot is not None:
+            label = f"Price (₹, {ctx.snapshot.price_date_text})"
+        ws.merge_cells(start_row=r, start_column=21, end_row=r, end_column=22)
+        ws.merge_cells(start_row=r, start_column=23, end_row=r, end_column=24)
+        a = ws.cell(r, 21, label)
+        a.font = Font(name="Calibri", size=10, color="404040")
+        a.alignment = Alignment(horizontal="left", vertical="center", indent=1)
+        b = ws.cell(r, 23, f"={q(S_CALC)}!$B${lay.info + k}")
+        b.font = Font(name="Calibri", size=10 if key == "industry" else 11, bold=True)
+        b.alignment = Alignment(horizontal="center" if key in ("rating", "checks") else "left", vertical="center",
+                                shrink_to_fit=True, indent=0 if key in ("rating", "checks") else 1)
+        if key in fmts:
+            b.number_format = fmts[key]
+        for col in range(21, 25):
+            ws.cell(r, col).border = Border(top=box, bottom=box, left=box if col in (21, 23) else None,
+                                            right=box if col in (22, 24) else None)
+    rc = share_box_cell("rating")
+    for rating, (font_c, fill_c) in RATING_COLOURS.items():
+        ws.conditional_formatting.add(rc, FormulaRule(formula=[f'${rc[0]}${rc[1:]}="{rating}"'],
+                                                      font=Font(color=font_c, bold=True), fill=_fill(fill_c)))
+    uc = share_box_cell("upside")
+    ws.conditional_formatting.add(uc, FormulaRule(formula=[f"AND(ISNUMBER({uc}),{uc}>0)"],
+                                                  font=Font(color="006100", bold=True)))
+    ws.conditional_formatting.add(uc, FormulaRule(formula=[f"AND(ISNUMBER({uc}),{uc}<0)"],
+                                                  font=Font(color="9C0006", bold=True)))
+    cc = share_box_cell("checks")  # master status of the Checks sheet
+    ws.conditional_formatting.add(cc, FormulaRule(formula=[f'${cc[0]}${cc[1:]}="OK"'],
+                                                  font=Font(color="006100", bold=True), fill=_fill("C6EFCE")))
+    ws.conditional_formatting.add(cc, FormulaRule(formula=[f'LEFT(${cc[0]}${cc[1:]},4)="FAIL"'],
+                                                  font=Font(color="9C0006", bold=True), fill=_fill("FFC7CE")))
 
     add_charts(ws, calc, lay, ctx)
 
     view = "consolidated" if fin.consolidated else "standalone"
     note = ws.cell(41, 2, f"Source: Screener.in ({view}) fetched {fin.fetched_at}. A = reported, E = model forecast "
                           f"({'Base' if ctx.forecast.scenario == 'base' else ctx.forecast.scenario} scenario switch in "
-                          f"Drivers!C4). Liquidity ratios are approximations. Not investment advice.")
+                          f"Drivers!C4). Every chart follows the year in E6 (highlighted in the revenue and cash-flow "
+                          f"charts). Free cash flow = CFO - capex (the DCF uses FCFF). Liquidity ratios are "
+                          f"approximations. Not investment advice.")
     note.font = Font(size=8, italic=True, color="7F7F7F")
     return lay

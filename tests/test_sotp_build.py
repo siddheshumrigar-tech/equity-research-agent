@@ -245,7 +245,7 @@ def test_excel_parity(built_rel_sotp):
         assert vals[(S_VAL.upper(), f"G{r}")] == pytest.approx(row["attributable_ev_cr"], rel=1e-9)
     assert vals[(S_VAL.upper(), f"G{rv['SOTP value per share (₹)']}")] == pytest.approx(v.sotp_value, rel=1e-9)
     assert vals[(S_VAL.upper(), f"C{rv['TARGET PRICE, 12 months (₹)']}")] == pytest.approx(v.target_price, rel=1e-9)
-    assert vals[("DASHBOARD", "X1")] == "OK"
+    assert vals[("DASHBOARD", "W7")] == "OK"
     ws_c = wb[S_CHK]
     assert all(vals.get((S_CHK.upper(), f"D{r}")) in ("OK", None) for r in range(5, ws_c.max_row + 1)
                if ws_c.cell(r, 4).value is not None and str(ws_c.cell(r, 1).value).startswith(("Balance", "Scenario")))

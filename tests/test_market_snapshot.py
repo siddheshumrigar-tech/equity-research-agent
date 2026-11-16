@@ -145,5 +145,5 @@ def test_excel_shows_the_snapshot_price_and_date(built_tcs):
     assert cover["Price date"] == s.price_date
     assert cover["52-week high / low (₹)"] == f"{s.high_52:,.0f} / {s.low_52:,.0f}"
     dash = wb["Dashboard"]
-    labels = [dash.cell(r, 23).value for r in range(2, 8)]
+    labels = [dash.cell(r, 21).value for r in range(1, 8)]
     assert any(isinstance(x, str) and s.price_date_text in x for x in labels)

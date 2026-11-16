@@ -61,12 +61,11 @@ def test_dashboard_layout(wb_tata, fin_tata):
     assert ws.sheet_view.showRowColHeaders is False
     assert ws.sheet_view.zoomScale == 90
     merged = {str(m) for m in ws.merged_cells.ranges}
-    for rng in ("B6:C7", "E6:E7", "T2:V6", "F1:G2", "R3:S4"):
+    for rng in ("B6:C7", "E6:E7", "T1:T7", "F1:G2", "R3:S4"):
         assert rng in merged
     assert ws["B6"].value == "Financial Year"
     assert ws["E6"].value == fin_tata.years[-1]
     assert ws.column_dimensions["A"].width == 1.5 and ws.column_dimensions["E"].width == 12.8
-    assert ws.column_dimensions["T"].width == 19
     dvs = [dv for dv in ws.data_validations.dataValidation if "E6" in str(dv.sqref)]
     assert len(dvs) == 1
     lst = dvs[0].formula1.strip('"')
@@ -76,8 +75,7 @@ def test_dashboard_layout(wb_tata, fin_tata):
     assert titles == ["Revenue (₹ Cr)", "COGS (₹ Cr)", "OPEX (₹ Cr)", "Gross Profit (₹ Cr)", "Net Profit (₹ Cr)", "ROA", "ROE"]
     assert ws["F3"].value == "='Dashboard_Calc'!$B$5"
     assert ws["F6"].value == "VS Pre Year"
-    assert ws["X6"].value.endswith(f"$B${ws['X6'].value.split('$B$')[1]}")
-    assert ws["W7"].value == "STATUS"
+    assert ws["U6"].value == "Rating" and ws["W6"].value.startswith("='Dashboard_Calc'!$B$")
 
 
 def test_dashboard_has_eight_anchored_charts(wb_tata, built_tata):
@@ -93,7 +91,7 @@ def test_dashboard_has_eight_anchored_charts(wb_tata, built_tata):
     assert "70AD47" not in xml or pal.primary == "70AD47"
     for c1, r1, c2, r2 in CHART_ANCHORS.values():
         assert f"<xdr:col>{c1}</xdr:col>" in dr or f"<col>{c1}</col>" in dr
-    for title in ("Revenue Growth Y-o-Y", "Expense Breakup", "Where Revenue Goes", "Margins", "P&amp;L Waterfall",
+    for title in ("Revenue (₹ Cr) and Growth Y-o-Y", "Expense Breakup", "Where Revenue Goes", "Margins", "P&amp;L Waterfall",
                   "Trade Cycle", "Liquidity Ratios", "Free Cash Flow"):
         assert title in xml
     assert "<c:layout><c:layout>" not in xml
@@ -213,7 +211,7 @@ def test_dashboard_cards_latest_year(recalc_tata, fin_tata):
     assert recalc_tata[("DASHBOARD", "F3")] == pytest.approx(L["sales"][-1])
     assert recalc_tata[("DASHBOARD", "N3")] == pytest.approx(L["net_profit"][-1])
     assert recalc_tata[("DASHBOARD", "F5")] == pytest.approx(L["sales"][-1] / L["sales"][-2] - 1)
-    assert recalc_tata[("DASHBOARD", "X5")] == pytest.approx(fin_tata.price)
+    assert recalc_tata[("DASHBOARD", "W3")] == pytest.approx(fin_tata.price)
 
 
 def test_no_unexpected_errors(recalc_tata):

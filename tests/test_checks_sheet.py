@@ -62,7 +62,7 @@ def test_master_ok_on_fixtures(name, request):
     assert len(st) >= 9
     assert set(st.values()) == {"OK"}, st
     assert master == "OK"
-    assert vals[("DASHBOARD", "X1")] == "OK"
+    assert vals[("DASHBOARD", "W7")] == "OK"
 
 
 def test_each_check_fires(built_tata, tmp_path):

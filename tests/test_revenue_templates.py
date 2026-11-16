@@ -189,7 +189,7 @@ def _check_parity(res, vals, extra=()):
             assert vals[(S_RB.upper(), f"{col}{r}")] == pytest.approx(s.revenue[t], rel=1e-9)
         for label, series in extra:
             assert vals[(S_RB.upper(), f"{col}{_rows(ws)[label]}")] == pytest.approx(series[t], rel=1e-9, abs=1e-12)
-    assert vals[("DASHBOARD", "X1")] == "OK"
+    assert vals[("DASHBOARD", "W7")] == "OK"
     return wb, ws
 
 

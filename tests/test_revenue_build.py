@@ -250,7 +250,7 @@ def test_excel_revenue_build_parity(built_asian_rb, recalc_asian_rb):
     r_gap = next(r for r in range(5, ws_c.max_row + 1) if str(ws_c.cell(r, 1).value).startswith("Revenue build"))
     assert vals[(S_CHK.upper(), f"B{r_gap}")] == pytest.approx(rb.base_gap, abs=1e-9)
     assert vals[(S_CHK.upper(), f"D{r_gap}")] == "OK"
-    assert vals[("DASHBOARD", "X1")] == "OK"
+    assert vals[("DASHBOARD", "W7")] == "OK"
     # FY1 lint cell vs the Quarterly sheet
     r_q = next(r for r in range(1, ws_rb.max_row + 1) if "build vs reported quarters" in str(ws_rb.cell(r, 1).value))
     col = openpyxl.utils.get_column_letter(2 + n)
