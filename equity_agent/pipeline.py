@@ -66,7 +66,17 @@ def analyse(symbol: str, cache_dir: str | Path = "cache", offline: bool = False,
     raw = client.fetch_company(symbol)
     fin = build_financials(raw)
     analyst = load_analyst_inputs(analyst_inputs_path, fin.symbol) if analyst_inputs_path else None
-    drivers = build_drivers(fin, cfg)
+    peer_warn: List[str] = []
+    try:  # peers first: their revenue growth feeds the long-run growth anchor
+        peers = get_peers(client, raw, cfg, symbols=analyst.peer_symbols if analyst else None,
+                          reason=analyst.peer_reason if analyst else "")
+    except NetworkError as exc:
+        peers = None
+        peer_warn.append(f"Peer data not downloaded ({exc}); EV/EBITDA method left out.")
+    if peers is None and not peer_warn:
+        peer_warn.append("No peer snapshot available; EV/EBITDA method left out.")
+    drivers = build_drivers(fin, cfg, peers=peers,
+                            terminal_growth=analyst.terminal_growth if analyst is not None else None)
     n_years = int(cfg.get("forecast_years", 5))
     labels = [f"FY{(fin.years[-1] + i) % 100:02d}E" for i in range(1, n_years + 1)]
     if analyst is not None:
@@ -76,15 +86,6 @@ def analyse(symbol: str, cache_dir: str | Path = "cache", offline: bool = False,
                            ttl_seconds=ttl)
     snap = build_snapshot(fin, md)
     apply_snapshot(fin, snap)  # one price everywhere (valuation, tables, Excel)
-    peer_warn: List[str] = []
-    try:
-        peers = get_peers(client, raw, cfg, symbols=analyst.peer_symbols if analyst else None,
-                          reason=analyst.peer_reason if analyst else "")
-    except NetworkError as exc:
-        peers = None
-        peer_warn.append(f"Peer data not downloaded ({exc}); EV/EBITDA method left out.")
-    if peers is None and not peer_warn:
-        peer_warn.append("No peer snapshot available; EV/EBITDA method left out.")
     val = compute_valuation(fin, drivers, forecast, md, cfg, peers=peers, analyst=analyst)
     tech = (compute_technicals(snap.dates, snap.closes, md.index_close, price=snap.price, price_date=snap.price_date,
                                high_52=snap.high_52, low_52=snap.low_52) if snap.closes else None)

@@ -13,25 +13,30 @@ def assumptions(r: R, num: int) -> list:
     res = r.res
     drv, fc = res.drivers, res.forecast
     out = section_title(r.theme, "Forecast assumptions", num)
-    rows = [[r.P("Driver", "thl"), r.P("History", "th"), r.P("Base", "th"), r.P("Bull", "th"), r.P("Bear", "th"),
-             r.P(fc.year_labels[0], "th"), r.P(fc.year_labels[-1], "th"), r.P("Basis", "thl")]]
-    flagged = []
+    nf = len(fc.years)
+    rows = [[r.P("Driver", "thl"), r.P("History", "th"), r.P("Base", "th"), r.P("Bull", "th"), r.P("Bear", "th")]
+            + [r.P(y, "th") for y in fc.year_labels] + [r.P("Basis", "thl")]]
     for key in DRIVER_ORDER:
         d = drv.items[key]
         f = (lambda v: fmt_pct(v)) if d.unit == "pct" else (lambda v: f"{v:.0f}")
-        y1 = drv.value(key, "base", 0) if key != "ronic_share" else d.base
-        yn = drv.value(key, "base", len(fc.years) - 1) if key != "ronic_share" else d.base
-        ov = key in drv.overrides
-        lab = d.label + (" *" if ov else "")
-        if ov:
-            flagged.append(key)
-        rows.append([r.P(lab, "tdl"), r.P(f(d.historical) if d.historical is not None else "n/a", "td"), r.P(f(d.base), "td"),
-                     r.P(f(d.bull), "td"), r.P(f(d.bear), "td"), r.P(f(y1), "tdb" if ov else "td"),
-                     r.P(f(yn), "tdb" if ov else "td"), r.P(d.basis + (" (clamped)" if d.clamped else ""), "small")])
+        per_year = [drv.value(key, "base", t) if key != "ronic_share" else d.base for t in range(nf)]
+        ovs = drv.overrides.get(key, {})
+        lab = d.label + (" *" if ovs else "")
+        basis = d.basis + (" (clamped)" if d.clamped else "")
+        if key in drv.paths:
+            basis += f"; {drv.paths[key].basis}, then a straight line to the anchor"
+        rows.append([r.P(lab, "tdl"), r.P(f(d.historical) if d.historical is not None else "n/a", "td"),
+                     r.P(f(d.base), "td"), r.P(f(d.bull), "td"), r.P(f(d.bear), "td")]
+                    + [r.P(f(v) + ("*" if t in ovs else ""), "tdb" if t in ovs else "td")
+                       for t, v in enumerate(per_year)]
+                    + [r.P(basis, "small")])
     w = CONTENT_W
-    out.append(r.ex.make("Forecast drivers (base case per year; * = analyst input)",
-                         data_table(r.theme, rows, [w * 0.25, w * 0.08, w * 0.07, w * 0.07, w * 0.07, w * 0.07, w * 0.07, w * 0.32]),
-                         "Screener.in history (3-year averages), config/market.json, analyst_inputs.json"))
+    widths = [w * 0.2, w * 0.065, w * 0.06, w * 0.06, w * 0.06] + [w * 0.06] * nf
+    widths.append(w - sum(widths))
+    out.append(r.ex.make("Forecast drivers (base case per year; * = analyst input)", data_table(r.theme, rows, widths),
+                         "Screener.in history (3-year figures), config/market.json (scenario offsets, long-run "
+                         "anchors), analyst_inputs.json. Base / bull / bear of revenue growth and EBITDA margin are "
+                         "the long-run anchors."))
     ai = res.analyst
     if ai is not None and ai.entries():
         rows = [[r.P("Analyst input", "thl"), r.P("Value", "th"), r.P("Model value", "th"), r.P("Rationale and source", "thl")]]
@@ -74,9 +79,12 @@ def data_notes(r: R, num: int) -> list:
                                  st["small"]))
     out.append(Paragraph("Methodology", st["h2"]))
     meth = [
-        "Forecast: 3-statement model; drivers are 3-year historical averages unless a sourced analyst input replaces "
-        "them; working-capital days glide from the last reported year; loans & advances held flat; CWIP capitalised "
-        "evenly; minority share of profit at its 3-year average.",
+        "Forecast: 3-statement model. FY1 revenue = year to date + last year's remaining quarters x (1 + year-to-date "
+        "growth), EBITDA on the year-to-date margin; revenue growth and EBITDA margin then move in a straight line to "
+        "long-run anchors by year 5 (growth: average of the 10-year company CAGR and the trimmed peer-median 5-year "
+        "CAGR, between terminal growth and 20%; margin: 10-year median). Other drivers are 3-year historical figures. "
+        "A sourced analyst input replaces any year; working-capital days glide from the last reported year; loans & "
+        "advances held flat; CWIP capitalised evenly; minority share of profit at its 3-year average.",
         "DCF: FCFF for 5 explicit years, 5 fade years (growth to g, ROIC to RONIC, reinvestment = NOPAT x g / ROIC) and a "
         "value-driver terminal value; mid-year discounting; rolled forward 12 months at cost of equity minus dividend yield.",
         "Relative: mean fiscal-year-end P/E (actual traded prices, that year's share count) and peer median EV/EBITDA, "
@@ -135,7 +143,8 @@ def disclosures(r: R) -> list:
         ("Preparation", prep),
         ("Interests", "The software and its authors hold no position in the securities discussed, provide no services to "
                       "and receive no compensation from the companies covered."),
-        ("Limits", "Forecasts are model estimates driven by historical averages unless an analyst input with a source "
+        ("Limits", "Forecasts are model estimates driven by reported quarters, historical figures and long-run "
+                   "anchors unless an analyst input with a source "
                    "replaces them, and will differ from outcomes. The target and rating are mechanical results of the "
                    "methods in the methodology section; flags in the valuation section show where the methods disagree. "
                    "Verify figures against company filings before acting."),

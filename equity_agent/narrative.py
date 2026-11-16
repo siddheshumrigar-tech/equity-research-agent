@@ -23,6 +23,7 @@ from typing import Dict, List, Optional
 
 from .analyst_inputs import SOURCE_TYPES
 from .errors import InputValidationError
+from .model_engine import forecast_revenue_cagr
 from .ratios import latest_actual
 
 TOKEN_RE = re.compile(r"\{\{\s*([a-z0-9_.]+)\s*\}\}")
@@ -115,7 +116,13 @@ def build_tokens(res) -> Dict[str, str]:
         "net_margin_latest": _pct(L["net_profit"][-1] / L["sales"][-1] if L["sales"][-1] else None),
         # latest reported year on the model's definitions (average balances), as in the tables and the Excel model
         "roe": _pct(latest_actual(res, "roe")), "roce": _pct(latest_actual(res, "roce")),
-        "growth_forecast": _pct(d.value("sales_growth")), "margin_forecast": _pct(d.value("ebitda_margin")),
+        # forecast-period revenue CAGR and average EBITDA margin (the "Forecast" column vs the company's record),
+        # FY1 values and the long-run anchors (the drivers table)
+        "growth_forecast": _pct(forecast_revenue_cagr(f, fc)),
+        "margin_forecast": _pct(sum(e / s for e, s in zip(fc.lines["ebitda"], fc.lines["sales"]) if s)
+                                / len(fc.years)),
+        "growth_fy1": _pct(d.value("sales_growth", "base", 0)), "margin_fy1": _pct(d.value("ebitda_margin", "base", 0)),
+        "growth_long_run": _pct(d.value("sales_growth")), "margin_long_run": _pct(d.value("ebitda_margin")),
         "fy1": fc.year_labels[0], "fy2": fc.year_labels[1], "fy_last": fc.year_labels[-1],
         "revenue_fy1": _cr(fc.lines["sales"][0]), "revenue_fy2": _cr(fc.lines["sales"][1]),
         "eps_ntm": _rs(v.ntm_eps) if v.ntm_eps else "n/a",

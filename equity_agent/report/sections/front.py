@@ -5,6 +5,7 @@ from typing import List
 
 from reportlab.platypus import KeepInFrame, Paragraph, Spacer, Table, TableStyle
 
+from ...model_engine import forecast_revenue_cagr
 from ..common import R
 from ..metrics import key_metrics, window
 from ..styles import CONTENT_W, INK, MUTED, RATING_COLOURS, RS, SHADE, c, data_table, fmt_num, fmt_pct, fmt_x, tint
@@ -28,12 +29,11 @@ def auto_points(r: R) -> List[str]:
     pts = []
     if n > 3 and L["sales"][-4] > 0:
         c3 = (L["sales"][-1] / L["sales"][-4]) ** (1 / 3) - 1
-        if d.fy1 is not None:
-            carry = (f"the base case takes {res.forecast.year_labels[0]} growth of {d.value('sales_growth', 'base', 0):.1%}"
-                     f" from the {d.fy1.n} reported quarter{'s' if d.fy1.n != 1 else ''}, then "
-                     f"{d.value('sales_growth'):.1%}, the 3-year average.")
-        else:
-            carry = f"the base case carries {d.value('sales_growth'):.1%} growth, the 3-year average, into the forecast."
+        fy = res.forecast.year_labels
+        src = (f"from the {d.fy1.n} reported quarter{'s' if d.fy1.n != 1 else ''}" if d.fy1 is not None
+               else "the 3-year figure")
+        carry = (f"the base case takes {fy[0]} growth of {d.value('sales_growth', 'base', 0):.1%} {src}, gliding to a "
+                 f"long-run {d.value('sales_growth'):.1%} by {fy[-1]}.")
         pts.append(f"<b>Growth.</b> Revenue {RS}{L['sales'][-1]:,.0f} Cr in FY{f.years[-1] % 100:02d}, {c3:+.1%} a "
                    f"year over three years; " + carry)
     m_now = L["ebitda"][-1] / L["sales"][-1]
@@ -50,7 +50,8 @@ def auto_points(r: R) -> List[str]:
                f"{RS}{f.price:,.0f}.")
     if v.reverse_dcf_growth is not None:
         pts.append(f"<b>What the price implies.</b> Revenue growth of {v.reverse_dcf_growth:.1%} a year for five years "
-                   f"(base case {d.value('sales_growth'):.1%}), with margins and returns unchanged.")
+                   f"(base case {forecast_revenue_cagr(f, res.forecast):.1%} a year), with margins and returns "
+                   "unchanged.")
     else:
         pts.append("<b>What the price implies.</b> No five-year growth rate in the model reaches the current price; "
                    "the market prices returns or a horizon beyond the model.")

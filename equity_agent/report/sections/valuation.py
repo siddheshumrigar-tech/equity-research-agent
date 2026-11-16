@@ -6,6 +6,7 @@ from reportlab.platypus import Paragraph, Spacer
 from ..common import R, pair
 from ..layout import section_title
 from ..styles import CONTENT_W, HALF_W, RS, data_table, fmt_num, fmt_pct, fmt_rs, fmt_x
+from ...model_engine import forecast_revenue_cagr
 from ...valuation import METHOD_LABELS
 
 
@@ -120,7 +121,9 @@ def valuation(r: R, num: int) -> list:
         d = res.drivers
         g2 = _grid(r, [f"{d.value('sales_growth') + s:.1%}" for s in v.sens_growth],
                    [f"{d.value('ebitda_margin') + s:.1%}" for s in v.sens_margin], v.sens_gm_grid, HALF_W, "Growth \\ margin")
-        right = r.ex.make(f"DCF value today ({RS}/share): revenue growth vs EBITDA margin", g2, "Model")
+        right = r.ex.make(f"DCF value today ({RS}/share): revenue growth vs EBITDA margin", g2,
+                          "Model. Long-run anchors shown; each step shifts the whole path (FY1 only on its unreported "
+                          "part).")
     else:
         right = Spacer(1, 1)
     out.append(pair(left, right))
@@ -165,7 +168,8 @@ def scenarios(r: R) -> list:
     order = ("bear", "base", "bull")
     sc = v.scenarios
     rows = [[r.P("", "thl")] + [r.P(s.title(), "th") for s in order]]
-    spec = [("Revenue growth (driver)", lambda s: fmt_pct(s.sales_growth)), ("EBITDA margin (driver)", lambda s: fmt_pct(s.ebitda_margin)),
+    spec = [("Revenue growth, long run (driver)", lambda s: fmt_pct(s.sales_growth)),
+            ("EBITDA margin, long run (driver)", lambda s: fmt_pct(s.ebitda_margin)),
             ("Capex % of revenue", lambda s: fmt_pct(s.capex_pct)), ("Terminal RONIC", lambda s: fmt_pct(s.ronic, 0)),
             (f"Revenue {res.forecast.year_labels[-1]} ({RS} Cr)", lambda s: fmt_num(s.revenue_final)),
             (f"DCF value, 12m ({RS})", lambda s: fmt_rs(s.dcf_value_12m)), (f"P/E value ({RS})", lambda s: fmt_rs(s.pe_value)),
@@ -182,7 +186,7 @@ def scenarios(r: R) -> list:
             + (" (sum of the parts)" if v.target_method == "sotp" else "") + ". ")
     if v.reverse_dcf_growth is not None:
         note += (f"Reverse DCF: the current price implies {v.reverse_dcf_growth:.1%} revenue growth a year for five years "
-                 f"(base case {res.drivers.value('sales_growth'):.1%}), all else unchanged.")
+                 f"(base case {forecast_revenue_cagr(res.fin, res.forecast):.1%} a year), all else unchanged.")
     else:
         note += "Reverse DCF: no five-year growth rate between -30% and +80% reaches the current price."
     return [r.ex.make("Bull / base / bear (each through forecast, DCF and multiples)", [t, Spacer(1, 2), r.P(note, "small")],

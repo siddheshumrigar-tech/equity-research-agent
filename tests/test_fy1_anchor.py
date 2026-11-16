@@ -41,8 +41,10 @@ def test_tcs_fy1_from_reported_quarters(fin_tcs):
     assert d.value("sales_growth", "base", 0) == pytest.approx(a.sales / fin_tcs.lines["sales"][-1] - 1)
     assert fc.lines["sales"][0] == pytest.approx(a.sales)
     assert fc.lines["ebitda"][0] == pytest.approx(a.ebitda)
-    # later years keep the driver
-    assert d.value("sales_growth", "base", 1) == pytest.approx(d.items["sales_growth"].base)
+    # later years glide to the long-run anchor (Task 5)
+    g0, lr = d.value("sales_growth", "base", 0), d.items["sales_growth"].base
+    assert d.value("sales_growth", "base", 1) == pytest.approx(g0 + (lr - g0) / 4)
+    assert d.value("sales_growth", "base", 4) == pytest.approx(lr)
 
 
 def test_maruti_seasonality_kept(fin_maruti):
@@ -60,8 +62,13 @@ def test_no_reported_quarter_keeps_driver(fin_tcs):
     assert a is None
     d = build_drivers(f)
     assert d.fy1 is None
-    assert d.value("sales_growth", "base", 0) == pytest.approx(d.items["sales_growth"].base)
-    assert d.value("ebitda_margin", "base", 0) == pytest.approx(d.items["ebitda_margin"].base)
+    # FY1 starts from the 3-year figure (clamped), a full scenario offset applies, and the path ends on the anchor
+    for key in ("sales_growth", "ebitda_margin"):
+        it = d.items[key]
+        assert d.value(key, "base", 0) == pytest.approx(it.clamp_value)
+        assert d.paths[key].scale == 1.0
+        assert d.value(key, "base", 4) == pytest.approx(it.base)
+    assert d.items["sales_growth"].clamp_value == pytest.approx(d.items["sales_growth"].historical)
 
 
 def test_override_wins_over_anchor(fin_tcs):
@@ -125,9 +132,11 @@ def test_quarterly_sheet_and_drivers_link(built_tcs, recalc_tcs):
     assert val("FY27E revenue growth") == pytest.approx(d.value("sales_growth", "base", 0), rel=1e-12)
     assert val("FY27E EBITDA margin") == pytest.approx(d.value("ebitda_margin", "base", 0), rel=1e-12)
     drv = wb["Drivers"]
+    starts = {lab: r for lab, r in _block(drv).items() if "(path start" in lab}
+    assert len(starts) == 2 and all("Quarterly!" in drv.cell(r, 3).value for r in starts.values())
     for key in ("sales_growth", "ebitda_margin"):
         cell = f"G{7 + DRIVER_ORDER.index(key)}"
-        assert "Quarterly" in drv[cell].value
+        assert any(f"$C${r}" in drv[cell].value for r in starts.values())
         assert recalc_tcs[("DRIVERS", cell)] == pytest.approx(d.value(key, "base", 0), rel=1e-12)
     col = get_column_letter(2 + fin.n)
     assert recalc_tcs[("INCOME STATEMENT", f"{col}5")] == pytest.approx(fc.lines["sales"][0], rel=1e-12)

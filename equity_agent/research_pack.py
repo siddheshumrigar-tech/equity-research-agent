@@ -69,7 +69,9 @@ def build_research_pack(res) -> dict:
         "expense_items": [{"name": it.name, "kind": it.kind, "latest_cr": it.values[-1]} for it in f.expense_items],
         "forecast": {"years": fc.year_labels, **{k: fc.lines[k] for k in fc_keys}},
         "drivers": [{"key": d.key, "label": d.label, "historical": d.historical, "base": d.base, "bull": d.bull,
-                     "bear": d.bear, "basis": d.basis, "clamped": d.clamped} for d in res.drivers],
+                     "bear": d.bear, "basis": d.basis, "clamped": d.clamped,
+                     "base_per_year": ([res.drivers.value(d.key, "base", t) for t in range(len(fc.years))]
+                                       if d.key != "ronic_share" else None)} for d in res.drivers],
         "valuation_detail": {
             "wacc": v.wacc, "ke": v.ke, "beta": v.beta, "beta_raw": v.beta_raw, "g": v.terminal_growth,
             "roic": v.roic, "ronic": v.ronic, "tv_share": v.tv_share, "dcf_value": v.dcf_value,

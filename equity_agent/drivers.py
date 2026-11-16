@@ -11,11 +11,14 @@ driver value over ``wc_glide_years`` (so year 1 has no artificial jump), and a
 sourced analyst override (``analyst_inputs.json``) replaces the base value for a
 given forecast year while keeping the scenario offset.
 
-FY1 revenue growth and EBITDA margin come from the quarters already reported when there are any
-(``quarterly.fy1_anchor``); a scenario offset then applies only to the unreported part of the year.
+Revenue growth and EBITDA margin follow a path (``DriverPath``): FY1 from the quarters already reported when there
+are any (``quarterly.fy1_anchor``; a scenario offset then applies only to the unreported part of the year), else the
+3-year figure, then a straight line to the long-run anchor (``long_run_anchors``, config ``anchors``) in forecast
+year 5. For these two drivers base / bull / bear are the long-run anchor +/- the scenario offset.
 """
 from __future__ import annotations
 
+import statistics
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
@@ -28,6 +31,7 @@ GROWTH_OFFSET = 0.03
 MARGIN_OFFSET = 0.015
 WINDOW = 3
 GLIDE_KEYS = ("dso", "dio", "dpo")
+PATH_CLAMPS = {"sales_growth": (-0.10, 0.30), "ebitda_margin": (-0.20, 0.60)}  # range of the 3-year figure
 
 
 @dataclass
@@ -42,6 +46,7 @@ class Driver:
     basis: str
     clamped: bool = False
     raw: Optional[float] = None  # value before clamping
+    clamp_value: Optional[float] = None  # the history figure after clamping (FY1 start of a path without quarters)
 
     def value(self, scenario: str) -> float:
         return {"base": self.base, "bull": self.bull, "bear": self.bear}[scenario]
@@ -80,6 +85,7 @@ class Drivers:
     overrides: Dict[str, Dict[int, Override]] = field(default_factory=dict)
     paths: Dict[str, DriverPath] = field(default_factory=dict)  # FY1 start + glide (revenue growth, EBITDA margin)
     fy1: object = None  # quarterly.FY1Anchor when FY1 is anchored on reported quarters
+    anchors: object = None  # Anchors: long-run revenue growth and EBITDA margin
 
     def value(self, key: str, scenario: str = "base", t: Optional[int] = None) -> float:
         """Driver value; with ``t`` (forecast year index) the per-year value incl. glide and overrides."""
@@ -92,9 +98,14 @@ class Drivers:
             return ov.value + (v - item.base)
         p = self.paths.get(key)
         if p is not None:
-            s0 = p.start + (v - p.ref) * p.scale
-            w = 1.0 if p.years <= 0 else min(1.0, t / p.years)
-            return s0 + (v - s0) * w
+            if t == 0:
+                return p.start + (v - p.ref) * p.scale
+            # straight line from the latest earlier pinned year (an analyst input, else FY1) to the driver value
+            t0 = max([k for k in self.overrides.get(key, {}) if k < t], default=0)
+            v0 = self.value(key, scenario, t0)
+            span = p.years - t0
+            w = 1.0 if span <= 0 else min(1.0, (t - t0) / span)
+            return v0 + (v - v0) * w
         if key in self.glide_from:
             g0 = self.glide_from[key]
             w = min(1.0, (t + 1) / max(1, self.glide_years))
@@ -106,6 +117,70 @@ class Drivers:
 
     def __iter__(self):
         return iter(self.items.values())
+
+
+@dataclass
+class Anchors:
+    """Long-run values that revenue growth and the EBITDA margin reach in forecast year ``glide_to`` (decision 6)."""
+    company_cagr: Optional[float]
+    company_span: int  # years in the company CAGR
+    peer_cagrs: Dict[str, float]  # symbol -> revenue CAGR over peer_years (peers with every yearly growth rate)
+    peer_kept: List[str]  # inside the Tukey fences
+    fences: Optional[tuple]  # (lower, upper)
+    peer_median: Optional[float]  # median of the kept peers (at least two), else None
+    average: float
+    floor: float  # terminal growth
+    cap: float
+    growth: float
+    margin_span: int
+    margin_median: float
+    margin: float  # after the gross-margin cap
+    glide_to: int  # forecast year (1 = FY1) in which the anchor is reached
+    peer_years: int
+    iqr_k: float
+    notes: List[str] = field(default_factory=list)
+
+
+def long_run_anchors(fin: CompanyFinancials, cfg: dict, peers=None, terminal_growth: Optional[float] = None,
+                     gross_margin: float = 1.0, fallback_growth: float = 0.0) -> Anchors:
+    from .peers import revenue_cagr, tukey_fences
+
+    an = cfg["anchors"]
+    L, n = fin.lines, fin.n
+    s = L["sales"]
+    span = min(int(an["company_years"]), n - 1)
+    company = (s[-1] / s[-1 - span]) ** (1 / span) - 1 if span >= 1 and s[-1 - span] > 0 and s[-1] > 0 else None
+    py, k = int(an["peer_years"]), float(an["peer_iqr_k"])
+    cagrs: Dict[str, float] = {}
+    for p in (peers.peers if peers is not None else []):
+        v = revenue_cagr(p, py)
+        if v is not None:
+            cagrs[p.symbol] = v
+    fences = tukey_fences(list(cagrs.values()), k)
+    kept = [sym for sym, v in cagrs.items() if fences and fences[0] <= v <= fences[1]]
+    peer_med = statistics.median([cagrs[x] for x in kept]) if len(kept) >= 2 else None
+    notes: List[str] = []
+    parts = [x for x in (company, peer_med) if x is not None]
+    if parts:
+        avg = sum(parts) / len(parts)
+    else:
+        avg = fallback_growth
+        notes.append("Long-run growth anchor: no company CAGR or peer median; the 3-year figure is used.")
+    if peer_med is None and company is not None:
+        notes.append(f"Long-run growth anchor uses the company's {span}-year CAGR alone (fewer than two peers with "
+                     f"{py} years of revenue growth).")
+    floor = cfg["terminal_growth"] if terminal_growth is None else terminal_growth
+    cap = float(an["growth_cap"])
+    growth = min(max(avg, floor), cap)
+    ms = min(int(an["margin_years"]), n)
+    margins = [L["ebitda"][j] / s[j] for j in range(n - ms, n) if s[j]]
+    med = statistics.median(margins) if margins else 0.0
+    if med > gross_margin:
+        notes.append("Long-run EBITDA margin capped at the gross margin so operating expenses stay positive.")
+    return Anchors(company_cagr=company, company_span=span, peer_cagrs=cagrs, peer_kept=kept, fences=fences,
+                   peer_median=peer_med, average=avg, floor=floor, cap=cap, growth=growth, margin_span=ms,
+                   margin_median=med, margin=min(med, gross_margin), glide_to=int(an["glide_to_year"]),
+                   peer_years=py, iqr_k=k, notes=notes)
 
 
 def _clamp(v: float, lo: float, hi: float):
@@ -139,7 +214,9 @@ def base_year_days(fin: CompanyFinancials, dpo_basis: str) -> Dict[str, float]:
     }
 
 
-def build_drivers(fin: CompanyFinancials, cfg: Optional[dict] = None) -> Drivers:
+def build_drivers(fin: CompanyFinancials, cfg: Optional[dict] = None, peers=None,
+                  terminal_growth: Optional[float] = None) -> Drivers:
+    """``peers`` (PeerSet) feeds the long-run growth anchor; ``terminal_growth`` (analyst input) is its floor."""
     cfg = with_defaults(cfg)
     sc = cfg["scenarios"]
     g_off, m_off = sc.get("growth_offset", GROWTH_OFFSET), sc.get("margin_offset", MARGIN_OFFSET)
@@ -160,28 +237,24 @@ def build_drivers(fin: CompanyFinancials, cfg: Optional[dict] = None) -> Drivers
             notes.append(f"{label}: historical {raw:.4f} clamped to {base:.4f}.")
         if hist is None and default is not None:
             notes.append(f"{label}: no usable history, default {default:.4f} used.")
-        items[key] = Driver(key, label, unit, hist, base, base + offset, base - offset, basis, clamped, raw)
+        items[key] = Driver(key, label, unit, hist, base, base + offset, base - offset, basis, clamped, raw, base)
 
     s = L["sales"]
     start = s[n - 1 - w]
     cagr = (s[-1] / start) ** (1.0 / w) - 1 if start > 0 and s[-1] > 0 else None
-    add("sales_growth", "Revenue growth (YoY)", "pct", cagr, -0.10, 0.30,
+    add("sales_growth", "Revenue growth (YoY)", "pct", cagr, *PATH_CLAMPS["sales_growth"],
         f"{w}-yr revenue CAGR FY{fin.years[n-1-w] % 100:02d}-FY{fin.years[-1] % 100:02d}", g_off, default=0.0)
     cost_items = ("material + manufacturing + employee cost; service cost structure" if fin.cost_basis == "services"
                   else "material + manufacturing costs")
     add("cogs_pct", "COGS (cost of revenue) % of revenue", "pct", _avg([L["cogs"][k] / s[k] for k in idx if s[k]]),
         0.0, 0.95, f"{w}-yr average ({cost_items})")
-    add("ebitda_margin", "EBITDA margin", "pct", _avg([L["ebitda"][k] / s[k] for k in idx if s[k]]), -0.20, 0.60,
+    add("ebitda_margin", "EBITDA margin", "pct", _avg([L["ebitda"][k] / s[k] for k in idx if s[k]]),
+        *PATH_CLAMPS["ebitda_margin"],
         f"{w}-yr average operating profit margin", m_off)
-    # keep OPEX >= 0 in every scenario
-    gm = 1 - items["cogs_pct"].base
-    d = items["ebitda_margin"]
-    if d.bull > gm:
-        notes.append("EBITDA margin capped at gross margin so operating expenses stay positive.")
-        d.bull = gm
-        d.base = min(d.base, gm)
+    gm = 1 - items["cogs_pct"].base  # gross margin: EBITDA margin above it would make operating expenses negative
+    # other income excluding exceptional items, on the Income Statement lines (so the Excel history formula ties)
     add("other_income_pct", "Other income % of revenue", "pct",
-        _avg([L["other_income_normal"][k] / s[k] for k in idx if s[k]]), 0.0, 0.15,
+        _avg([(L["other_income"][k] - L["exceptional_items"][k]) / s[k] for k in idx if s[k]]), 0.0, 0.15,
         f"{w}-yr average, excluding exceptional items")
     rates = []
     for k in idx:
@@ -246,20 +319,47 @@ def build_drivers(fin: CompanyFinancials, cfg: Optional[dict] = None) -> Drivers
     anchor, q_notes = fy1_anchor(fin)
     notes += q_notes
     paths: Dict[str, DriverPath] = {}
-    if anchor is not None:
-        fy = f"FY{anchor.fy % 100:02d}E"
-        paths["sales_growth"] = DriverPath(
-            anchor.growth, anchor.growth_scale, items["sales_growth"].base, 1,
-            f"{fy} = year to date ({anchor.n}Q) + last year's remaining quarters x (1 + YTD growth)")
-        paths["ebitda_margin"] = DriverPath(
-            anchor.margin, anchor.margin_scale, items["ebitda_margin"].base, 1,
-            f"{fy} = year-to-date EBITDA + remaining revenue x YTD margin")
-        if anchor.margin > 1 - items["cogs_pct"].base:
-            notes.append(f"{fy} EBITDA margin from reported quarters ({anchor.margin:.1%}) is above the gross margin "
-                         "implied by the COGS driver; operating expenses are negative that year.")
+    fy1 = f"FY{(fin.years[-1] + 1) % 100:02d}E"
+    anc = long_run_anchors(fin, cfg, peers, terminal_growth, gm, items["sales_growth"].base)
+    notes += anc.notes
+    fy_lr = f"FY{(fin.years[-1] + anc.glide_to) % 100:02d}E"
+    pm = (f"peer median {anc.peer_years}-yr CAGR {anc.peer_median:.1%} ({len(anc.peer_kept)} of "
+          f"{len(anc.peer_cagrs)} peers after Tukey trimming)" if anc.peer_median is not None else "no peer median")
+    co = f"{anc.company_span}-yr company CAGR {anc.company_cagr:.1%}" if anc.company_cagr is not None else "no CAGR"
+    long_run = {
+        "sales_growth": (anc.growth, g_off, f"Long-run anchor ({fy_lr}): average of {co} and {pm}, bounded "
+                                            f"{anc.floor:.1%} (terminal growth) to {anc.cap:.0%}"),
+        "ebitda_margin": (anc.margin, m_off, f"Long-run anchor ({fy_lr}): {anc.margin_span}-yr median EBITDA margin"
+                          + (" (capped at the gross margin)" if anc.margin_median > gm else "")),
+    }
+    start = {"sales_growth": (anchor.growth, anchor.growth_scale) if anchor else None,
+             "ebitda_margin": (anchor.margin, anchor.margin_scale) if anchor else None}
+    q_basis = {"sales_growth": "year to date + last year's remaining quarters x (1 + YTD growth)",
+               "ebitda_margin": "year-to-date EBITDA + remaining revenue x YTD margin"}
+    years = anc.glide_to - 1
+    paths: Dict[str, DriverPath] = {}
+    for key, (lr, off, basis) in long_run.items():
+        it = items[key]
+        three_yr = it.clamp_value if key == "sales_growth" else min(it.clamp_value, gm)
+        it.base, it.bull, it.bear, it.basis = lr, lr + off, lr - off, basis
+        if start[key] is not None:
+            s0, scale = start[key]
+            sb = f"{fy1} = {q_basis[key]}"
+            it.clamped = False  # the 3-year figure is not used
+        else:
+            s0, scale = three_yr, 1.0
+            sb = f"{fy1} = 3-yr figure (no quarter of the year reported)"
+        paths[key] = DriverPath(s0, scale, lr, years, sb)
+    d = items["ebitda_margin"]
+    if d.bull > gm:  # keep operating expenses >= 0 in the bull case
+        notes.append("Bull-case EBITDA margin capped at the gross margin so operating expenses stay positive.")
+        d.bull = gm
+    if anchor is not None and anchor.margin > gm:
+        notes.append(f"{fy1} EBITDA margin from reported quarters ({anchor.margin:.1%}) is above the gross margin "
+                     "implied by the COGS driver; operating expenses are negative that year.")
     return Drivers(items=items, dep_basis=dep_basis, window_years=[fin.years[k] for k in idx], notes=notes,
                    dpo_basis=dpo_basis, glide_from=glide_from, glide_years=int(cfg.get("wc_glide_years", 2)),
-                   paths=paths, fy1=anchor)
+                   paths=paths, fy1=anchor, anchors=anc)
 
 
 DRIVER_ORDER = [

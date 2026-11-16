@@ -49,7 +49,9 @@ def test_overrides_applied(res_tata_ai, res_tata):
     d, fc = res_tata_ai.drivers, res_tata_ai.forecast
     assert d.value("sales_growth", "base", 0) == pytest.approx(0.12)
     assert d.value("sales_growth", "base", 1) == pytest.approx(0.11)
-    assert d.value("sales_growth", "base", 2) == pytest.approx(d.items["sales_growth"].base)
+    lr = d.items["sales_growth"].base  # after the last override the path glides to the long-run anchor by FY31E
+    assert d.value("sales_growth", "base", 2) == pytest.approx(0.11 + (lr - 0.11) / 3)
+    assert d.value("sales_growth", "base", 4) == pytest.approx(lr)
     assert fc.lines["sales"][0] == pytest.approx(res_tata.fin.lines["sales"][-1] * 1.12)
     assert res_tata_ai.valuation.ronic == pytest.approx(0.18)
     assert res_tata_ai.valuation.ronic_source == "Analyst input"

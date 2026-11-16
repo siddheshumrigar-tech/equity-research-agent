@@ -21,6 +21,15 @@
   "ronic_premium_share": {"base": 0.5, "bull": 0.75, "bear": 0.25},
   "cwip_years": 2,
   "wc_glide_years": 2,
+  "anchors": {
+    "company_years": 10,
+    "peer_years": 5,
+    "peer_iqr_k": 1.5,
+    "growth_cap": 0.20,
+    "margin_years": 10,
+    "glide_to_year": 5,
+    "method": "Long-run anchors reached in forecast year 5 (glide_to_year). Revenue growth anchor = average of the company's revenue CAGR over the last 10 years (company_years; fewer when Screener has less history) and the median 5-year revenue CAGR of peers with five yearly growth rates, after Tukey trimming (values outside quartile 1 - 1.5 x IQR to quartile 3 + 1.5 x IQR excluded; at least two peers), bounded between terminal growth and 20% (growth_cap); the company figure alone when no peer median. EBITDA margin anchor = median EBITDA margin of the last 10 reported years, capped at the gross margin implied by the COGS driver. FY1 comes from the reported quarters (else the 3-year figure); growth and margin then move in a straight line to the anchor. An analyst input replaces its year and the line resumes from it."
+  },
   "target_weights": {"dcf": 0.5, "pe": 0.25, "ev_ebitda": 0.25},
   "rating_thresholds": [
     [0.15, "BUY"],

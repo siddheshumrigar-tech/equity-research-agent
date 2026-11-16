@@ -140,6 +140,12 @@ def run_forecast(fin: CompanyFinancials, drivers: Drivers, scenario: str = "base
     return Forecast(scenario=scenario, years=years, lines=out)
 
 
+def forecast_revenue_cagr(fin: CompanyFinancials, fc: Forecast) -> Optional[float]:
+    """Revenue CAGR from the last reported year to the last forecast year (the flat-rate equivalent of the path)."""
+    a, b, n = fin.lines["sales"][-1], fc.lines["sales"][-1], len(fc.years)
+    return (b / a) ** (1 / n) - 1 if a > 0 and b > 0 and n else None
+
+
 def actual_balance_check(fin: CompanyFinancials) -> List[float]:
     L = fin.lines
     return [a - l for a, l in zip(L["total_assets"], L["total_liabilities"])]

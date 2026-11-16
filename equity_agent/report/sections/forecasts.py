@@ -33,17 +33,16 @@ def forecasts_vs_history(r: R, num: int) -> list:
     m = key_metrics(res)
     n, nf = f.n, len(fc.years)
     out = section_title(r.theme, "Forecasts vs history", num)
-    h5, h3 = min(5, n - 1), min(3, n - 1)
+    h10, h5, h3 = min(10, n - 1), min(5, n - 1), min(3, n - 1)
+    spans = ([h10] if h10 > h5 else []) + [h5, h3]  # the long-run anchors use up to 10 years
     last = n - 1
     end = n + nf - 1
 
     def growth_row(label, series):
-        return (label, _cagr(series[last - h5], series[last], h5), _cagr(series[last - h3], series[last], h3),
-                _cagr(series[last], series[end], nf), True)
+        return (label, *[_cagr(series[last - h], series[last], h) for h in spans], _cagr(series[last], series[end], nf))
 
     def avg_row(label, series):
-        return (label, _avg(series[last - h5 + 1:last + 1]), _avg(series[last - h3 + 1:last + 1]),
-                _avg(series[n:end + 1]), False)
+        return (label, *[_avg(series[last - h + 1:last + 1]) for h in spans], _avg(series[n:end + 1]))
 
     sales = m["sales"]
     capex = list(f.lines["capex"]) + list(fc.lines["capex"])
@@ -58,19 +57,29 @@ def forecasts_vs_history(r: R, num: int) -> list:
             avg_row("CFO / EBITDA, average", [c / e if e and e > 0 else None for c, e in zip(cfo, m["ebitda"])]),
             avg_row("Dividends / net profit, average", payout)]
     y = f.year_labels
-    heads = [f"Last {h5} years ({y[last - h5][:4]}-{y[last][:4]})", f"Last {h3} years ({y[last - h3][:4]}-{y[last][:4]})",
-             f"Forecast ({y[last][:4]}-{fc.year_labels[-1][:4]})", "Forecast vs 3-yr (pp)"]
+    heads = ([f"Last {h} years ({y[last - h][:4]}-{y[last][:4]})" for h in spans]
+             + [f"Forecast ({y[last][:4]}-{fc.year_labels[-1][:4]})", "Forecast vs 3-yr (pp)"])
     rows = [[r.P("", "thl")] + [r.P(h, "th") for h in heads]]
-    for lab, a5, a3, fv, _ in spec:
+    for lab, *hist, fv in spec:
+        a3 = hist[-1]
         gap = (fv - a3) * 100 if fv is not None and a3 is not None else None
         gap_s = "n/a" if gap is None else ("0.0" if abs(gap) < 0.05 else f"{gap:+.1f}")
-        rows.append([r.P(lab, "tdl"), r.P(fmt_pct(a5), "td"), r.P(fmt_pct(a3), "td"), r.P(fmt_pct(fv), "tdb"),
-                     r.P(gap_s, "td")])
+        rows.append([r.P(lab, "tdl")] + [r.P(fmt_pct(x), "td") for x in hist] + [r.P(fmt_pct(fv), "tdb"),
+                                                                                r.P(gap_s, "td")])
     w = CONTENT_W
-    t = data_table(r.theme, rows, [w * 0.3, w * 0.17, w * 0.17, w * 0.18, w * 0.18], estimate_cols=(3,))
+    k = len(spans)
+    lw = w * 0.26
+    cw = (w - lw) / (k + 2)
+    t = data_table(r.theme, rows, [lw] + [cw] * (k + 2), estimate_cols=(k + 1,))
+    d = res.drivers
+    lr = ""
+    if "sales_growth" in d.paths:
+        lr = (f" Revenue growth and EBITDA margin glide from {fc.year_labels[0]} to long-run anchors of "
+              f"{d.value('sales_growth'):.1%} and {d.value('ebitda_margin'):.1%} in "
+              f"FY{(f.years[-1] + d.anchors.glide_to) % 100:02d}E.")
     out.append(r.ex.make("Model forecast against the company's own record", t,
                          "Screener.in (reported), model estimates (base case). CAGRs from the last reported year; "
-                         "averages of yearly ratios. No consensus estimates are used."))
+                         "averages of yearly ratios. No consensus estimates are used." + lr))
     labels = m["labels"]
     p1 = r.charts.bars("fvh_growth", labels[1:], [x or 0 for x in m["sales_growth"][1:]], HALF_W, CH_H, n_actual=n - 1,
                        pct=True)

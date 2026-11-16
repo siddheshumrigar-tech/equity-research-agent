@@ -9,11 +9,12 @@ from equity_agent.model_engine import actual_balance_check, run_forecast
 def test_drivers_are_history_averages(fin_tata):
     d = build_drivers(fin_tata)
     L = fin_tata.lines
-    assert d.value("sales_growth") == pytest.approx((5506 / 4414) ** (1 / 3) - 1)
+    # revenue growth and EBITDA margin keep the 3-year figure as history; their base is the long-run anchor
+    assert d.items["sales_growth"].historical == pytest.approx((5506 / 4414) ** (1 / 3) - 1)
     exp_dso = statistics.mean(L["receivables"][k] / L["sales"][k] * 365 for k in (-3, -2, -1))
     assert d.value("dso") == pytest.approx(exp_dso)
     exp_margin = statistics.mean(L["ebitda"][k] / L["sales"][k] for k in (-3, -2, -1))
-    assert d.value("ebitda_margin") == pytest.approx(exp_margin)
+    assert d.items["ebitda_margin"].historical == pytest.approx(exp_margin)
     assert d.value("dio") == 0  # services company: no inventory
     assert d.value("dividend_payout") == pytest.approx(statistics.mean([0.60, 0.70, 0.87]))
     assert d.window_years == [2024, 2025, 2026]
@@ -118,7 +119,9 @@ def test_override_keeps_scenario_offset(fin_tata):
     d.overrides["sales_growth"] = {0: Override(0.20, "test")}
     assert d.value("sales_growth", "base", 0) == pytest.approx(0.20)
     assert d.value("sales_growth", "bull", 0) == pytest.approx(0.20 + GROWTH_OFFSET)
-    assert d.value("sales_growth", "base", 1) == pytest.approx(d.items["sales_growth"].base)
+    a = d.items["sales_growth"].base
+    assert d.value("sales_growth", "base", 1) == pytest.approx(0.20 + (a - 0.20) / 4)  # glide from the override
+    assert d.value("sales_growth", "base", 4) == pytest.approx(a)
 
 
 @pytest.mark.parametrize("scenario", ["base", "bull", "bear"])
@@ -137,7 +140,7 @@ def test_scenarios_change_forecast_only(fin_asian):
     assert fin_asian.lines["sales"] == actual_before
     assert bull.lines["sales"][0] > base.lines["sales"][0]
     assert bull.lines["sales"][0] == pytest.approx(fin_asian.lines["sales"][-1] * (1 + d.value("sales_growth", "bull", 0)))
-    assert bull.lines["sales"][1] == pytest.approx(bull.lines["sales"][0] * (1 + d.items["sales_growth"].bull))
+    assert bull.lines["sales"][1] == pytest.approx(bull.lines["sales"][0] * (1 + d.value("sales_growth", "bull", 1)))
 
 
 def test_cash_comes_from_cash_flow(fin_tata):

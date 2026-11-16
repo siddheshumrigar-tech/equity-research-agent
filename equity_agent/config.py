@@ -19,6 +19,9 @@ DEFAULTS = {
     "ronic_premium_share": {"base": 0.5, "bull": 0.75, "bear": 0.25},
     "cwip_years": 2,
     "wc_glide_years": 2,
+    "anchors": {"company_years": 10, "peer_years": 5, "peer_iqr_k": 1.5, "growth_cap": 0.20, "margin_years": 10,
+                "glide_to_year": 5, "method": "Long-run anchors for revenue growth and EBITDA margin (see "
+                                              "config/market.json)."},
     "target_weights": {"dcf": 0.5, "pe": 0.25, "ev_ebitda": 0.25},
     "rating_thresholds": [[0.15, "BUY"], [0.05, "ADD"], [-0.05, "REDUCE"]],
     "rating_floor": "SELL",

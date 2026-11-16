@@ -140,6 +140,26 @@ def _cagr(a: Optional[float], b: Optional[float], n: int) -> Optional[float]:
     return (b / a) ** (1 / n) - 1
 
 
+def revenue_cagr(p: "Peer", years: int = HISTORY_YEARS) -> Optional[float]:
+    """Revenue CAGR over the peer's last ``years`` fiscal years, from its yearly growth history; None unless all
+    ``years`` growth rates are reported."""
+    g = list((p.history or {}).get("sales_growth", {}).values())[-years:]
+    if len(g) < years or any(v is None or v <= -1 for v in g):
+        return None
+    prod = 1.0
+    for v in g:
+        prod *= 1 + v
+    return prod ** (1 / years) - 1
+
+
+def tukey_fences(vals: List[float], k: float = 1.5):
+    """(lower, upper) fences = quartile 1 - k x IQR, quartile 3 + k x IQR (Excel QUARTILE.INC); None below 2 values."""
+    if len(vals) < 2:
+        return None
+    q1, _, q3 = statistics.quantiles(sorted(vals), n=4, method="inclusive")
+    return q1 - k * (q3 - q1), q3 + k * (q3 - q1)
+
+
 def _last(vals: List[Optional[float]]) -> Optional[float]:
     for v in reversed(vals):
         if v is not None:

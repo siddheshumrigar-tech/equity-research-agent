@@ -72,7 +72,7 @@ def run_checks(fin, drivers, val, md, cfg: Optional[dict] = None, valuation_date
         if d.clamped:
             flags.append(Flag("DRIVER_CLAMPED", MEDIUM,
                               f"{d.label}: historical value {d.raw:.4f} was outside the allowed range and clamped to "
-                              f"{d.base:.4f}.", d.raw))
+                              f"{d.clamp_value if d.clamp_value is not None else d.base:.4f}.", d.raw))
     as_of = cfg.get("as_of")
     if as_of:
         age = (vdate - date.fromisoformat(as_of)).days

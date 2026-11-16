@@ -260,8 +260,9 @@ def write_drivers(wb, ctx: Ctx):
     ws = wb.create_sheet(S_DRV)
     pal, fin, n = ctx.palette, ctx.fin, ctx.n_act
     _title(ws, f"{fin.name} - Forecast Drivers & Valuation Inputs",
-           f"Drivers are {len(ctx.drivers.window_years)}-year averages of reported history "
-           f"(FY{ctx.drivers.window_years[0] % 100:02d}-FY{ctx.drivers.window_years[-1] % 100:02d}). "
+           f"History = {len(ctx.drivers.window_years)}-year figures "
+           f"(FY{ctx.drivers.window_years[0] % 100:02d}-FY{ctx.drivers.window_years[-1] % 100:02d}). Revenue growth "
+           "and EBITDA margin run from FY1 to long-run anchors (rows below the inputs). "
            "Blue cells are inputs you can edit; orange cells are sourced analyst inputs.", pal)
     ws.column_dimensions["A"].width = 46
     for c, w in zip("BCDEF", (12, 11, 11, 11, 11)):
@@ -285,30 +286,55 @@ def write_drivers(wb, ctx: Ctx):
     heads = ["Driver", "Historical", "Base", "Bull", "Bear", "Active"] + ctx.forecast.year_labels + ["Basis"]
     _head_row(ws, 6, heads, pal)
 
-    # input block row numbers first (glide formulas need the glide-years cell)
-    r_inputs0 = 7 + len(DRIVER_ORDER) + 2
-    glide_ref = f"Drivers!$C${r_inputs0 + 13}"
+    # row numbers first: driver rows, then the input block, then the long-run anchors
     r = 7
     for key in DRIVER_ORDER:
         ctx.drow[key] = r
         ctx.drv[key] = f"Drivers!$F${r}"
         r += 1
+    r_inputs0 = r + 2
+    inputs = _driver_inputs(ctx)
+    for j, (key, *_rest) in enumerate(inputs):
+        ctx.drv[key] = f"Drivers!$C${r_inputs0 + j}"
+    glide_ref = ctx.drv["glide"]
+    r_shares = r_inputs0 + len(inputs)
+    ctx.drv["shares"] = f"Drivers!$C${r_shares}"
+    arow = _anchor_rows(ctx, r_shares + 3)
     wc_rows = _layout(WC_KEYS)
     last_a = ctx.col(n - 1)
-    anchored = q_anchored(ctx)
+    drow = ctx.drow
+    path_cells = {"sales_growth": ("a_g_start", "a_g_scale"), "ebitda_margin": ("a_m_start", "a_m_scale")}
+    off_rows = {"sales_growth": ("+", "growth_offset", "-", "growth_offset"),
+                "ebitda_margin": ("+", "margin_offset", "-", "margin_offset"),
+                "capex_pct": ("*", "capex_bull", "*", "capex_bear")}
     for key in DRIVER_ORDER:
         d = ctx.drivers.items[key]
-        r = ctx.drow[key]
+        r = drow[key]
         fmt = F_PCT if d.unit == "pct" else '0.0'
         ws.cell(r, 1, d.label)
-        if d.historical is not None:
-            h = ws.cell(r, 2, d.historical)
+        hist = _history_formula(ctx, key)
+        if hist is not None:
+            h = ws.cell(r, 2, hist)
             h.number_format = fmt
             h.font = Font(color=GREY)
-        for j, v in enumerate((d.base, d.bull, d.bear), 3):
-            c = ws.cell(r, j, v)
-            c.number_format = fmt
-            c.font = Font(color=BLUE)
+        if key in path_cells:
+            base = f"=$C${arow['a_growth' if key == 'sales_growth' else 'a_margin']}"
+        else:
+            base = d.base
+        _put(ws, r, 3, base, fmt)
+        if key == "ronic_share":
+            _put(ws, r, 4, d.bull, fmt)
+            _put(ws, r, 5, d.bear, fmt)
+        elif key in off_rows:
+            o1, k1, o2, k2 = off_rows[key]
+            bull = f"=C{r}{o1}{ctx.drv[k1]}"
+            if key == "ebitda_margin":  # operating expenses stay >= 0: bull margin <= gross margin
+                bull = f"=MIN(C{r}{o1}{ctx.drv[k1]},1-$C${drow['cogs_pct']})"
+            _put(ws, r, 4, bull, fmt)
+            _put(ws, r, 5, f"=C{r}{o2}{ctx.drv[k2]}", fmt)
+        else:
+            _put(ws, r, 4, f"=C{r}", fmt)
+            _put(ws, r, 5, f"=C{r}", fmt)
         a = ws.cell(r, 6, f"=CHOOSE($C$4,C{r},D{r},E{r})")
         a.number_format = fmt
         a.font = Font(bold=True)
@@ -320,13 +346,14 @@ def write_drivers(wb, ctx: Ctx):
                 if ov is not None:
                     f = f"={ov.value}+($F${r}-$C${r})"
                 elif p is not None and t == 0:
-                    if key in Q_LINKS and anchored:
-                        v_ref, s_ref = (q_cell(x) for x in Q_LINKS[key])
-                    else:
-                        v_ref, s_ref = repr(p.start), repr(p.scale)
+                    v_ref, s_ref = (f"$C${arow[x]}" for x in path_cells[key])
                     f = f"={v_ref}+($F${r}-$C${r})*{s_ref}"
-                elif p is not None and p.years <= 1:
-                    f = f"=$F${r}"
+                elif p is not None:
+                    # straight line from the latest earlier pinned year (analyst input, else FY1) to the driver value
+                    t0 = max([k for k in ctx.drivers.overrides.get(key, {}) if k < t], default=0)
+                    pin = f"${get_column_letter(YEAR_COL0 + t0)}${r}"
+                    span = f"({ctx.drv['glide_to']}-1-{t0})"
+                    f = f"={pin}+($F${r}-{pin})*IF({span}<=0,1,MIN(1,({t}-{t0})/{span}))"
                 elif key in GLIDE_KEYS:
                     base0 = f"{q(S_WC)}!${last_a}${wc_rows[key]}"
                     f = f"={base0}+($F${r}-{base0})*MIN(1,{t + 1}/{glide_ref})"
@@ -342,8 +369,10 @@ def write_drivers(wb, ctx: Ctx):
         if key in GLIDE_KEYS:
             basis += f"; per-year values glide from FY{fin.years[-1] % 100:02d} actual"
         if key in ctx.drivers.paths:
-            basis += (f"; {ctx.drivers.paths[key].basis} ({S_Q} sheet), bull / bear offset on the unreported part "
-                      "only")
+            p = ctx.drivers.paths[key]
+            basis += (f"; {p.basis}" + (f" ({S_Q} sheet), bull / bear offset on the unreported part only"
+                                        if ctx.drivers.fy1 is not None else "")
+                      + "; straight line to the anchor (rows below)")
         if key in ctx.drivers.overrides:
             basis += "; analyst override in orange cells"
         ws.cell(r, basis_col, basis).font = Font(size=9, color=GREY)
@@ -351,14 +380,226 @@ def write_drivers(wb, ctx: Ctx):
     r = r_inputs0 - 1
     _section(ws, r, "Valuation & market inputs", pal, 6)
     r = r_inputs0
+    ai = ctx.analyst
+    ronic_ovr = ai.terminal_ronic if ai is not None and ai.terminal_ronic is not None else None
+    for key, label, value, fmt, note in inputs:
+        ws.cell(r, 1, label)
+        c = ws.cell(r, 3, value)
+        c.number_format = fmt
+        c.font = Font(color=BLUE)
+        if key in ("ronic_ovr", "g") and ai is not None and ((key == "g" and ai.terminal_growth is not None)
+                                                             or (key == "ronic_ovr" and ronic_ovr is not None)):
+            c.fill = _fill(OVERRIDE_FILL)
+        ws.cell(r, basis_col, note).font = Font(size=9, color=GREY)
+        assert ctx.drv[key] == f"Drivers!$C${r}", f"{key} cell moved"
+        r += 1
+    ws.cell(r, 1, "Shares outstanding (Cr) = market cap / price")
+    c = ws.cell(r, 3, f"={ctx.drv['mcap']}/{ctx.drv['price']}")
+    c.number_format = '#,##0.00'
+    r = _write_anchors(ws, ctx, arow, basis_col) + 2
+    if ctx.drivers.notes:
+        ws.cell(r, 1, "Notes").font = Font(bold=True)
+        for note in ctx.drivers.notes:
+            r += 1
+            ws.cell(r, 1, note).font = Font(size=9, color=GREY)
+    ws.freeze_panes = "B7"
+    ws.sheet_view.showGridLines = False
+
+
+def _history_formula(ctx: Ctx, key: str) -> Optional[str]:
+    """The Drivers 'Historical' cell as a formula over the statement rows, term by term as in ``build_drivers``."""
+    fin, d = ctx.fin, ctx.drivers
+    L, n, c = fin.lines, fin.n, ctx.col
+    if d.items[key].historical is None:
+        return None
+    w = len(d.window_years)
+    idx = list(range(n - w, n))
+    cell = lambda sheet, k_, i: f"{q(sheet)}!{c(i)}{ctx.r(sheet, k_)}"
+    sales = lambda i: cell(S_IS, "sales", i)
+    s = L["sales"]
+    terms: List[str] = []
+    if key == "sales_growth":
+        k0 = n - 1 - w
+        return f"=({sales(n - 1)}/{sales(k0)})^(1/{w})-1"
+    if key == "cogs_pct":
+        terms = [f"{cell(S_IS, 'cogs', k)}/{sales(k)}" for k in idx if s[k]]
+    elif key == "ebitda_margin":
+        terms = [f"{cell(S_IS, 'ebitda', k)}/{sales(k)}" for k in idx if s[k]]
+    elif key == "other_income_pct":
+        terms = [f"({cell(S_IS, 'other_income', k)}-{cell(S_IS, 'exceptional_items', k)})/{sales(k)}"
+                 for k in idx if s[k]]
+    elif key == "interest_rate":
+        b = L["borrowings"]
+        for k in idx:
+            avg_b = (b[k] + b[k - 1]) / 2 if k > 0 else b[k]
+            if avg_b > 1:
+                den = (f"(({cell(S_BS, 'borrowings', k)}+{cell(S_BS, 'borrowings', k - 1)})/2)" if k > 0
+                       else cell(S_BS, "borrowings", k))
+                terms.append(f"{cell(S_IS, 'interest', k)}/{den}")
+    elif key == "dep_rate":
+        gross = d.dep_basis == "gross"
+        base = fin.gross_block if gross else L["fixed_assets"]
+        bkey = "gross_block" if gross else "closing_net"
+        terms = [f"{cell(S_PPE, 'depreciation', k)}/{cell(S_PPE, bkey, k - 1)}" for k in idx if k > 0 and base[k - 1] > 0]
+    elif key == "tax_rate":
+        for k in idx:
+            if L["pbt"][k] - L["exceptional_items"][k] > 0:
+                adj = f"({cell(S_IS, 'pbt', k)}-{cell(S_IS, 'exceptional_items', k)})"
+                terms.append(f"({adj}-{cell(S_IS, 'adjusted_pat', k)})/{adj}")
+    elif key == "minority_pct":
+        terms = [f"-{cell(S_IS, 'minority_share', k)}/{cell(S_IS, 'net_profit', k)}" for k in idx
+                 if L["net_profit"][k] > 0]
+    elif key == "capex_pct":
+        terms = [f"{cell(S_PPE, 'capex', k)}/{sales(k)}" for k in idx if s[k]]
+    elif key == "dso":
+        terms = [f"{cell(S_WC, 'receivables', k)}/{sales(k)}*365" for k in idx if s[k]]
+    elif key == "dio":
+        terms = [f"{cell(S_WC, 'inventory', k)}/{cell(S_IS, 'cogs', k)}*365" for k in idx if L["cogs"][k] > 0]
+    elif key == "dpo":
+        if d.dpo_basis == "cogs":
+            terms = [f"{cell(S_WC, 'trade_payables', k)}/{cell(S_IS, 'cogs', k)}*365" for k in idx if L["cogs"][k] > 0]
+        else:
+            terms = [f"{cell(S_WC, 'trade_payables', k)}/({cell(S_IS, 'cogs', k)}+{cell(S_IS, 'opex', k)})*365"
+                     for k in idx if L["expenses"][k] > 0]
+    elif key == "dividend_payout":
+        terms = [cell(S_IS, "dividend_payout", k) for k in idx]
+    elif key in ("other_ca_pct", "other_liab_pct"):
+        row = "other_ca" if key == "other_ca_pct" else "other_liab"
+        return f"={cell(S_WC, row, n - 1)}/{sales(n - 1)}"
+    return f"=AVERAGE({','.join(terms)})" if terms else None
+
+
+ANCHOR_KEYS = ["a_co_cagr", "a_peer_med", "a_avg", "a_floor", "a_cap", "a_growth", "a_margin_med", "a_margin",
+               "a_g_start", "a_m_start", "a_g_scale", "a_m_scale"]
+
+
+def _anchor_rows(ctx: Ctx, start: int) -> Dict[str, int]:
+    """Row numbers of the long-run anchor block (section title on ``start``) and its peer table."""
+    a = ctx.drivers.anchors
+    rows = {"h_anchor": start}
+    for j, k in enumerate(ANCHOR_KEYS, start + 1):
+        rows[k] = j
+    r = rows[ANCHOR_KEYS[-1]] + 2
+    rows["h_peers"] = r
+    for j, _sym in enumerate(a.peer_cagrs):
+        rows[f"peer_{j}"] = r + 1 + j
+    r += 1 + len(a.peer_cagrs)
+    if a.fences is not None:
+        for k in ("a_k", "a_q1", "a_q3", "a_lo", "a_hi"):
+            rows[k] = r
+            r += 1
+    rows["method"] = r + 1
+    return rows
+
+
+def _write_anchors(ws, ctx: Ctx, R: Dict[str, int], basis_col: int) -> int:
+    """Long-run anchors for revenue growth and EBITDA margin, and the FY1 start of each path; returns the last row."""
+    from .drivers import PATH_CLAMPS
+
+    fin, d, pal = ctx.fin, ctx.drivers, ctx.palette
+    a = d.anchors
+    n, c = fin.n, ctx.col
+    sr, mr = ctx.r(S_IS, "sales"), ctx.r(S_IS, "ebitda_margin")
+    fy_lr = f"FY{(fin.years[-1] + a.glide_to) % 100:02d}E"
+    fy1 = ctx.forecast.year_labels[0]
+    _section(ws, R["h_anchor"], f"Long-run anchors: revenue growth and EBITDA margin reach them in {fy_lr}", pal, 6)
+    C = lambda k: f"$C${R[k]}"
+    y0 = lambda i: f"FY{fin.years[i] % 100:02d}"
+    span = a.company_span
+    co = (f"=({q(S_IS)}!${c(n - 1)}${sr}/{q(S_IS)}!${c(n - 1 - span)}${sr})^(1/{span})-1"
+          if a.company_cagr is not None else '="n/a"')
+    peer_rows = [R[f"peer_{j}"] for j in range(len(a.peer_cagrs))]
+    if a.fences is not None and peer_rows:
+        rng = f"D{peer_rows[0]}:D{peer_rows[-1]}"
+        pmed = f'=IF(COUNT({rng})>=2,MEDIAN({rng}),"n/a")'
+    else:
+        pmed = '="n/a"'
+    fallback = repr(a.average) if a.company_cagr is None and a.peer_median is None else "0"
+    avg = (f"=IF(ISNUMBER({C('a_peer_med')}),IF(ISNUMBER({C('a_co_cagr')}),AVERAGE({C('a_co_cagr')},"
+           f"{C('a_peer_med')}),{C('a_peer_med')}),IF(ISNUMBER({C('a_co_cagr')}),{C('a_co_cagr')},{fallback}))")
+    ms = a.margin_span
+    cogs = f"$C${ctx.drow['cogs_pct']}"
+    anchored = q_anchored(ctx)
+
+    def start(key, q_key, hist_row):
+        lo, hi = PATH_CLAMPS[key]
+        if anchored:
+            return f"={q_cell(q_key)}"
+        if d.fy1 is not None:  # anchored in Python but not on the sheet (should not happen): the value itself
+            return repr(d.paths[key].start)
+        clamp = (f"MIN(MAX($B${hist_row},{lo}),{hi})" if d.items[key].historical is not None
+                 else repr(d.items[key].clamp_value))
+        return f"=MIN({clamp},1-{cogs})" if key == "ebitda_margin" else f"={clamp}"
+
+    def scale(key, q_key):
+        if anchored:
+            return f"={q_cell(q_key)}"
+        return repr(d.paths[key].scale) if d.fy1 is not None else 1
+
+    src = "Quarterly sheet" if anchored else "3-yr figure, clamped (no quarter of the year reported)"
+    rows = [
+        ("a_co_cagr", f"Revenue CAGR, company, {y0(n - 1 - span)}-{y0(n - 1)} ({span} years)", co, F_PCT, ""),
+        ("a_peer_med", f"Revenue CAGR, peers, {a.peer_years} years: median after Tukey trimming (table below)", pmed,
+         F_PCT, "Needs at least two peers inside the fences"),
+        ("a_avg", "Average of the two (the company alone when there is no peer median)", avg, F_PCT, ""),
+        ("a_floor", "Floor: terminal growth", f"={ctx.drv['g']}", F_PCT, ""),
+        ("a_cap", "Cap", f"={ctx.drv['growth_cap']}", F_PCT, ""),
+        ("a_growth", f"Revenue growth anchor ({fy_lr}) = MIN(MAX(average, floor), cap) -> Base",
+         f"=MIN(MAX({C('a_avg')},{C('a_floor')}),{C('a_cap')})", F_PCT, ""),
+        ("a_margin_med", f"EBITDA margin, company median {y0(n - ms)}-{y0(n - 1)} ({ms} years)",
+         f"=MEDIAN({q(S_IS)}!{c(n - ms)}{mr}:{c(n - 1)}{mr})", F_PCT, ""),
+        ("a_margin", f"EBITDA margin anchor ({fy_lr}), capped at the gross margin (1 - COGS) -> Base",
+         f"=MIN({C('a_margin_med')},1-{cogs})", F_PCT, ""),
+        ("a_g_start", f"{fy1} revenue growth (path start, base case)",
+         start("sales_growth", "fy1_growth", ctx.drow["sales_growth"]), F_PCT, src),
+        ("a_m_start", f"{fy1} EBITDA margin (path start, base case)",
+         start("ebitda_margin", "fy1_margin", ctx.drow["ebitda_margin"]), F_PCT, src),
+        ("a_g_scale", f"Share of the bull / bear growth offset applied in {fy1}", scale("sales_growth", "growth_scale"),
+         '0.000', "Unreported part of the year" if anchored else "Whole year"),
+        ("a_m_scale", f"Share of the bull / bear margin offset applied in {fy1}", scale("ebitda_margin", "margin_scale"),
+         '0.000', "Unreported part of the year" if anchored else "Whole year"),
+    ]
+    for key, label, v, fmt, note in rows:
+        ws.cell(R[key], 1, label).font = Font(bold=key in ("a_growth", "a_margin"))
+        _put(ws, R[key], 3, v, fmt, bold=key in ("a_growth", "a_margin"))
+        if note:
+            ws.cell(R[key], basis_col, note).font = Font(size=9, color=GREY)
+    _head_row(ws, R["h_peers"], [f"Peer revenue CAGR, {a.peer_years} years", "", "CAGR", "In median"], pal)
+    for j, (sym, v) in enumerate(a.peer_cagrs.items()):
+        r = R[f"peer_{j}"]
+        ws.cell(r, 1, sym)
+        _put(ws, r, 3, v, F_PCT)
+        if a.fences is not None:
+            _put(ws, r, 4, f'=IF(AND(C{r}>={C("a_lo")},C{r}<={C("a_hi")}),C{r},"excluded")', F_PCT)
+    if not a.peer_cagrs:
+        ws.cell(R["h_peers"] + 1, 1, "No peer reports every yearly growth rate.").font = Font(size=9, color=GREY)
+    if a.fences is not None:
+        rng = f"C{peer_rows[0]}:C{peer_rows[-1]}"
+        for key, label, v, fmt in (
+                ("a_k", "Tukey multiple of the interquartile range", a.iqr_k, '0.0'),
+                ("a_q1", "Quartile 1", f"=QUARTILE({rng},1)", F_PCT),
+                ("a_q3", "Quartile 3", f"=QUARTILE({rng},3)", F_PCT),
+                ("a_lo", "Lower fence = Q1 - k x (Q3 - Q1)", f"={C('a_q1')}-{C('a_k')}*({C('a_q3')}-{C('a_q1')})", F_PCT),
+                ("a_hi", "Upper fence = Q3 + k x (Q3 - Q1)", f"={C('a_q3')}+{C('a_k')}*({C('a_q3')}-{C('a_q1')})", F_PCT)):
+            ws.cell(R[key], 1, label)
+            _put(ws, R[key], 3, v, fmt)
+    m = ws.cell(R["method"], 1, ctx.cfg["anchors"].get("method", ""))
+    m.font = Font(size=9, color=GREY)
+    return R["method"]
+
+
+def _driver_inputs(ctx: Ctx) -> list:
+    """(key, label, value, number format, note) for the valuation, market and scenario inputs on the Drivers sheet."""
     cfg, val, ai = ctx.cfg, ctx.val, ctx.analyst
     w = cfg["target_weights"]
+    sc, an = cfg["scenarios"], cfg["anchors"]
+    capex_mult = sc.get("capex_mult", {"bull": 1.0, "bear": 1.0})
     g_input = ai.terminal_growth if ai is not None and ai.terminal_growth is not None else cfg["terminal_growth"]
     g_note = ("Analyst input: " + ai._terminal_src) if ai is not None and ai.terminal_growth is not None \
         else cfg.get("terminal_growth_source", "")
     ronic_ovr = ai.terminal_ronic if ai is not None and ai.terminal_ronic is not None else None
     beta_note = val.beta_source + (f" (raw regression beta {val.beta_raw:.2f})" if val.beta_raw is not None else "")
-    inputs = [
+    return [
         ("rf", "Risk-free rate (INR)", cfg["risk_free_rate"], F_PCT, cfg.get("risk_free_source", "")),
         ("erp", "Equity risk premium (India)", cfg["equity_risk_premium"], F_PCT, cfg.get("equity_risk_premium_source", "")),
         ("beta", "Beta (Blume-adjusted regression vs Nifty 50)", val.beta, '0.00', beta_note),
@@ -380,31 +621,19 @@ def write_drivers(wb, ctx: Ctx):
          (f"{ctx.snapshot.price_source}; price date {ctx.snapshot.price_date}" if ctx.snapshot is not None
           else f"Screener.in price, fetched {ctx.fin.fetched_at}")),
         ("mcap", "Market capitalisation (₹ Cr)", ctx.fin.market_cap, F_NUM, "Screener.in"),
+        ("growth_offset", "Scenario offset: revenue growth (bull +, bear -)", sc.get("growth_offset", 0.03), F_PCT,
+         "config/market.json scenarios"),
+        ("margin_offset", "Scenario offset: EBITDA margin (bull +, bear -)", sc.get("margin_offset", 0.015), F_PCT,
+         "config/market.json scenarios"),
+        ("capex_bull", "Scenario multiple: capex % of revenue, bull", capex_mult.get("bull", 1.0), '0.00',
+         "config/market.json scenarios"),
+        ("capex_bear", "Scenario multiple: capex % of revenue, bear", capex_mult.get("bear", 1.0), '0.00',
+         "config/market.json scenarios"),
+        ("glide_to", "Revenue growth and EBITDA margin reach the long-run anchor in forecast year",
+         int(an["glide_to_year"]), '0', "Straight line from FY1; config/market.json anchors"),
+        ("growth_cap", "Cap on the long-run revenue growth anchor", float(an["growth_cap"]), F_PCT,
+         "config/market.json anchors"),
     ]
-    for key, label, value, fmt, note in inputs:
-        ws.cell(r, 1, label)
-        c = ws.cell(r, 3, value)
-        c.number_format = fmt
-        c.font = Font(color=BLUE)
-        if key in ("ronic_ovr", "g") and ai is not None and ((key == "g" and ai.terminal_growth is not None)
-                                                             or (key == "ronic_ovr" and ronic_ovr is not None)):
-            c.fill = _fill(OVERRIDE_FILL)
-        ws.cell(r, basis_col, note).font = Font(size=9, color=GREY)
-        ctx.drv[key] = f"Drivers!$C${r}"
-        r += 1
-    assert ctx.drv["glide"] == glide_ref.replace("Drivers!", "Drivers!"), "glide cell moved"
-    ws.cell(r, 1, "Shares outstanding (Cr) = market cap / price")
-    c = ws.cell(r, 3, f"={ctx.drv['mcap']}/{ctx.drv['price']}")
-    c.number_format = '#,##0.00'
-    ctx.drv["shares"] = f"Drivers!$C${r}"
-    r += 2
-    if ctx.drivers.notes:
-        ws.cell(r, 1, "Notes").font = Font(bold=True)
-        for note in ctx.drivers.notes:
-            r += 1
-            ws.cell(r, 1, note).font = Font(size=9, color=GREY)
-    ws.freeze_panes = "B7"
-    ws.sheet_view.showGridLines = False
 
 
 # --------------------------------------------------------------------------- #
@@ -493,9 +722,7 @@ Q_BLOCK0 = Q_ROWS["net_profit_yoy"] + 3  # first row of the FY1 block (section t
 Q_BLOCK = ["n_reported", "ytd_sales", "prior_sales", "ytd_growth", "ytd_ebitda", "ytd_margin", "remaining_ly",
            "remaining_sales", "remaining_ebitda", "fy1_sales", "fy1_ebitda", "fy0_sales", "fy0_check", "fy1_growth",
            "fy1_margin", "growth_scale", "margin_scale", "ttm_sales", "fy1_vs_ttm"]
-Q_BROWS = {k: Q_BLOCK0 + j for j, k in enumerate(Q_BLOCK)}
-# driver -> (Quarterly cell with the FY1 value, Quarterly cell with the share of a scenario offset applied in FY1)
-Q_LINKS = {"sales_growth": ("fy1_growth", "growth_scale"), "ebitda_margin": ("fy1_margin", "margin_scale")}
+Q_BROWS = {k: Q_BLOCK0 + j for j, k in enumerate(Q_BLOCK)}  # Drivers FY1 path starts link to fy1_growth / fy1_margin
 
 
 def q_cell(key: str) -> str:
@@ -1535,7 +1762,8 @@ def write_scenarios(wb, ctx: Ctx):
     for col in "BCDEF":
         ws.column_dimensions[col].width = 14
     _head_row(ws, 4, ["", "Bull", "Base", "Bear", "Live (Drivers!C4)"], pal)
-    labels = {"sales_growth": ("Revenue growth (driver)", F_PCT), "ebitda_margin": ("EBITDA margin (driver)", F_PCT),
+    labels = {"sales_growth": ("Revenue growth, long run (driver)", F_PCT),
+              "ebitda_margin": ("EBITDA margin, long run (driver)", F_PCT),
               "capex_pct": ("Capex % of revenue (driver)", F_PCT), "ronic": ("Terminal RONIC", F_PCT),
               "dcf_value": ("DCF value today (₹)", F_RS), "dcf_value_12m": ("DCF value, 12 months (₹)", F_RS),
               "pe_value": ("P/E value (₹)", F_RS), "ev_ebitda_value": ("EV/EBITDA value (₹)", F_RS),
