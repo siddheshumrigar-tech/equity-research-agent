@@ -30,7 +30,7 @@ from .drivers import DRIVER_ORDER, GLIDE_KEYS, YEAR_DRIVERS, Drivers
 from .financials import CompanyFinancials, cost_of_revenue_label, opex_label
 from .market_data import MarketData
 from .model_engine import Forecast
-from .valuation import G_STEPS, WACC_STEPS, Valuation, fy1_end_date
+from .valuation import EPS_STEPS, G_STEPS, PE_STEPS, WACC_STEPS, Valuation, fy1_end_date
 
 S_COVER, S_DASH, S_DRV, S_CB = "Cover Page", "Dashboard", "Drivers", "Cost Breakdown"
 S_IS, S_PPE, S_WC, S_CF, S_BS = "Income Statement", "PP&E Schedule", "Working Capital", "Cash Flow", "Balance Sheet"
@@ -311,7 +311,13 @@ def write_drivers(wb, ctx: Ctx):
     glide_ref = ctx.drv["glide"]
     r_shares = r_inputs0 + len(inputs)
     ctx.drv["shares"] = f"Drivers!$C${r_shares}"
-    arow = _anchor_rows(ctx, r_shares + 3)
+    r_sc0 = r_shares + 3  # scenario valuation inputs (section title on r_sc0)
+    for j, key in enumerate(SC_KEYS, r_sc0 + 1):
+        ctx.drow[key] = j
+    for key, ref in (("wacc_off", "sc_wacc"), ("g_off", "sc_g"), ("pe_mult", "sc_pe"), ("ev_mult", "sc_ev")):
+        ctx.drv[key] = f"Drivers!$F${ctx.drow[ref]}"
+    ctx.drv["g_rf_margin"] = f"Drivers!$C${ctx.drow['sc_g_margin']}"
+    arow = _anchor_rows(ctx, r_sc0 + len(SC_KEYS) + 3)
     wc_rows = _layout(WC_KEYS)
     last_a = ctx.col(n - 1)
     drow = ctx.drow
@@ -420,6 +426,7 @@ def write_drivers(wb, ctx: Ctx):
         ws.cell(r, 1, "Shares outstanding (Cr) = market cap / price")
         c = ws.cell(r, 3, f"={ctx.drv['mcap']}/{ctx.drv['price']}")
     c.number_format = '#,##0.00'
+    _write_scenario_inputs(ws, ctx, r_sc0, basis_col)
     r = _write_anchors(ws, ctx, arow, basis_col) + 2
     if ctx.drivers.notes:
         ws.cell(r, 1, "Notes").font = Font(bold=True)
@@ -428,6 +435,52 @@ def write_drivers(wb, ctx: Ctx):
             ws.cell(r, 1, note).font = Font(size=9, color=GREY)
     ws.freeze_panes = "B7"
     ws.sheet_view.showGridLines = False
+
+
+SC_KEYS = ["sc_head", "sc_wacc", "sc_g", "sc_g_margin", "sc_pe", "sc_ev"]
+
+
+def _write_scenario_inputs(ws, ctx: Ctx, r0: int, basis_col: int):
+    """Scenario valuation inputs: base / bull / bear and the active value (CHOOSE on C4). The P/E and EV/EBITDA rows
+    are filled by ``_link_scenario_multiples`` once the Valuation Summary and Peers rows exist."""
+    pal, sc, R = ctx.palette, ctx.cfg["scenarios"], ctx.drow
+    _section(ws, r0, "Scenario valuation inputs (Active = CHOOSE($C$4, base, bull, bear))", pal, 6)
+    _head_row(ws, R["sc_head"], ["Input", "", "Base", "Bull", "Bear", "Active"], pal)
+    wo, go = sc.get("wacc_offset", {}), sc.get("terminal_growth_offset", {})
+    rows = [("sc_wacc", "WACC offset (added to the CAPM WACC)", 0.0, wo.get("bull", 0.0), wo.get("bear", 0.0), F_PCT,
+             "config/market.json scenarios.wacc_offset"),
+            ("sc_g", "Terminal growth offset (bull capped below the risk-free rate, CAPM & WACC sheet)", 0.0,
+             go.get("bull", 0.0), go.get("bear", 0.0), F_PCT, "config/market.json scenarios.terminal_growth_offset"),
+            ("sc_pe", "P/E multiple (x): base / bull / bear (Valuation Summary)", None, None, None, F_X1,
+             "Base = current + reversion share x (median - current); bear = MIN(current, base - 1 SD); "
+             "bull = MAX(current, base + 1 SD)"),
+            ("sc_ev", "Peer EV/EBITDA (x): median / 75th / 25th percentile (Peers)", None, None, None, F_X1,
+             "Tukey-trimmed peer set (Peers sheet)")]
+    for key, lab, b, u, e, fmt, note in rows:
+        r = R[key]
+        ws.cell(r, 1, lab)
+        for col, val in ((3, b), (4, u), (5, e)):
+            if val is not None:
+                _put(ws, r, col, val, fmt, color=BLUE if col > 3 else BLACK)
+        a = ws.cell(r, 6, f"=CHOOSE($C$4,C{r},D{r},E{r})")
+        a.number_format = fmt
+        a.font = Font(bold=True)
+        ws.cell(r, basis_col, note).font = Font(size=9, color=GREY)
+    r = R["sc_g_margin"]
+    ws.cell(r, 1, "A higher terminal growth stays this far below the risk-free rate")
+    _put(ws, r, 3, float(sc.get("terminal_growth_rf_margin", 0.0025)), '0.00%', color=BLUE)
+    ws.cell(r, basis_col, "config/market.json scenarios.terminal_growth_rf_margin; never below the base case").font = \
+        Font(size=9, color=GREY)
+
+
+def _link_scenario_multiples(wb, ctx: Ctx):
+    ws, R, V = wb[S_DRV], ctx.drow, ctx.rows[S_VAL]
+    vs = lambda k: f"={q(S_VAL)}!$C${V[k]}"
+    for col, key in ((3, "pe_base"), (4, "pe_bull"), (5, "pe_bear")):
+        _put(ws, R["sc_pe"], col, vs(key), F_X1)
+    med = ctx.refs["peer_ev_ebitda"]
+    for col, ref in ((3, med), (4, ctx.refs.get("peer_p75", med)), (5, ctx.refs.get("peer_p25", med))):
+        _put(ws, R["sc_ev"], col, f"={ref}", F_X1)
 
 
 def _history_formula(ctx: Ctx, key: str) -> Optional[str]:
@@ -1353,7 +1406,7 @@ def write_balance_sheet(wb, ctx: Ctx):
 # CAPM & WACC
 # --------------------------------------------------------------------------- #
 WACC_ROWS = {"rf": 5, "beta": 6, "erp": 7, "ke": 8, "kd_pre": 9, "tax": 10, "kd_post": 11, "e": 12, "d": 13,
-             "we": 14, "wd": 15, "wacc": 16, "g": 17}
+             "we": 14, "wd": 15, "wacc_base": 16, "g_base": 17, "wacc_off": 18, "wacc": 19, "g_off": 20, "g": 21}
 
 
 def write_wacc(wb, ctx: Ctx):
@@ -1380,15 +1433,22 @@ def write_wacc(wb, ctx: Ctx):
         ("d", "Debt (borrowings incl. leases, ₹ Cr)", f"={q(S_BS)}!${last}${bs_b}", F_NUM, f"FY{ctx.fin.years[-1] % 100:02d} balance sheet"),
         ("we", "Weight of equity", "=C12/(C12+C13)", F_PCT, ""),
         ("wd", "Weight of debt", "=C13/(C12+C13)", F_PCT, ""),
-        ("wacc", "WACC", "=C8*C14+C11*C15", F_PCT, ""),
-        ("g", "Terminal growth (capped at WACC - 1%)", f"=MIN({D['g']},C16-0.01)", F_PCT, ""),
+        ("wacc_base", "WACC, base case", "=C8*C14+C11*C15", F_PCT, ""),
+        ("g_base", "Terminal growth, base case (capped at WACC - 1%)", f"=MIN({D['g']},C16-0.01)", F_PCT, ""),
+        ("wacc_off", "Scenario offset: WACC (Drivers, active scenario)", f"={D['wacc_off']}", F_PCT, ""),
+        ("wacc", "WACC used (active scenario)", "=C16+C18", F_PCT, "Ke for the 12-month roll-forward is unchanged"),
+        ("g_off", "Scenario offset: terminal growth (Drivers, active scenario)", f"={D['g_off']}", F_PCT, ""),
+        ("g", "Terminal growth used = base + offset (a higher g stays below the risk-free rate, never below base); "
+              "at most WACC used - 1%",
+         f"=MIN(IF(C20>0,MAX(C17,MIN(C17+C20,C5-{D['g_rf_margin']})),C17+C20),C19-0.01)", F_PCT,
+         "Margin below the risk-free rate: Drivers scenario inputs"),
     ]
     for key, label, f, fmt, note in rows:
         r = R[key]
-        ws.cell(r, 1, label).font = Font(bold=key in ("ke", "wacc"))
+        ws.cell(r, 1, label).font = Font(bold=key in ("ke", "wacc", "g"))
         cell = ws.cell(r, 3, f)
         cell.number_format = fmt
-        cell.font = Font(bold=key in ("ke", "wacc"))
+        cell.font = Font(bold=key in ("ke", "wacc", "g"))
         ws.cell(r, 4, note).font = Font(size=9, color=GREY)
     ws.sheet_view.showGridLines = False
 
@@ -1908,8 +1968,7 @@ def write_valuation_summary(wb, ctx: Ctx):
         ("ntm_eps", f"NTM EPS (₹) = weight x {ctx.forecast.year_labels[0]} + (1 - weight) x {ctx.forecast.year_labels[1]}",
          f"=({w_}*{q(S_IS)}!{first_fc}{is_r['profit_attributable']}+(1-{w_})*{q(S_IS)}!{second_fc}{is_r['profit_attributable']})/{shares}",
          F_EPS),
-        ("pe_active", "P/E used, active scenario (x) = CHOOSE(Drivers scenario, base, bull, bear)",
-         "=CHOOSE(Drivers!$C$4,C{base},C{bull},C{bear})", F_X1),
+        ("pe_active", "P/E used, active scenario (x) (Drivers scenario inputs)", f"={D['pe_mult']}", F_X1),
         ("pe_value", "P/E value per share (₹) = P/E used x NTM EPS", None, F_RS),
         ("pe_low", "P/E value, bear multiple (₹)", None, F_RS),
         ("pe_high", "P/E value, bull multiple (₹)", None, F_RS),
@@ -1940,9 +1999,8 @@ def write_valuation_summary(wb, ctx: Ctx):
               f"-{q(S_DCF)}!$C${dcf['minority']}")
     ev_rows = [
         ("peer_mult", "Peer median EV/EBITDA (x), Tukey-trimmed (Peers)", f"={ctx.refs['peer_ev_ebitda']}", F_X1),
-        ("peer_active", "EV/EBITDA used, active scenario (x) = CHOOSE(Drivers scenario, median, 75th pct., 25th pct.)",
-         (f"=CHOOSE(Drivers!$C$4,{ctx.refs['peer_ev_ebitda']},{ctx.refs['peer_p75']},{ctx.refs['peer_p25']})"
-          if "peer_p25" in ctx.refs else f"={ctx.refs['peer_ev_ebitda']}"), F_X1),
+        ("peer_active", "EV/EBITDA used, active scenario (x) (Drivers scenario inputs: median, 75th pct., 25th pct.)",
+         f"={D['ev_mult']}", F_X1),
         ("ev_guard", "Multi-segment guard: 1 = segments in different industries, no sourced SOTP and Screener's "
                      "peers (EV/EBITDA weight 0)", 1 if v.ev_weight_zeroed else 0, '0'),
         ("ntm_ebitda", "NTM EBITDA (₹ Cr)",
@@ -2048,6 +2106,7 @@ def write_valuation_summary(wb, ctx: Ctx):
         ws.cell(R[key], 1).fill = _fill(pal.light)
     th = ", ".join(f"{lab} >= {t:+.0%}" for t, lab in ctx.cfg["rating_thresholds"]) + f", else {ctx.cfg.get('rating_floor', 'SELL')}"
     ws.cell(R["rating"], 9, f"Rating on expected total return: {th}").font = Font(size=9, color=GREY)
+    _write_target_sensitivity(ws, ctx, R, mrows, sotp_ref, r + 1)
     ctx.rows[S_VAL] = R
     ctx.refs.update({"target": f"{q(S_VAL)}!$C${R['target']}", "rating": f"{q(S_VAL)}!$C${R['rating']}",
                      "upside": f"{q(S_VAL)}!$C${R['upside']}", "etr": f"{q(S_VAL)}!$C${R['etr']}",
@@ -2056,26 +2115,84 @@ def write_valuation_summary(wb, ctx: Ctx):
     ws.sheet_view.showGridLines = False
 
 
+def _write_target_sensitivity(ws, ctx: Ctx, R: Dict[str, int], mrows: Dict[str, int], sotp_ref: str, r: int):
+    """Target price grids as live formulas: WACC x g (DCF grid on the DCF sheet, rolled forward 12 months) and P/E
+    multiple x NTM EPS. Only that method's value changes; the other contributions and the weights are kept."""
+    pal, v, dcf = ctx.palette, ctx.val, DCF_ROWS
+    _section(ws, r, "6. Target price sensitivity (₹, live; a sourced SOTP replaces every cell)", pal, 8)
+    sotp_on = f"$C${R['sotp_on']}"
+    contrib = lambda k: f"$E${mrows[k]}"
+    wt = lambda k: f"$D${mrows[k]}"
+    roll = f"(1+{q(S_DCF)}!$C${dcf['ke']}-{q(S_DCF)}!$C${dcf['div_yield']})"
+    r += 1
+    R["tg_head"] = r
+    ws.cell(r, 1, "Target: WACC (rows) \\ terminal growth (columns)").font = Font(bold=True)
+    h = dcf["sens_head"]
+    for j in range(len(G_STEPS)):
+        cell = ws.cell(r, 2 + j, f"={q(S_DCF)}!{get_column_letter(2 + j)}${h}")
+        cell.number_format = F_PCT
+        cell.font = Font(bold=True, color=pal.text_on_dark)
+        cell.fill = _fill(pal.dark)
+    for i in range(len(WACC_STEPS)):
+        rr = r + 1 + i
+        _put(ws, rr, 1, f"={q(S_DCF)}!$A${h + 1 + i}", F_PCT, bold=True)
+        for j in range(len(G_STEPS)):
+            x = f"{q(S_DCF)}!{get_column_letter(2 + j)}{h + 1 + i}"
+            f = (f'=IF({sotp_on}=1,{sotp_ref},IF(ISNUMBER({x}),{contrib("pe")}+{contrib("ev")}+{wt("dcf")}*{x}*{roll},'
+                 f'"n/a"))')
+            _put(ws, rr, 2 + j, f, '#,##0', bold=i == 2 and j == 2)
+    ws.cell(r, 9, "DCF value per share at each WACC / g (DCF sheet grid) x (1 + Ke - dividend yield), times the DCF "
+                  "weight used, plus the P/E and EV/EBITDA contributions").font = Font(size=9, color=GREY)
+    r += 1 + len(WACC_STEPS) + 1
+    R["tp_head"] = r
+    if not v.target_grid_pe_eps:
+        ws.cell(r, 1, "Target: P/E x NTM EPS not shown (no P/E value).").font = Font(size=9, color=GREY)
+        return
+    ws.cell(r, 1, "Target: P/E multiple (rows) \\ NTM EPS (columns)").font = Font(bold=True)
+    for j, s in enumerate(EPS_STEPS):
+        cell = ws.cell(r, 2 + j, f"=$C${R['ntm_eps']}*(1+({s}))")
+        cell.number_format = F_EPS
+        cell.font = Font(bold=True, color=pal.text_on_dark)
+        cell.fill = _fill(pal.dark)
+    for i, s in enumerate(PE_STEPS):
+        rr = r + 1 + i
+        _put(ws, rr, 1, f"=$C${R['pe_active']}*(1+({s}))", F_X1, bold=True)
+        for j in range(len(EPS_STEPS)):
+            f = (f"=IF({sotp_on}=1,{sotp_ref},{contrib('dcf')}+{contrib('ev')}+{wt('pe')}*$A{rr}"
+                 f"*{get_column_letter(2 + j)}${r})")
+            _put(ws, rr, 2 + j, f, '#,##0', bold=i == 2 and j == 2)
+    ws.cell(r, 9, "P/E used x (1 + step) times NTM EPS x (1 + step), times the P/E weight used, plus the DCF and "
+                  "EV/EBITDA contributions").font = Font(size=9, color=GREY)
+
+
 # --------------------------------------------------------------------------- #
 # Scenarios
 # --------------------------------------------------------------------------- #
-SCEN_ROWS = ["sales_growth", "ebitda_margin", "capex_pct", "ronic", "dcf_value", "dcf_value_12m", "pe_value",
-             "ev_ebitda_value", "target", "expected_total_return", "probability"]
+SCEN_ROWS = ["sales_growth", "ebitda_margin", "capex_pct", "ronic", "wacc", "terminal_growth", "dcf_value",
+             "dcf_value_12m", "pe_value", "ev_ebitda_value", "target", "expected_total_return", "probability"]
+SCEN_INDEX = {"base": 1, "bull": 2, "bear": 3}  # Drivers!C4
 
 
 def write_scenarios(wb, ctx: Ctx):
+    """Bull / base / bear and the reverse-DCF grid as a snapshot at build, with live stale checks. Excel data tables
+    would recompute them, but LibreOffice (the only engine available to verify the workbook) evaluates data tables
+    only one dependency level deep, so stored values are kept, per the plan."""
     ws = wb.create_sheet(S_SCEN)
     pal, v, D = ctx.palette, ctx.val, ctx.drv
+    build_idx = SCEN_INDEX.get(ctx.forecast.scenario, 1)
     _title(ws, f"{ctx.fin.name} - Bull / Base / Bear",
-           "Columns B-D are stored results of the Python engine for each scenario (values). Column E is live: it follows "
-           "the scenario chosen in Drivers!C4. The check cell must be 0. Scenario targets use the model blend.", pal)
-    ws.column_dimensions["A"].width = 46
+           "Columns B-D: snapshot at build (each scenario through forecast, DCF and multiples, computed by the Python "
+           "engine; grey values). Column E is live and follows Drivers!C4. If an input changes, the stale checks below "
+           "say so: rebuild the model to refresh the snapshot.", pal)
+    ws.column_dimensions["A"].width = 52
     for col in "BCDEF":
         ws.column_dimensions[col].width = 14
-    _head_row(ws, 4, ["", "Bull", "Base", "Bear", "Live (Drivers!C4)"], pal)
+    _head_row(ws, 4, ["Snapshot at build", "Bull", "Base", "Bear", "Live (Drivers!C4)"], pal)
     labels = {"sales_growth": ("Revenue growth, long run (driver)", F_PCT),
               "ebitda_margin": ("EBITDA margin, long run (driver)", F_PCT),
               "capex_pct": ("Capex % of revenue, forecast average", F_PCT), "ronic": ("Terminal RONIC", F_PCT),
+              "wacc": ("WACC (base + scenario offset)", F_PCT),
+              "terminal_growth": ("Terminal growth (base + scenario offset)", F_PCT),
               "dcf_value": ("DCF value today (₹)", F_RS), "dcf_value_12m": ("DCF value, 12 months (₹)", F_RS),
               "pe_value": ("P/E value (₹)", F_RS), "ev_ebitda_value": ("EV/EBITDA value (₹)", F_RS),
               "target": ("Scenario value, model blend (₹)", F_RS),
@@ -2085,6 +2202,7 @@ def write_scenarios(wb, ctx: Ctx):
             "capex_pct": (f"=AVERAGE({q(S_PPE)}!{ctx.col(ctx.n_act)}{ctx.r(S_PPE, 'capex_pct')}:"
                           f"{ctx.last_col}{ctx.r(S_PPE, 'capex_pct')})"),
             "ronic": f"={q(S_DCF)}!$C${dcf['ronic']}",
+            "wacc": f"={q(S_DCF)}!$C${dcf['wacc']}", "terminal_growth": f"={q(S_DCF)}!$C${dcf['g']}",
             "dcf_value": f"={q(S_DCF)}!$C${dcf['dcf_value']}", "dcf_value_12m": f"={q(S_DCF)}!$C${dcf['dcf_12m']}",
             "pe_value": f"={ctx.refs['pe_value']}", "ev_ebitda_value": f"={ctx.refs['ev_value']}",
             "target": f"={ctx.refs['blend']}",
@@ -2113,7 +2231,54 @@ def write_scenarios(wb, ctx: Ctx):
     _put(ws, r, 3, f"=ROUND(E{R['target']}-CHOOSE(Drivers!$C$4,C{R['target']},B{R['target']},D{R['target']}),2)",
          '0.00', bold=True)
     R["check"] = r
+    r += 1
+    ws.cell(r, 1, "Scenario snapshot status").font = Font(bold=True)
+    _put(ws, r, 3, f'=IF(ABS(C{R["check"]})<0.01,"OK","STALE: rebuild the model")', None, bold=True)
+    R["status"] = r
+
+    # reverse DCF: DCF value today at one flat 5-year growth rate, snapshot; implied growth live at the live price
+    r += 2
+    R["rev_head"] = r
+    _section(ws, r, f"Reverse DCF (snapshot at build, {ctx.forecast.scenario} scenario): DCF value today at one flat "
+                    "revenue growth rate for the 5 explicit years, all other drivers unchanged", pal, 6)
+    r += 1
+    price = D["price"]
+    grid = v.reverse_dcf_grid
+    R["rev_price"] = r
+    ws.cell(r, 1, "Current price (₹, live)")
+    _put(ws, r, 3, f"={price}", F_RS)
+    r += 1
+    R["rev_growth"] = r
+    R["rev_status"] = r + 1
+    R["rev_grid0"] = g0 = r + 3
+    g1 = g0 + max(len(grid), 1) - 1
+    ws.cell(r, 1, "Implied revenue growth a year (linear interpolation in the first bracketing interval)").font = \
+        Font(bold=True)
+    if grid:
+        k = f"MATCH(TRUE,$C${g0}:$C${g1 - 1},0)"
+        at = lambda col, off: f"INDEX(${col}${g0}:${col}${g1},{k}+{off})"
+        f = (f'=IF(ISNA({k}),"not reached",{at("A", 0)}+(C{R["rev_price"]}-{at("B", 0)})/({at("B", 1)}-{at("B", 0)})'
+             f'*({at("A", 1)}-{at("A", 0)}))')
+        _put(ws, r, 3, f, F_PCT, bold=True)
+    else:
+        ws.cell(r, 3, "not computed")
+    ws.cell(R["rev_status"], 1, "Reverse-DCF snapshot status (build scenario active and scenario check 0)").font = \
+        Font(bold=True)
+    _put(ws, R["rev_status"], 3, f'=IF(AND(Drivers!$C$4={build_idx},C{R["status"]}="OK"),"OK",'
+                                 f'"STALE: rebuild the model")', None, bold=True)
+    _head_row(ws, g0 - 1, ["Flat growth, 5 years", "DCF value today (₹)", "Brackets the price"], pal)
+    for j, (gr, val) in enumerate(grid):
+        rr = g0 + j
+        _put(ws, rr, 1, gr, '0%', color=GREY)
+        if val is None:
+            ws.cell(rr, 2, "n/a")
+        else:
+            _put(ws, rr, 2, val, F_RS, color=GREY)
+        if j < len(grid) - 1:
+            _put(ws, rr, 3, f"=AND(ISNUMBER(B{rr}),ISNUMBER(B{rr + 1}),"
+                            f"(N(B{rr})-$C${R['rev_price']})*(N(B{rr + 1})-$C${R['rev_price']})<=0)", None)
     ctx.rows[S_SCEN] = R
+    ws.freeze_panes = "B5"
     ws.sheet_view.showGridLines = False
 
 
@@ -2259,6 +2424,7 @@ def build_workbook(fin: CompanyFinancials, drivers: Drivers, forecast: Forecast,
     write_dcf(wb, ctx)
     write_peers(wb, ctx)
     write_valuation_summary(wb, ctx)
+    _link_scenario_multiples(wb, ctx)
     write_scenarios(wb, ctx)
     # sheet order: Valuation Summary before Peers
     wb.move_sheet(S_VAL, offset=-1)

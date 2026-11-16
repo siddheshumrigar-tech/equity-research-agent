@@ -34,6 +34,11 @@ Three-stage DCF (FCFF, mid-period discounting from the valuation date)
     Weights from ``target_weights``, renormalised over the methods available. A sourced
     sum-of-the-parts (analyst input) replaces the blend.
     Rating on expected total return = target / price - 1 + dividend yield.
+
+Scenarios (full stress, ``config/market.json`` scenarios)
+    Bull / bear move growth, margin, capex, the RONIC share, the P/E multiple, the peer EV/EBITDA percentile,
+    WACC (+/- offset) and terminal growth (offset; a higher g stays below the risk-free rate). The active
+    scenario (``forecast.scenario``) drives the whole valuation, as Drivers!C4 does in Excel.
 """
 from __future__ import annotations
 
@@ -56,6 +61,8 @@ WACC_STEPS = [-0.01, -0.005, 0.0, 0.005, 0.01]
 G_STEPS = [-0.01, -0.005, 0.0, 0.005, 0.01]
 GROWTH_STEPS = [-0.02, -0.01, 0.0, 0.01, 0.02]
 MARGIN_STEPS = [-0.02, -0.01, 0.0, 0.01, 0.02]
+PE_STEPS = [-0.2, -0.1, 0.0, 0.1, 0.2]  # target grid: P/E multiple used x (1 + step)
+EPS_STEPS = [-0.1, -0.05, 0.0, 0.05, 0.1]  # ... and NTM EPS x (1 + step)
 METHODS = ("dcf", "pe", "ev_ebitda")
 METHOD_LABELS = {"dcf": "DCF (3-stage, rolled forward 12 months)", "pe": "P/E vs own 5-yr history",
                  "ev_ebitda": "EV/EBITDA vs peer median", "sotp": "Sum of the parts (analyst input)"}
@@ -92,6 +99,19 @@ def rating_for(etr: float, cfg: dict) -> str:
 
 def verdict_for(upside: float, cfg: dict) -> str:  # backwards-compatible name
     return rating_for(upside, with_defaults(cfg))
+
+
+def scenario_rates(wacc: float, g: float, rf: float, scenario: str, cfg: dict) -> (float, float):
+    """WACC and terminal growth for a scenario (Decision 4): WACC + offset; g + offset, where a higher g stays
+    ``terminal_growth_rf_margin`` below the risk-free rate (never below the base g) and every g stays at least
+    1 pp below the scenario WACC. The base case returns the inputs unchanged."""
+    sc = cfg["scenarios"]
+    ws = wacc + float(sc.get("wacc_offset", {}).get(scenario, 0.0))
+    off = float(sc.get("terminal_growth_offset", {}).get(scenario, 0.0))
+    gs = g + off
+    if off > 0:
+        gs = max(g, min(gs, rf - float(sc.get("terminal_growth_rf_margin", 0.0025))))
+    return ws, min(gs, ws - 0.01)
 
 
 def ronic_rule(roic: float, wacc: float, share: float) -> float:
@@ -431,6 +451,8 @@ class ScenarioValue:
     revenue_final: float
     ebitda_final: float
     eps_ntm: float
+    wacc: float = 0.0  # scenario WACC (base + offset)
+    terminal_growth: float = 0.0  # scenario terminal growth (base + offset, capped)
 
 
 @dataclass
@@ -540,6 +562,13 @@ class Valuation:
     multi_segment: bool = False  # config multi_segment.symbols
     multi_segment_open: bool = False  # multi-segment and no sourced SOTP
     ev_weight_zeroed: bool = False  # ... and no analyst peer set: peer EV/EBITDA weight 0
+    wacc_base: Optional[float] = None  # before the scenario offset (wacc = active scenario)
+    terminal_growth_base: Optional[float] = None
+    reverse_dcf_grid: List[tuple] = field(default_factory=list)  # (flat 5-year growth, DCF value today) at build
+    target_grid_wacc_g: List[List[Optional[float]]] = field(default_factory=list)  # target on the WACC x g grid
+    sens_pe: List[float] = field(default_factory=list)  # P/E multiples (x) of the P/E x NTM EPS target grid
+    sens_eps: List[float] = field(default_factory=list)  # NTM EPS (Rs) of that grid
+    target_grid_pe_eps: List[List[Optional[float]]] = field(default_factory=list)
 
     @property
     def pe_median(self) -> Optional[float]:
@@ -601,6 +630,8 @@ def compute_valuation(fin: CompanyFinancials, drivers: Drivers, forecast: Foreca
         new_g = wacc - 0.01
         warnings.append(f"Terminal growth {g:.2%} too close to WACC {wacc:.2%}; reduced to {new_g:.2%}.")
         g = new_g
+    wacc_base, g_base = wacc, g
+    wacc, g = scenario_rates(wacc_base, g_base, rf, scen, cfg)  # the active scenario's discount rate and g
     ronic_override = analyst.terminal_ronic if analyst is not None else None
     share = drivers.value("ronic_share", scen)
 
@@ -650,7 +681,9 @@ def compute_valuation(fin: CompanyFinancials, drivers: Drivers, forecast: Foreca
     ev_source = (f"Median trailing EV/EBITDA of {n_peers} of {len(peers.peers)} Screener.in peers after the 0x-100x, "
                  f"balance-sheet-date and Tukey (1.5 x IQR) filters" + (f" ({peers.source})" if peers.source else "")
                  if peer_mult is not None else "Not available (fewer than 2 usable peer multiples)")
-    eps_ntm, ebitda_ntm, pe_value, ev_value = _relative_values(forecast, wgt, shares, band.base, peer_mult, bnet)
+    # the active scenario's multiples (base: reverted P/E and the trimmed peer median)
+    eps_ntm, ebitda_ntm, pe_value, ev_value = _relative_values(forecast, wgt, shares, pe_mults.get(scen),
+                                                               peer_mults.get(scen), bnet)
     pe_low = band.bear * eps_ntm if pe_value is not None else None
     pe_high = band.bull * eps_ntm if pe_value is not None else None
     ebitda_ttm = ttm_ebitda(fin)
@@ -721,7 +754,8 @@ def compute_valuation(fin: CompanyFinancials, drivers: Drivers, forecast: Foreca
         for s in ("bull", "base", "bear"):
             fc_s = forecast if s == scen else run_forecast(fin, drivers, s, len(forecast.years))
             inp_s = dcf_inputs(fc_s, drivers, cfg, stub=wgt)
-            r_s = three_stage(inp_s, wacc, g, drivers.value("ronic_share", s), ronic_override)
+            w_s, g_s = scenario_rates(wacc_base, g_base, rf, s, cfg)
+            r_s = three_stage(inp_s, w_s, g_s, drivers.value("ronic_share", s), ronic_override)
             dcf_s = (r_s.ev + bnet) / shares
             dcf_s12 = dcf_s * (1 + ke - dy)
             eps_s, ebitda_s, pe_s, ev_s = _relative_values(fc_s, wgt, shares, pe_mults[s], peer_mults[s], bnet)
@@ -731,12 +765,30 @@ def compute_valuation(fin: CompanyFinancials, drivers: Drivers, forecast: Foreca
                 capex_pct=capex_share(fc_s), ronic=r_s.ronic, dcf_value=dcf_s, dcf_value_12m=dcf_s12,
                 pe_value=pe_s, ev_ebitda_value=ev_s, target=tgt_s, expected_total_return=tgt_s / fin.price - 1 + dy,
                 probability=probs.get(s, 0.0), revenue_final=fc_s.lines["sales"][-1],
-                ebitda_final=fc_s.lines["ebitda"][-1], eps_ntm=eps_s)
+                ebitda_final=fc_s.lines["ebitda"][-1], eps_ntm=eps_s, wacc=w_s, terminal_growth=g_s)
         pw = sum(v.target * v.probability for v in scen_vals.values())
 
-    rev = None
+    rev, rev_grid = None, []
     if compute_reverse:
-        rev = reverse_dcf_growth(fin, drivers, scen, wacc, g, fin.price, cfg, ronic_override, valuation_date=vdate)
+        rev, rev_grid = _reverse_dcf(fin, drivers, scen, wacc, g, fin.price, cfg, ronic_override, valuation_date=vdate)
+
+    # target sensitivity: only the DCF (WACC x g) or the P/E value (multiple x NTM EPS) changes
+    def target_with(**changed) -> Optional[float]:
+        if sotp_value is not None:
+            return sotp_value
+        vals = dict(values, **changed)
+        if any(x is None for x in changed.values()):
+            return None
+        return blend(vals, weights_cfg)[0]
+
+    dk = (1 + ke - dy)
+    tgt_wg = [[target_with(dcf=(x * dk if x is not None else None)) for x in row] for row in grid]
+    pe_used = pe_mults.get(scen)
+    sens_pe, sens_eps, tgt_pe = [], [], []
+    if pe_value is not None and pe_used is not None:
+        sens_pe = [pe_used * (1 + s) for s in PE_STEPS]
+        sens_eps = [eps_ntm * (1 + s) for s in EPS_STEPS]
+        tgt_pe = [[target_with(pe=m * e) for e in sens_eps] for m in sens_pe]
 
     years10 = list(forecast.years) + [forecast.years[-1] + k for k in range(1, inp.n_fade + 1)]
     return Valuation(
@@ -771,6 +823,8 @@ def compute_valuation(fin: CompanyFinancials, drivers: Drivers, forecast: Foreca
         reverse_dcf_growth=rev, warnings=warnings, year_fraction=list(r.year_fraction),
         bridge_date=bridge_date(fin, vdate), pe_band=band, pe_current_source=pe_cur_src, peer_multiple=pm,
         multi_segment=multi_seg, multi_segment_open=seg_open, ev_weight_zeroed=ev_zeroed,
+        wacc_base=wacc_base, terminal_growth_base=g_base, reverse_dcf_grid=rev_grid, target_grid_wacc_g=tgt_wg,
+        sens_pe=sens_pe, sens_eps=sens_eps, target_grid_pe_eps=tgt_pe,
     )
 
 
@@ -780,6 +834,16 @@ def reverse_dcf_growth(fin: CompanyFinancials, drivers: Drivers, scenario: str, 
     """Revenue growth for the 5 explicit years (all other drivers fixed, fade and terminal stages as in the
     base case) at which the 3-stage DCF value today equals the market price. Without a valuation date the DCF is
     valued at the FY0 year-end (full FY1, annual balance sheet)."""
+    return _reverse_dcf(fin, drivers, scenario, wacc, g, price, cfg, ronic_override, valuation_date)[0]
+
+
+REVERSE_GRID = [x / 100 for x in range(-30, 81)]  # flat 5-year revenue growth rates searched by the reverse DCF
+
+
+def _reverse_dcf(fin: CompanyFinancials, drivers: Drivers, scenario: str, wacc: float, g: float, price: float,
+                 cfg: Optional[dict] = None, ronic_override: Optional[float] = None,
+                 valuation_date: Optional[date] = None):
+    """(implied growth or None, [(growth, DCF value today) on ``REVERSE_GRID``])."""
     cfg = with_defaults(cfg)
     bnet = bridge_net(fin, valuation_date)
     stub = ntm_weight(fin, valuation_date) if valuation_date is not None else 1.0
@@ -795,8 +859,9 @@ def reverse_dcf_growth(fin: CompanyFinancials, drivers: Drivers, scenario: str, 
         return dcf_per_share(dcf_inputs(fc, d2, cfg, stub=stub), wacc, g, share, bnet, fin.shares_cr,
                              ronic_override)
 
-    grid = [x / 100 for x in range(-30, 81)]
+    grid = REVERSE_GRID
     vals = [value_at(gr) for gr in grid]
+    table = list(zip(grid, vals))
     bracket = None
     for k in range(len(grid) - 1):
         a, b = vals[k], vals[k + 1]
@@ -804,19 +869,19 @@ def reverse_dcf_growth(fin: CompanyFinancials, drivers: Drivers, scenario: str, 
             bracket = k
             break
     if bracket is None:
-        return None
+        return None, table
     lo, hi = grid[bracket], grid[bracket + 1]
     vlo = vals[bracket]
     for _ in range(40):
         mid = (lo + hi) / 2
         vm = value_at(mid)
         if vm is None:
-            return None
+            return None, table
         if (vlo - price) * (vm - price) <= 0:
             hi = mid
         else:
             lo, vlo = mid, vm
-    return (lo + hi) / 2
+    return (lo + hi) / 2, table
 
 
 def _main(argv):

@@ -74,6 +74,12 @@ def run_checks(fin, drivers, val, md, cfg: Optional[dict] = None, valuation_date
                          f"terminal value uses {val.ronic:.0%}")
         flags.append(Flag("ROIC_CAPPED", MEDIUM, "Returns capped: " + "; ".join(parts) + ". The terminal value "
                           "depends on how long the returns on new capital last.", val.roic_raw))
+    bear = (getattr(val, "scenarios", None) or {}).get("bear")
+    if bear is not None and val.price and bear.target > val.price:
+        flags.append(Flag("BEAR_ABOVE_PRICE", HIGH,
+                          f"The bear-case value Rs {bear.target:,.0f} is above the current price Rs {val.price:,.0f} "
+                          f"({bear.target / val.price - 1:+.0%}); the bear case shows no downside, so either the stress "
+                          "is too mild or the market prices a risk the model leaves out.", bear.target / val.price - 1))
     if val.reverse_dcf_growth is None:
         flags.append(Flag("REVERSE_DCF_UNREACHABLE", MEDIUM,
                           "No 5-year revenue growth between -30% and +80% (other drivers unchanged) makes the DCF equal "

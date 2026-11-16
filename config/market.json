@@ -60,6 +60,10 @@
     "growth_offset": 0.03,
     "margin_offset": 0.015,
     "capex_mult": {"bull": 0.9, "bear": 1.1},
+    "wacc_offset": {"bull": -0.01, "bear": 0.01},
+    "terminal_growth_offset": {"bull": 0.005, "bear": -0.01},
+    "terminal_growth_rf_margin": 0.0025,
+    "method": "Full stress: bull / bear move revenue growth and EBITDA margin by the offsets (long run), capex by the multiple, the RONIC premium share (ronic_premium_share), the P/E multiple (bear = min(current, base - 1 SD), bull = max(current, base + 1 SD)), the peer EV/EBITDA (25th / 75th percentile), WACC by wacc_offset and terminal growth by terminal_growth_offset. A higher terminal growth stays terminal_growth_rf_margin below the risk-free rate (never below the base case) and every terminal growth stays 1 pp below the scenario WACC. Ke for the 12-month roll-forward is not changed.",
     "probabilities": {"bull": 0.25, "base": 0.5, "bear": 0.25}
   },
   "checks": {

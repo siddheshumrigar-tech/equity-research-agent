@@ -180,6 +180,8 @@ def scenarios(r: R) -> list:
             ("EBITDA margin, long run (driver)", lambda s: fmt_pct(s.ebitda_margin)),
             ("Capex % of revenue, forecast average", lambda s: fmt_pct(s.capex_pct)),
             ("Terminal RONIC", lambda s: fmt_pct(s.ronic, 0)),
+            ("WACC", lambda s: fmt_pct(s.wacc)),
+            ("Terminal growth", lambda s: fmt_pct(s.terminal_growth)),
             (f"Revenue {res.forecast.year_labels[-1]} ({RS} Cr)", lambda s: fmt_num(s.revenue_final)),
             (f"DCF value, 12m ({RS})", lambda s: fmt_rs(s.dcf_value_12m)), (f"P/E value ({RS})", lambda s: fmt_rs(s.pe_value)),
             (f"EV/EBITDA value ({RS})", lambda s: fmt_rs(s.ev_ebitda_value)),
@@ -189,7 +191,8 @@ def scenarios(r: R) -> list:
     for lab, fn in spec:
         bold = lab.startswith("Scenario value")
         rows.append([r.P(lab, "tdl")] + [r.P(fn(sc[s]), "tdb" if bold else "td") for s in order])
-    t = data_table(r.theme, rows, [CONTENT_W * 0.34] + [CONTENT_W * 0.22] * 3, total_rows=(9,))
+    t = data_table(r.theme, rows, [CONTENT_W * 0.34] + [CONTENT_W * 0.22] * 3,
+                   total_rows=(1 + [lab for lab, _ in spec].index(f"Scenario value ({RS})"),))
     pw = v.prob_weighted_value
     note = (f"Probability-weighted value {RS}{pw:,.0f}; the target is the base case"
             + (" (sum of the parts)" if v.target_method == "sotp" else "") + ". ")
