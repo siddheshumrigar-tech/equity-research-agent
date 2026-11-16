@@ -79,6 +79,26 @@ def source_text(src: dict) -> str:
     return f"{src.get('title', '')} ({src.get('type', '')}, {src.get('date', '')}) {ref}".strip()
 
 
+DRIVER_UNITS = {"dso": "days", "dio": "days", "dpo": "days", "sales_to_capital": "x", "cwip_ratio": "x", "capex_mult": "x"}
+KPI_UNITS = {"cr": "₹ Cr", "pct": "%", "usd_mn": "US$ mn", "inr": "₹ per US$", "count": "number", "lakh": "₹ lakh",
+             "units": "units"}
+
+
+def driver_unit(key: str) -> str:
+    return DRIVER_UNITS.get(key, "%")
+
+
+def kpi_unit(key: str) -> str:
+    """Display unit of a revenue-build KPI (the same key has the same unit in every template)."""
+    from .revenue_build import OTHER, REGISTRY
+
+    for t in list(REGISTRY.values()) + [OTHER]:
+        for k in t.kpis + t.company_kpis:
+            if k.key == key:
+                return KPI_UNITS.get(k.unit, k.unit)
+    return ""
+
+
 @dataclass
 class AppliedOverride:
     driver: str
@@ -147,26 +167,28 @@ class AnalystInputs:
         out = []
         for a in self.applied:
             out.append({"item": f"Driver: {a.driver} {a.year_label}", "value": a.value, "model": a.model_value,
-                        "rationale": a.rationale, "source": a.source})
+                        "rationale": a.rationale, "source": a.source, "unit": driver_unit(a.driver)})
         if self.terminal_growth is not None:
-            out.append({"item": "Terminal growth", "value": self.terminal_growth, "model": None,
+            out.append({"item": "Terminal growth", "value": self.terminal_growth, "model": None, "unit": "%",
                         "rationale": self.terminal_note, "source": self._terminal_src})
         if self.terminal_ronic is not None:
-            out.append({"item": "Terminal RONIC", "value": self.terminal_ronic, "model": None,
+            out.append({"item": "Terminal RONIC", "value": self.terminal_ronic, "model": None, "unit": "%",
                         "rationale": self.terminal_note, "source": self._terminal_src})
         if self.peer_symbols:
-            out.append({"item": "Peer set", "value": ", ".join(self.peer_symbols), "model": None,
+            out.append({"item": "Peer set", "value": ", ".join(self.peer_symbols), "model": None, "unit": "symbols",
                         "rationale": self.peer_reason, "source": self._peer_src})
         if self.sotp_linked:
             for s in self.sotp:
                 out.append({"item": f"SOTP: {s['segment']}", "value": f"{_num(s['multiple'])}x, stake {s['stake']:.0%}",
-                            "model": None, "rationale": s.get("method") or "EV/EBITDA on NTM segment EBITDA",
+                            "model": None, "unit": "x NTM EBITDA, stake %",
+                            "rationale": s.get("method") or "EV/EBITDA on NTM segment EBITDA",
                             "source": source_text(s["source"])})
         for r in ([] if self.sotp_linked else self.sotp_rows()[0]):
-            out.append({"item": f"SOTP: {r['segment']}", "value": r["ev_cr"], "model": None,
+            out.append({"item": f"SOTP: {r['segment']}", "value": r["ev_cr"], "model": None, "unit": "₹ Cr (EV)",
                         "rationale": r.get("method", ""), "source": r["source_text"]})
         for s in self.segments:
             out.append({"item": f"Segment: {s.get('name')}", "value": s.get("revenue_share"), "model": None,
+                        "unit": "% of revenue",
                         "rationale": f"{s.get('period', '')} revenue share", "source": source_text(s["source"])})
         rb = self.revenue_build or {}
         blocks = list(rb.get("segments") or [])
@@ -180,9 +202,9 @@ class AnalystInputs:
                 value = f"{_num(pts[0][1])} -> {_num(pts[-1][1])}" if len(pts) > 1 else _num(pts[0][1])
                 span = f"forecast {fc[0][0]}-{fc[-1][0]}" if fc else f"history {hist[0][0]}-{hist[-1][0]}"
                 out.append({"item": f"Revenue build: {s['name']}, {k.replace('_', ' ')}", "value": value,
-                            "model": None, "rationale": span, "source": source_text(e["source"])})
+                            "model": None, "unit": kpi_unit(k), "rationale": span, "source": source_text(e["source"])})
         for c in self.catalysts:
-            out.append({"item": f"Catalyst {c.get('date')}", "value": c.get("event"), "model": None,
+            out.append({"item": f"Catalyst {c.get('date')}", "value": c.get("event"), "model": None, "unit": "event",
                         "rationale": c.get("impact", ""), "source": source_text(c["source"])})
         return out
 

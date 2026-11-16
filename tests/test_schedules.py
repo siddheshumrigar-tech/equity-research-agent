@@ -83,8 +83,9 @@ def test_peer_ev_uses_the_same_definition_and_date(client, res_tcs):
 
 # ---------------------------------------------------------------- Excel parity
 def _row(ws, prefix):
+    full = lambda c: c.comment.text if c.comment is not None else c.value  # long labels: full text in the comment
     rows = [r for r in range(1, ws.max_row + 1)
-            if isinstance(ws.cell(r, 1).value, str) and ws.cell(r, 1).value.strip().startswith(prefix)]
+            if isinstance(ws.cell(r, 1).value, str) and full(ws.cell(r, 1)).strip().startswith(prefix)]
     assert len(rows) == 1, f"{ws.title}: expected one row starting '{prefix}', found {rows}"
     return rows[0]
 

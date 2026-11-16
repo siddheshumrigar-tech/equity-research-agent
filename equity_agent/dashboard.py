@@ -30,7 +30,8 @@ from openpyxl.utils import get_column_letter
 from openpyxl.utils.units import pixels_to_EMU
 from openpyxl.worksheet.datavalidation import DataValidation
 
-from .excel_writer import (F_NUM, S_BS, S_CALC, S_CB, S_CF, S_DASH, S_DRV, S_IS, S_WC, Ctx, _fill, q)
+from .excel_writer import (F_NUM, INPUT_FILL, S_BS, S_CALC, S_CB, S_CF, S_DASH, S_DRV, S_IS, S_WC, Ctx, _fill,
+                           mark_input, q)
 
 RED = "C00000"
 GREEN = "00B050"
@@ -168,7 +169,7 @@ def build_calc(wb, ctx: Ctx) -> CalcLayout:
     ws.cell(lay.trade - 1, 1, "Trade cycle (days)").font = Font(bold=True)
     for k, (label, key) in enumerate((("DSO", "dso"), ("DIO", "dio"), ("DPO", "dpo"), ("Cash cycle", "ccc"))):
         ws.cell(lay.trade + k, 1, label)
-        ws.cell(lay.trade + k, 2, f"=IFERROR(ROUND({_lookup(ctx, S_WC, key, cur)},0),0)")  # n/a days plot as 0
+        ws.cell(lay.trade + k, 2, f"=IFERROR(ROUND({_lookup(ctx, S_WC, key, cur)},0),NA())")  # n/a days: a gap in the chart
     ws.cell(lay.liq - 1, 1, "Liquidity ratios (approx.)").font = Font(bold=True)
     for k, (label, key) in enumerate((("Current ratio", "current_ratio"), ("Quick ratio", "quick_ratio"),
                                       ("Cash ratio", "cash_ratio"))):
@@ -484,6 +485,8 @@ def build_dashboard(wb, ctx: Ctx):
     ws["E6"].font = Font(name="Calibri", size=18, bold=True, color="E7E6E6" if pal.text_on_dark == "FFFFFF" else "000000")
     ws["E6"].alignment = Alignment(horizontal="center", vertical="center")
     ws["E6"].number_format = "0"
+    mark_input(ws["E6"], bold=True)  # the one input style (Drivers!C4 and the Drivers inputs use it too)
+    ws["E7"].fill = _fill(INPUT_FILL)
     dv = DataValidation(type="list", formula1='"' + ",".join(str(y) for y in ctx.years) + '"', allow_blank=False,
                         showDropDown=False)
     dv.promptTitle = "Financial Year"

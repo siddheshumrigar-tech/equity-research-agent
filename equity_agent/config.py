@@ -17,6 +17,7 @@ DEFAULTS = {
     "fade_years": 5,
     "roic_cap": 1.0,
     "ronic_cap": 0.40,
+    "min_wacc_g_spread": 0.01,
     "ronic_premium_share": {"base": 0.5, "bull": 0.75, "bear": 0.25},
     "wc_glide_years": 2,
     "reinvestment": {"sales_to_capital_years": 5, "sales_to_capital_bounds": [0.5, 20.0], "cwip_ratio_max": 3.0,

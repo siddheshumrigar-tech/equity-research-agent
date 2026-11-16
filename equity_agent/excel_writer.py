@@ -14,9 +14,16 @@ the reverse-DCF grid on the Scenarios sheet (snapshot at build); its check cells
 prove the live scenario equals its stored value. The Checks sheet holds the
 integrity checks and the master status shown on the Cover and the Dashboard; the
 Cover is written last so its values link to the model.
+
+Hygiene (``_finalize``): one input style (``mark_input``: yellow, or orange for a
+sourced analyst input; the only unlocked cells), every sheet protected without a
+password, number formats without negative zero (``safe_format``), print areas and
+titles, and names for the main inputs and results. ``write_model`` stores cached
+values with LibreOffice when it is installed (``recalc.cache_values``).
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Callable, Dict, List, Optional, Union
@@ -24,7 +31,7 @@ from typing import Callable, Dict, List, Optional, Union
 from openpyxl import Workbook
 from openpyxl.comments import Comment
 from openpyxl.formatting.rule import FormulaRule
-from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Protection, Side
 from openpyxl.utils import get_column_letter
 from openpyxl.workbook.properties import CalcProperties
 from openpyxl.worksheet.datavalidation import DataValidation
@@ -35,7 +42,8 @@ from .drivers import DRIVER_ORDER, GLIDE_KEYS, YEAR_DRIVERS, Drivers
 from .financials import CompanyFinancials, cost_of_revenue_label, opex_label
 from .market_data import MarketData
 from .model_engine import Forecast
-from .valuation import EPS_STEPS, G_STEPS, PE_STEPS, WACC_STEPS, Valuation, fy1_end_date
+from .peers import EV_EBITDA_RANGE
+from .valuation import EPS_STEPS, G_STEPS, PE_STEPS, SHARE_BAND, WACC_STEPS, Valuation, fy1_end_date, min_spread
 
 S_COVER, S_DASH, S_DRV, S_CB = "Cover Page", "Dashboard", "Drivers", "Cost Breakdown"
 S_IS, S_PPE, S_WC, S_CF, S_BS = "Income Statement", "PP&E Schedule", "Working Capital", "Cash Flow", "Balance Sheet"
@@ -58,7 +66,10 @@ F_RS = '"₹ "#,##0.00'
 F_DATE = 'dd-mmm-yyyy'
 
 BLUE, BLACK, GREY = "0000FF", "000000", "7F7F7F"
-OVERRIDE_FILL = "FCE4D6"
+OVERRIDE_FILL = "FCE4D6"  # sourced analyst input
+INPUT_FILL = "FFF2CC"  # editable input (unlocked; the rest of each sheet is protected)
+READONLY_INPUTS = ("fade_years", "fy1_end")  # structural cells in the Drivers input block (locked)
+LABEL_MAX = 60  # longer row labels keep their name; the definition moves to a cell comment
 THIN = Side(style="thin", color="D9D9D9")
 YEAR_COL0 = 7  # Drivers!G = first forecast year
 
@@ -143,7 +154,7 @@ def _title(ws, text: str, sub: str, pal: Palette):
 def _period_header(ws, ctx: Ctx, n_cols: Optional[int] = None):
     pal = ctx.palette
     n = ctx.n_all if n_cols is None else n_cols
-    ws.column_dimensions["A"].width = 46
+    ws.column_dimensions["A"].width = LABEL_MAX
     ws["A3"] = "₹ Cr (unless stated)"
     ws["A3"].font = Font(size=9, italic=True, color=GREY)
     ws["A4"] = "Fiscal year"
@@ -180,7 +191,7 @@ def _write_row(ws, ctx: Ctx, sheet: str, key: str, label: str, actual: Union[Lis
                forecast: Union[Callable[[int], Value], None], fmt: str = F_NUM, bold: bool = False,
                indent: int = 0, top_border: bool = False):
     r = ctx.r(sheet, key)
-    a = ws.cell(r, 1, label)
+    a = _label(ws, r, 1, label)
     a.font = Font(bold=bold)
     a.alignment = Alignment(indent=indent)
     for i in range(ctx.n_all):
@@ -202,7 +213,7 @@ def _write_row(ws, ctx: Ctx, sheet: str, key: str, label: str, actual: Union[Lis
 
 
 def _section(ws, row: int, text: str, pal: Palette, width: int):
-    c = ws.cell(row, 1, text)
+    c = _label(ws, row, 1, text)
     c.font = Font(bold=True, color=pal.dark)
     for i in range(1, width + 2):
         ws.cell(row, i).border = Border(bottom=Side(style="thin", color=pal.primary))
@@ -222,6 +233,61 @@ def _put(ws, row: int, col: int, value, fmt: Optional[str] = None, bold: bool = 
         c.number_format = fmt
     is_formula = isinstance(value, str) and value.startswith("=")
     c.font = Font(bold=bold, color=color or (BLACK if is_formula or isinstance(value, str) else BLUE))
+    return c
+
+
+def mark_input(c, sourced: bool = False, bold: Optional[bool] = None):
+    """The one input style: blue font on a pale-yellow fill (orange for a sourced analyst input), unlocked while
+    the rest of the sheet is protected."""
+    c.fill = _fill(OVERRIDE_FILL if sourced else INPUT_FILL)
+    c.font = Font(name=c.font.name, size=c.font.sz, bold=bool(c.font.bold) if bold is None else bold, color=BLUE)
+    c.protection = Protection(locked=False)
+    return c
+
+
+def split_label(text: str) -> tuple:
+    """(short label, full text or None): a label longer than ``LABEL_MAX`` keeps its name and moves the definition
+    (the first long parenthesis, else the part after '=' / ':' / ';') to a cell comment."""
+    if not isinstance(text, str) or len(text) <= LABEL_MAX or text.startswith("="):
+        return text, None
+    short = text
+    i = 0
+    while True:
+        i = short.find(" (", i)
+        if i < 0:
+            break
+        depth, j = 0, i + 1
+        for j in range(i + 1, len(short)):
+            depth += {"(": 1, ")": -1}.get(short[j], 0)
+            if depth == 0:
+                break
+        if j - i - 2 > 12 and short[:i].strip():
+            short = short[:i].rstrip()
+            break
+        i = j
+    if len(short) > LABEL_MAX:
+        for sep in (" = ", ": ", "; ", ", ", " - "):
+            k = short.find(sep)
+            if 0 < k <= LABEL_MAX:
+                short = short[:k].rstrip()
+                break
+    if len(short) > LABEL_MAX:
+        short = short[:LABEL_MAX - 3].rstrip() + "..."
+    return short, text
+
+
+def _comment(text: str) -> Comment:
+    c = Comment(text, "equity-research-agent")
+    c.width, c.height = 320, max(60, 15 * (len(text) // 45 + 2))
+    return c
+
+
+def _label(ws, row: int, col: int, text):
+    """Write a row label; a long definition goes to a cell comment (see ``split_label``)."""
+    short, full = split_label(text)
+    c = ws.cell(row, col, short)
+    if full is not None:
+        c.comment = _comment(full)
     return c
 
 
@@ -311,8 +377,11 @@ def write_drivers(wb, ctx: Ctx):
            f"History = {len(ctx.drivers.window_years)}-year figures "
            f"(FY{ctx.drivers.window_years[0] % 100:02d}-FY{ctx.drivers.window_years[-1] % 100:02d}). Revenue growth "
            "and EBITDA margin run from FY1 to long-run anchors (rows below the inputs). "
-           "Blue cells are inputs you can edit; orange cells are sourced analyst inputs.", pal)
-    ws.column_dimensions["A"].width = 46
+           "Yellow cells are inputs you can edit; orange cells are sourced analyst inputs; other cells are protected "
+           "(no password).", pal)
+    ws.column_dimensions["A"].width = LABEL_MAX
+    ws["A5"] = "₹ Cr unless stated; rates as % (decimals)"
+    ws["A5"].font = Font(size=9, italic=True, color=GREY)
     for c, w in zip("BCDEF", (12, 11, 11, 11, 11)):
         ws.column_dimensions[c].width = w
     nf = len(ctx.forecast.years)
@@ -323,8 +392,7 @@ def write_drivers(wb, ctx: Ctx):
     ws["A4"] = "Scenario (1 = Base, 2 = Bull, 3 = Bear)"
     ws["A4"].font = Font(bold=True)
     ws["C4"] = 1
-    ws["C4"].font = Font(bold=True, color=BLUE)
-    ws["C4"].fill = _fill("FFF2CC")
+    mark_input(ws["C4"], bold=True)
     ws["C4"].alignment = Alignment(horizontal="center")
     ws["D4"] = '=CHOOSE($C$4,"Base","Bull","Bear")'
     ws["D4"].font = Font(bold=True)
@@ -366,7 +434,7 @@ def write_drivers(wb, ctx: Ctx):
         d = ctx.drivers.items[key]
         r = drow[key]
         fmt = {"pct": F_PCT, "x": F_X}.get(d.unit, '0.0')
-        ws.cell(r, 1, d.label)
+        _label(ws, r, 1, d.label)
         hist = _history_formula(ctx, key)
         if hist is not None:
             h = ws.cell(r, 2, hist)
@@ -376,10 +444,12 @@ def write_drivers(wb, ctx: Ctx):
             base = f"=$C${arow['a_growth' if key == 'sales_growth' else 'a_margin']}"
         else:
             base = d.base
-        _put(ws, r, 3, base, fmt)
+        bc = _put(ws, r, 3, base, fmt)
+        if not (isinstance(base, str) and base.startswith("=")):
+            mark_input(bc)
         if key == "ronic_share":
-            _put(ws, r, 4, d.bull, fmt)
-            _put(ws, r, 5, d.bear, fmt)
+            mark_input(_put(ws, r, 4, d.bull, fmt))
+            mark_input(_put(ws, r, 5, d.bear, fmt))
         elif key in off_rows:
             o1, k1, o2, k2 = off_rows[key]
             bull = f"=C{r}{o1}{ctx.drv[k1]}"
@@ -414,7 +484,7 @@ def write_drivers(wb, ctx: Ctx):
                     f = f"={pin}+($F${r}-{pin})*IF({span}<=0,1,MIN(1,({t}-{t0})/{span}))"
                 elif key in GLIDE_KEYS:
                     base0 = f"{q(S_WC)}!${last_a}${wc_rows[key]}"
-                    f = f"={base0}+($F${r}-{base0})*MIN(1,{t + 1}/{glide_ref})"
+                    f = f"=N({base0})+($F${r}-N({base0}))*MIN(1,{t + 1}/{glide_ref})"
                 else:
                     f = f"=$F${r}"
                 c = ws.cell(r, col, f)
@@ -423,9 +493,8 @@ def write_drivers(wb, ctx: Ctx):
                     c.fill = _fill(BUILD_FILL)
                     c.comment = Comment(f"{ov.source}: base case + scenario offset", "equity-research-agent")
                 elif ov is not None:
-                    c.fill = _fill(OVERRIDE_FILL)
-                    c.font = Font(bold=True, color="C55A11")
-                    c.comment = Comment(f"Analyst input: {ov.value}\nSource: {ov.source}", "equity-research-agent")
+                    mark_input(c, sourced=True, bold=True)
+                    c.comment = _comment(f"Analyst input: {ov.value}\nSource: {ov.source}")
         basis = d.basis + (" (clamped)" if d.clamped else "")
         if key in GLIDE_KEYS:
             basis += f"; per-year values glide from FY{fin.years[-1] % 100:02d} actual"
@@ -446,19 +515,22 @@ def write_drivers(wb, ctx: Ctx):
     r = r_inputs0
     ai = ctx.analyst
     ronic_ovr = ai.terminal_ronic if ai is not None and ai.terminal_ronic is not None else None
+    attributable = fin.shares_basis.startswith("attributable")
+    readonly = set(READONLY_INPUTS) | ({"mcap"} if attributable else set())
     for key, label, value, fmt, note in inputs:
-        ws.cell(r, 1, label)
+        _label(ws, r, 1, label)
         formula = callable(value)
         c = ws.cell(r, 3, value() if formula else value)
         c.number_format = fmt
-        c.font = Font(color=BLACK if formula else BLUE)
-        if key in ("ronic_ovr", "g") and ai is not None and ((key == "g" and ai.terminal_growth is not None)
-                                                             or (key == "ronic_ovr" and ronic_ovr is not None)):
-            c.fill = _fill(OVERRIDE_FILL)
+        c.font = Font(color=BLACK if formula else (GREY if key in readonly else BLUE))
+        if not formula and key not in readonly:
+            sourced = key in ("ronic_ovr", "g") and ai is not None and (
+                (key == "g" and ai.terminal_growth is not None) or (key == "ronic_ovr" and ronic_ovr is not None))
+            mark_input(c, sourced=sourced)
         ws.cell(r, basis_col, note).font = Font(size=9, color=GREY)
         assert ctx.drv[key] == f"Drivers!$C${r}", f"{key} cell moved"
         r += 1
-    if fin.shares_basis.startswith("attributable"):
+    if attributable:
         # shares from the Schedules sheet (attributable profit / reported EPS); market cap = shares x price
         ws.cell(r, 1, f"Shares outstanding (Cr) = {fin.shares_basis} (Schedules)")
         c = ws.cell(r, 3, f"={q(S_SCH)}!{ctx.col(n - 1)}{ctx.r(S_SCH, 'shares')}")
@@ -507,14 +579,16 @@ def _write_scenario_inputs(ws, ctx: Ctx, r0: int, basis_col: int):
         ws.cell(r, 1, lab)
         for col, val in ((3, b), (4, u), (5, e)):
             if val is not None:
-                _put(ws, r, col, val, fmt, color=BLUE if col > 3 else BLACK)
+                c = _put(ws, r, col, val, fmt, color=BLUE if col > 3 else BLACK)
+                if col > 3:
+                    mark_input(c)
         a = ws.cell(r, 6, f"=CHOOSE($C$4,C{r},D{r},E{r})")
         a.number_format = fmt
         a.font = Font(bold=True)
         ws.cell(r, basis_col, note).font = Font(size=9, color=GREY)
     r = R["sc_g_margin"]
     ws.cell(r, 1, "A higher terminal growth stays this far below the risk-free rate")
-    _put(ws, r, 3, float(sc.get("terminal_growth_rf_margin", 0.0025)), '0.00%', color=BLUE)
+    mark_input(_put(ws, r, 3, float(sc.get("terminal_growth_rf_margin", 0.0025)), '0.00%'))
     ws.cell(r, basis_col, "config/market.json scenarios.terminal_growth_rf_margin; never below the base case").font = \
         Font(size=9, color=GREY)
 
@@ -699,7 +773,7 @@ def _write_anchors(ws, ctx: Ctx, R: Dict[str, int], basis_col: int) -> int:
          '0.000', "Unreported part of the year" if anchored else "Whole year"),
     ]
     for key, label, v, fmt, note in rows:
-        ws.cell(R[key], 1, label).font = Font(bold=key in ("a_growth", "a_margin"))
+        _label(ws, R[key], 1, label).font = Font(bold=key in ("a_growth", "a_margin"))
         _put(ws, R[key], 3, v, fmt, bold=key in ("a_growth", "a_margin"))
         if note:
             ws.cell(R[key], basis_col, note).font = Font(size=9, color=GREY)
@@ -721,7 +795,9 @@ def _write_anchors(ws, ctx: Ctx, R: Dict[str, int], basis_col: int) -> int:
                 ("a_lo", "Lower fence = Q1 - k x (Q3 - Q1)", f"={C('a_q1')}-{C('a_k')}*({C('a_q3')}-{C('a_q1')})", F_PCT),
                 ("a_hi", "Upper fence = Q3 + k x (Q3 - Q1)", f"={C('a_q3')}+{C('a_k')}*({C('a_q3')}-{C('a_q1')})", F_PCT)):
             ws.cell(R[key], 1, label)
-            _put(ws, R[key], 3, v, fmt)
+            c = _put(ws, R[key], 3, v, fmt)
+            if key == "a_k":
+                mark_input(c)
     m = ws.cell(R["method"], 1, ctx.cfg["anchors"].get("method", ""))
     m.font = Font(size=9, color=GREY)
     return R["method"]
@@ -756,7 +832,8 @@ def _driver_inputs(ctx: Ctx) -> list:
          ("Analyst input: " + ai._terminal_src) if ronic_ovr is not None else "Blank: RONIC = WACC + share x (ROIC - WACC)"),
         ("ronic_cap", "Cap on terminal RONIC (rule only; an analyst RONIC is not capped)", cfg.get("ronic_cap", 1.0),
          '0%', cfg.get("ronic_cap_source", "config/market.json")),
-        ("fade_years", "Fade years (structural; edit in config)", int(cfg.get("fade_years", 5)), '0', ""),
+        ("fade_years", "Fade years (structural, read-only)", int(cfg.get("fade_years", 5)), '0',
+         "Sets the number of DCF fade columns: change fade_years in config/market.json and rebuild"),
         ("glide", "Working-capital glide years", int(cfg.get("wc_glide_years", 2)), '0',
          "Days move from the last reported year to the driver over this many years"),
         ("price", "Current share price (₹)", ctx.fin.price, F_EPS,
@@ -777,8 +854,21 @@ def _driver_inputs(ctx: Ctx) -> list:
          "config/market.json anchors"),
         ("vdate", "Valuation date", date.fromisoformat(val.valuation_date), F_DATE,
          "DCF periods run from this date; run date unless config valuation_date is set"),
-        ("fy1_end", f"End of {ctx.forecast.year_labels[0]} (first forecast year)", fy1_end_date(ctx.fin), F_DATE,
-         f"Fiscal year ends in {ctx.fin.period_labels[-1][:3]}"),
+        ("fy1_end", f"End of {ctx.forecast.year_labels[0]} (first forecast year; read-only)", fy1_end_date(ctx.fin),
+         F_DATE, f"Fiscal year ends in {ctx.fin.period_labels[-1][:3]}"),
+        ("min_spread", "Minimum WACC - terminal growth spread", min_spread(cfg), F_PCT,
+         "Terminal growth <= WACC - spread; ROIC and RONIC >= g + spread. config/market.json min_wacc_g_spread"),
+    ] + [(f"rating_{j}", f"Rating threshold: {label} when expected total return >=", float(t), F_PCT,
+          "config/market.json rating_thresholds" + (f"; below the last threshold: {cfg.get('rating_floor', 'SELL')}"
+                                                    if j == len(cfg["rating_thresholds"]) - 1 else ""))
+         for j, (t, label) in enumerate(cfg["rating_thresholds"])] + [
+        ("share_lo", "P/E history share count: profit / EPS used above this x today's count", SHARE_BAND[0], F_X,
+         "Else today's count (Valuation Summary section 1)"),
+        ("share_hi", "P/E history share count: profit / EPS used below this x today's count", SHARE_BAND[1], F_X, ""),
+        ("peer_ev_lo", "Peer EV/EBITDA kept above (x)", EV_EBITDA_RANGE[0], F_X1, "Peers sheet, before Tukey trimming"),
+        ("peer_ev_hi", "Peer EV/EBITDA kept below (x)", EV_EBITDA_RANGE[1], F_X1, ""),
+        ("stale_tol", "Snapshot check tolerance (₹ per share)", 0.01, '0.00',
+         "Scenarios sheet: a live value further than this from its stored value is STALE"),
     ]
 
 
@@ -976,12 +1066,12 @@ def write_income_statement(wb, ctx: Ctx):
     else:
         sales_f = lambda i: f"={prev('sales', i)}*(1+{dy('sales_growth', i)})"
     w("sales", "Revenue (Sales)", L["sales"], sales_f, bold=True)
-    w("growth", "  Revenue growth %", lambda i: None if i == 0 else f"=IFERROR({c(i)}{R['sales']}/{prev('sales', i)}-1,0)",
-      lambda i: f"=IFERROR({c(i)}{R['sales']}/{prev('sales', i)}-1,0)", fmt=F_PCT)
+    w("growth", "  Revenue growth %", lambda i: None if i == 0 else f"=IFERROR({c(i)}{R['sales']}/{prev('sales', i)}-1,NA())",
+      lambda i: f"=IFERROR({c(i)}{R['sales']}/{prev('sales', i)}-1,NA())", fmt=F_PCT)
     w("cogs", cost_of_revenue_label(fin), L["cogs"], lambda i: f"={c(i)}{R['sales']}*{dy('cogs_pct', i)}")
     w("gross_profit", "Gross profit", lambda i: f"={c(i)}{R['sales']}-{c(i)}{R['cogs']}",
       lambda i: f"={c(i)}{R['sales']}-{c(i)}{R['cogs']}", bold=True, top_border=True)
-    pct = lambda key: (lambda i: f"=IFERROR({c(i)}{R[key]}/{c(i)}{R['sales']},0)")
+    pct = lambda key: (lambda i: f"=IFERROR({c(i)}{R[key]}/{c(i)}{R['sales']},NA())")
     w("gross_margin", "  Gross margin %", pct("gross_profit"), pct("gross_profit"), fmt=F_PCT)
     w("opex", opex_label(fin), L["opex"], lambda i: f"={c(i)}{R['gross_profit']}-{c(i)}{R['ebitda']}")
     w("ebitda", "EBITDA (Operating profit)", L["ebitda"], lambda i: f"={c(i)}{R['sales']}*{dy('ebitda_margin', i)}",
@@ -1006,8 +1096,8 @@ def write_income_statement(wb, ctx: Ctx):
     w("pbt_margin", "  PBT margin %", pct("pbt"), pct("pbt"), fmt=F_PCT)
     w("tax", "Tax (reported: PBT - PAT; forecast: tax rate x PBT)", lambda i: f"={c(i)}{R['pbt']}-{c(i)}{R['net_profit']}",
       lambda i: f"=MAX({c(i)}{R['pbt']},0)*{dy('tax_rate', i)}")
-    w("tax_rate", "  Effective tax rate %", lambda i: f"=IFERROR({c(i)}{R['tax']}/{c(i)}{R['pbt']},0)",
-      lambda i: f"=IFERROR({c(i)}{R['tax']}/{c(i)}{R['pbt']},0)", fmt=F_PCT)
+    w("tax_rate", "  Effective tax rate %", lambda i: f"=IFERROR({c(i)}{R['tax']}/{c(i)}{R['pbt']},NA())",
+      lambda i: f"=IFERROR({c(i)}{R['tax']}/{c(i)}{R['pbt']},NA())", fmt=F_PCT)
     w("net_profit", "Profit after tax (PAT)", L["net_profit"],
       lambda i: f"={c(i)}{R['pbt']}-{c(i)}{R['tax']}", bold=True, top_border=True)
     w("net_margin", "  Net margin %", pct("net_profit"), pct("net_profit"), fmt=F_PCT)
@@ -1221,7 +1311,7 @@ def write_cost_breakdown(wb, ctx: Ctx):
         base_row = cogs_r if it.kind == "COGS" else opex_r
         rr = R[key]
         fc = lambda i, rr=rr, base_row=base_row: (
-            f"=IFERROR(${c(last)}{rr}/{q(S_IS)}!${c(last)}${base_row}*{q(S_IS)}!{c(i)}{base_row},0)")
+            f"=IF({q(S_IS)}!${c(last)}${base_row}=0,0,${c(last)}{rr}/{q(S_IS)}!${c(last)}${base_row}*{q(S_IS)}!{c(i)}{base_row})")
         _write_row(ws, ctx, S_CB, key, f"{it.name} [{it.kind}]", it.values, fc)
     cogs_keys = [R[f"item_{k}"] for k, it in enumerate(fin.expense_items) if it.kind == "COGS"]
     item_rows = [R[f"item_{k}"] for k in range(len(fin.expense_items))]
@@ -1238,7 +1328,7 @@ def write_cost_breakdown(wb, ctx: Ctx):
                lambda i: f"={c(i)}{R['reported_expenses']}-{c(i)}{R['total_items']}", None)
     _section(ws, R["h_pct"], "Share of revenue", ctx.palette, ctx.n_all)
     for k, it in enumerate(fin.expense_items):
-        f = lambda i, k=k: f"=IFERROR({c(i)}{R[f'item_{k}']}/{q(S_IS)}!{c(i)}{ctx.r(S_IS, 'sales')},0)"
+        f = lambda i, k=k: f"=IFERROR({c(i)}{R[f'item_{k}']}/{q(S_IS)}!{c(i)}{ctx.r(S_IS, 'sales')},NA())"
         _write_row(ws, ctx, S_CB, f"pct_{k}", f"{it.name} % of revenue", f, f, fmt=F_PCT)
 
 
@@ -1364,14 +1454,16 @@ def write_schedules(wb, ctx: Ctx):
     ap = lambda i: f'=IF({sales(i)}>0,{x("lease_add", i)}/{sales(i)},"n/a")'
     w("lease_add_pct", "New leases % of revenue", both(ap), ap, fmt=F_PCT)
 
-    # debt other than leases: held flat unless a net new borrowing is typed in (blue cells)
+    # debt other than leases: held flat unless a net new borrowing is typed in (yellow input cells)
     bs = lambda key, i: f"{q(S_BS)}!{c(i)}{bs_r[key]}"
-    _section(ws, R["h_debt"], "Borrowings (excl. leases): held flat; type net new borrowing in the blue cells",
+    _section(ws, R["h_debt"], "Borrowings (excl. leases): held flat; type net new borrowing in the yellow cells",
              ctx.palette, ctx.n_all)
     w("debt_open", "Opening borrowings excl. leases", both(lambda i: f"={x('debt_close', i - 1)}"),
       lambda i: f"={x('debt_close', i - 1)}")
     w("debt_net", "Net new borrowing (forecast input; 0 = held flat)",
       both(lambda i: f"={x('debt_close', i)}-{x('debt_open', i)}"), lambda i: 0)
+    for i in range(ctx.n_act, ctx.n_all):
+        mark_input(ws.cell(R["debt_net"], 2 + i))
     dc = lambda i: f"={bs('lt_borrowings', i)}+{bs('st_borrowings', i)}+{bs('other_borrowings', i)}"
     w("debt_close", "Closing borrowings excl. leases (long-term + short-term + other)", dc, dc, bold=True,
       top_border=True)
@@ -1427,7 +1519,7 @@ def write_schedules(wb, ctx: Ctx):
             ("ev_ebitda", "EV / EBITDA (x)", f'=IF(B{R["ev_ebitda_ttm"]}>0,B{R["ev"]}/B{R["ev_ebitda_ttm"]},"n/a")',
              F_X1)]
     for key, lab, v, fmt in rows:
-        ws.cell(R[key], 1, lab).font = Font(bold=key in ("ev", "ev_ebitda"))
+        _label(ws, R[key], 1, lab).font = Font(bold=key in ("ev", "ev_ebitda"))
         _put(ws, R[key], 2, v, fmt, bold=key in ("ev", "ev_ebitda"))
     ws.sheet_view.showGridLines = False
 
@@ -1606,14 +1698,14 @@ def write_balance_sheet(wb, ctx: Ctx):
     ta_ = lambda i: f"{c(i)}{R['total_assets']}"
     cap_ = lambda i: f"({c(i)}{R['total_equity']}+{c(i)}{R['borrowings']})"
     roa, roe, roce = on_avg(np_, ta_), on_avg(np_, eq_), on_avg(ebit_, cap_)
-    de = lambda i: f"=IFERROR({c(i)}{R['borrowings']}/{c(i)}{R['total_equity']},0)"
+    de = lambda i: f"=IFERROR({c(i)}{R['borrowings']}/{c(i)}{R['total_equity']},NA())"
     ic = lambda i: f"={c(i)}{R['fixed_assets']}+{c(i)}{R['cwip']}+{q(S_WC)}!{c(i)}{wc_r['nwc']}"
     ca = lambda i: (f"={c(i)}{R['receivables']}+{c(i)}{R['inventory']}+{c(i)}{R['cash']}+{c(i)}{R['other_ca']}"
                     f"+{c(i)}{R['loans_advances']}")
     cl = lambda i: f"={c(i)}{R['trade_payables']}+{c(i)}{R['st_borrowings']}+{c(i)}{R['other_liab']}"
-    cr = lambda i: f"=IFERROR({c(i)}{R['current_assets']}/{c(i)}{R['current_liabilities']},0)"
-    qr = lambda i: f"=IFERROR(({c(i)}{R['current_assets']}-{c(i)}{R['inventory']})/{c(i)}{R['current_liabilities']},0)"
-    cashr = lambda i: f"=IFERROR({c(i)}{R['cash']}/{c(i)}{R['current_liabilities']},0)"
+    cr = lambda i: f"=IFERROR({c(i)}{R['current_assets']}/{c(i)}{R['current_liabilities']},NA())"
+    qr = lambda i: f"=IFERROR(({c(i)}{R['current_assets']}-{c(i)}{R['inventory']})/{c(i)}{R['current_liabilities']},NA())"
+    cashr = lambda i: f"=IFERROR({c(i)}{R['cash']}/{c(i)}{R['current_liabilities']},NA())"
     w("roa", "Return on assets (net profit / average total assets)", roa, roa, fmt=F_PCT)
     w("roe", "Return on equity (net profit / average equity)", roe, roe, fmt=F_PCT)
     w("roce", "ROCE, pre-tax ((PBT + interest) / average (equity + borrowings))", roce, roce, fmt=F_PCT)
@@ -1637,6 +1729,8 @@ def write_wacc(wb, ctx: Ctx):
     ws = wb.create_sheet(S_WACC)
     pal = ctx.palette
     _title(ws, f"{ctx.fin.name} - CAPM & WACC", "Market-value weights: market cap and latest reported borrowings.", pal)
+    ws["A3"] = "Rates as %; amounts in ₹ Cr"
+    ws["A3"].font = Font(size=9, italic=True, color=GREY)
     ws.column_dimensions["A"].width = 40
     ws.column_dimensions["C"].width = 14
     ws.column_dimensions["D"].width = 90
@@ -1658,13 +1752,14 @@ def write_wacc(wb, ctx: Ctx):
         ("we", "Weight of equity", "=C12/(C12+C13)", F_PCT, ""),
         ("wd", "Weight of debt", "=C13/(C12+C13)", F_PCT, ""),
         ("wacc_base", "WACC, base case", "=C8*C14+C11*C15", F_PCT, ""),
-        ("g_base", "Terminal growth, base case (capped at WACC - 1%)", f"=MIN({D['g']},C16-0.01)", F_PCT, ""),
+        ("g_base", "Terminal growth, base case (at most WACC - minimum spread)", f"=MIN({D['g']},C16-{D['min_spread']})",
+         F_PCT, "Minimum spread: Drivers input block"),
         ("wacc_off", "Scenario offset: WACC (Drivers, active scenario)", f"={D['wacc_off']}", F_PCT, ""),
         ("wacc", "WACC used (active scenario)", "=C16+C18", F_PCT, "Ke for the 12-month roll-forward is unchanged"),
         ("g_off", "Scenario offset: terminal growth (Drivers, active scenario)", f"={D['g_off']}", F_PCT, ""),
         ("g", "Terminal growth used = base + offset (a higher g stays below the risk-free rate, never below base); "
-              "at most WACC used - 1%",
-         f"=MIN(IF(C20>0,MAX(C17,MIN(C17+C20,C5-{D['g_rf_margin']})),C17+C20),C19-0.01)", F_PCT,
+              "at most WACC used - minimum spread",
+         f"=MIN(IF(C20>0,MAX(C17,MIN(C17+C20,C5-{D['g_rf_margin']})),C17+C20),C19-{D['min_spread']})", F_PCT,
          "Margin below the risk-free rate: Drivers scenario inputs"),
     ]
     for key, label, f, fmt, note in rows:
@@ -1704,7 +1799,7 @@ def write_dcf(wb, ctx: Ctx):
            "income (cash and investments are added in the bridge) and lease liabilities are debt. Fade years: growth "
            "falls linearly to g; the reinvestment rate moves from the year-5 rate to g / RONIC. Terminal value = "
            "NOPAT x (1 + g) x (1 - g / RONIC) / (WACC - g).", pal)
-    ws.column_dimensions["A"].width = 46
+    ws.column_dimensions["A"].width = LABEL_MAX
     for j in range(ntot + 1):
         ws.column_dimensions[get_column_letter(2 + j)].width = 12
     ws.cell(3, 1, "₹ Cr").font = Font(size=9, italic=True, color=GREY)
@@ -1732,7 +1827,7 @@ def write_dcf(wb, ctx: Ctx):
                 "ebitda": f"={q(S_IS)}!{src}{is_r['ebitda']}",
                 "dep": f"={q(S_IS)}!{src}{is_r['depreciation']}",
                 "ebit": f"={c}{R['ebitda']}-{c}{R['dep']}",
-                "ebit_margin": f"=IFERROR({c}{R['ebit']}/{c}{R['revenue']},0)",
+                "ebit_margin": f"=IFERROR({c}{R['ebit']}/{c}{R['revenue']},NA())",
                 "tax_rate": f"={ctx.dy('tax_rate', n + j)}",
                 "nopat": f"={c}{R['ebit']}*(1-{c}{R['tax_rate']})",
                 "add_dep": f"={c}{R['dep']}",
@@ -1781,7 +1876,7 @@ def write_dcf(wb, ctx: Ctx):
               "period": "Discount period from the valuation date (years, mid-period)", "df": "Discount factor",
               "pv": "Present value of FCFF = FCFF x share x discount factor"}
     for key, lab in labels.items():
-        ws.cell(R[key], 1, lab).font = Font(bold=key in ("fcff", "pv"))
+        _label(ws, R[key], 1, lab).font = Font(bold=key in ("fcff", "pv"))
     last = ctx.col(n - 1)
     lastx_ic = ctx.col(n + nf - 1)
     prevx_ic = ctx.col(n + nf - 2)
@@ -1808,12 +1903,12 @@ def write_dcf(wb, ctx: Ctx):
          f'=IF({avg_ic}>0,{lastx}{R["nopat"]}/{avg_ic},"n/a")', F_PCT),
         ("roic_cap", "ROIC cap", f"={D['roic_cap']}", '0%'),
         ("roic", "ROIC used (capped; floored at g + 1%)",
-         f"=IF({avg_ic}>0,MIN(C{R['roic_cap']},MAX(C{R['roic_raw']},C{R['g']}+0.01)),C{R['roic_cap']})", F_PCT),
+         f"=IF({avg_ic}>0,MIN(C{R['roic_cap']},MAX(C{R['roic_raw']},C{R['g']}+{ctx.drv['min_spread']})),C{R['roic_cap']})", F_PCT),
         ("ronic_share", "Share of ROIC premium kept (active scenario)", f"={D['ronic_share']}", '0%'),
         ("ronic_ovr", "Terminal RONIC override (Drivers)", f'=IF(ISNUMBER({D["ronic_ovr"]}),{D["ronic_ovr"]},"none")', F_PCT),
         ("ronic_cap", "Cap on the RONIC rule", f"={D['ronic_cap']}", '0%'),
         ("ronic", "Terminal RONIC = MIN(cap, MAX(WACC, MIN(ROIC, WACC + share x (ROIC - WACC)))), floored at g + 1%",
-         f"=MAX(C{R['g']}+0.01,IF(ISNUMBER(C{R['ronic_ovr']}),C{R['ronic_ovr']},MIN(C{R['ronic_cap']},"
+         f"=MAX(C{R['g']}+{ctx.drv['min_spread']},IF(ISNUMBER(C{R['ronic_ovr']}),C{R['ronic_ovr']},MIN(C{R['ronic_cap']},"
          f"MAX(C{R['wacc']},MIN(C{R['roic']},C{R['wacc']}+C{R['ronic_share']}*(C{R['roic']}-C{R['wacc']}))))))", F_PCT),
         ("sum_pv_explicit", "PV of FCFF, explicit years", f"=SUM({first}{R['pv']}:{lastx}{R['pv']})", F_NUM),
         ("sum_pv_fade", "PV of FCFF, fade years", f"=SUM({get_column_letter(2 + nf)}{R['pv']}:{lastf}{R['pv']})", F_NUM),
@@ -1848,7 +1943,7 @@ def write_dcf(wb, ctx: Ctx):
     for key, lab, f, fmt in summary:
         r = R[key]
         bold = key in ("ev", "equity", "dcf_value", "dcf_12m")
-        ws.cell(r, 1, lab).font = Font(bold=bold)
+        _label(ws, r, 1, lab).font = Font(bold=bold)
         cell = ws.cell(r, 3, f)
         if fmt:
             cell.number_format = fmt
@@ -1869,8 +1964,12 @@ def _write_sensitivity(ws, ctx: Ctx, nf: int, nfade: int):
         Font(bold=True, color=pal.dark)
     ws.cell(h, 1, "WACC \\ g").font = Font(bold=True)
     lastx = get_column_letter(1 + nf)
+    hs, sc = h + len(WACC_STEPS) + 1, 2 + len(G_STEPS)  # step inputs: row below the grid, column right of it
+    ws.cell(hs, 1, "Step from the active g (input)").font = Font(size=9, color=GREY)
+    ws.cell(h, sc, "WACC step (input)").font = Font(size=9, color=GREY)
     for j, s in enumerate(G_STEPS):
-        cell = ws.cell(h, 2 + j, f"=$C${R['g']}+({s})")
+        mark_input(_put(ws, hs, 2 + j, s, F_PCT))
+        cell = ws.cell(h, 2 + j, f"=$C${R['g']}+{get_column_letter(2 + j)}${hs}")
         cell.number_format = F_PCT
         cell.font = Font(bold=True, color=pal.text_on_dark)
         cell.fill = _fill(pal.dark)
@@ -1883,7 +1982,8 @@ def _write_sensitivity(ws, ctx: Ctx, nf: int, nfade: int):
                       "share").font = Font(size=8, color=GREY)
     for i, s in enumerate(WACC_STEPS):
         r = h + 1 + i
-        wc = ws.cell(r, 1, f"=$C${R['wacc']}+({s})")
+        mark_input(_put(ws, r, sc, s, F_PCT))
+        wc = ws.cell(r, 1, f"=$C${R['wacc']}+${get_column_letter(sc)}{r}")
         wc.number_format = F_PCT
         wc.font = Font(bold=True)
         for j in range(len(G_STEPS)):
@@ -1891,9 +1991,9 @@ def _write_sensitivity(ws, ctx: Ctx, nf: int, nfade: int):
             w_, g_ = f"${hc(0)}{hr}", f"${hc(1)}{hr}"
             ws.cell(hr, H, f"=$A{r}")
             ws.cell(hr, H + 1, f"={get_column_letter(2 + j)}${h}")
-            ws.cell(hr, H + 2, f"=IF({avg_ic}>0,MIN($C${R['roic_cap']},MAX($C${R['roic_raw']},{g_}+0.01)),$C${R['roic_cap']})")
+            ws.cell(hr, H + 2, f"=IF({avg_ic}>0,MIN($C${R['roic_cap']},MAX($C${R['roic_raw']},{g_}+{ctx.drv['min_spread']})),$C${R['roic_cap']})")
             roic_ = f"${hc(2)}{hr}"
-            ws.cell(hr, H + 3, f"=MAX({g_}+0.01,IF(ISNUMBER($C${R['ronic_ovr']}),$C${R['ronic_ovr']},"
+            ws.cell(hr, H + 3, f"=MAX({g_}+{ctx.drv['min_spread']},IF(ISNUMBER($C${R['ronic_ovr']}),$C${R['ronic_ovr']},"
                                f"MIN($C${R['ronic_cap']},MAX({w_},MIN({roic_},"
                                f"{w_}+$C${R['ronic_share']}*({roic_}-{w_}))))))")
             ronic_ = f"${hc(3)}{hr}"
@@ -1937,7 +2037,7 @@ PEER_COLS = [("name", "Company", None), ("symbol", "Symbol", None), ("price", "P
 
 
 def write_peers(wb, ctx: Ctx):
-    from .peers import EV_EBITDA_RANGE, subject_snapshot
+    from .peers import subject_snapshot
 
     ws = wb.create_sheet(S_PEERS)
     pal = ctx.palette
@@ -1958,7 +2058,7 @@ def write_peers(wb, ctx: Ctx):
     evc = get_column_letter(1 + [k for k, _, _ in PEER_COLS].index("ev_ebitda"))
     c_bs, c_al, c_val, c_kept, c_st = (len(PEER_COLS) + k for k in range(1, 6))
     L_al, L_val, L_kept = (get_column_letter(x) for x in (c_al, c_val, c_kept))
-    lo, hi = EV_EBITDA_RANGE
+    lo, hi = ctx.drv["peer_ev_lo"], ctx.drv["peer_ev_hi"]  # Drivers inputs (peers.EV_EBITDA_RANGE)
     pm = ctx.val.peer_multiple
     last = r0 + len(rows) - 1
     rm = last + 2
@@ -2022,7 +2122,8 @@ def write_peers(wb, ctx: Ctx):
         ctx.refs["peer_p75"] = f"{q(S_PEERS)}!$C${T['t_p75']}"
     else:
         ctx.refs["peer_ev_ebitda"] = f"{q(S_PEERS)}!${evc}${rm}"
-    ws.cell(rm + 1, 1, f"EV/EBITDA uses peers between {lo:.0f}x and {hi:.0f}x whose balance sheet is within "
+    ws.cell(rm + 1, 1, f"EV/EBITDA uses peers between {EV_EBITDA_RANGE[0]:.0f}x and {EV_EBITDA_RANGE[1]:.0f}x "
+                       "(Drivers inputs) whose balance sheet is within "
                        f"{int(ctx.cfg['relative']['peer_bs_max_gap_months'])} months of the subject's (unknown dates "
                        "kept), then drops Tukey outliers; at least two peers.").font = Font(size=9, color=GREY)
     nxt = T["t_p75"] + 2
@@ -2098,10 +2199,11 @@ def _write_peer_history(ws, ctx: Ctx, companies, r: int):
 # --------------------------------------------------------------------------- #
 # Valuation summary (methods -> target -> rating)
 # --------------------------------------------------------------------------- #
-def _rating_formula(cell: str, cfg: dict) -> str:
+def _rating_formula(cell: str, cfg: dict, drv: Dict[str, str]) -> str:
+    """Rating from the expected total return; the thresholds are Drivers input cells (config rating_thresholds)."""
     expr = f'"{cfg.get("rating_floor", "SELL")}"'
-    for threshold, label in reversed(cfg["rating_thresholds"]):
-        expr = f'IF({cell}>={threshold},"{label}",{expr})'
+    for j, (_t, label) in reversed(list(enumerate(cfg["rating_thresholds"]))):
+        expr = f'IF({cell}>={drv[f"rating_{j}"]},"{label}",{expr})'
     return "=" + expr
 
 
@@ -2112,6 +2214,8 @@ def write_valuation_summary(wb, ctx: Ctx):
            "Target = weighted blend of DCF (rolled forward 12 months), P/E vs own 5-year history and EV/EBITDA vs peer "
            "median, on next-twelve-months (NTM) earnings; weights renormalise over methods that are available. A sourced "
            "sum-of-the-parts replaces the blend.", pal)
+    ws["A3"] = "₹ per share unless stated; amounts in ₹ Cr"
+    ws["A3"].font = Font(size=9, italic=True, color=GREY)
     ws.column_dimensions["A"].width = 52
     for col in "BCDEFGH":
         ws.column_dimensions[col].width = 13
@@ -2133,7 +2237,7 @@ def write_valuation_summary(wb, ctx: Ctx):
     rows = {"price": "Month-end price at fiscal year end (₹)",
             "earn": "Earnings for P/E: attributable profit excl. exceptional items (₹ Cr)",
             "attrib": "Attributable profit (₹ Cr)", "eps": "Reported EPS (₹)",
-            "shares": "Share count (Cr) = attributable profit / EPS if within 0.67x-1.5x of today's, else today's",
+            "shares": "Share count (Cr) = attributable profit / EPS if within the Drivers band of today's, else today's",
             "pe": "P/E (x)", "kept": "P/E kept (x) (years above the outlier multiple x median excluded)"}
     for j, key in enumerate(rows):
         R[f"pe_{key}"] = r + 1 + j
@@ -2155,14 +2259,14 @@ def write_valuation_summary(wb, ctx: Ctx):
         _put(ws, R["pe_attrib"], j, f"={isc('profit_attributable')}", F_NUM)
         _put(ws, R["pe_eps"], j, f"={isc('eps')}", F_EPS)
         ratio = f"({cl}{R['pe_attrib']}/{cl}{R['pe_eps']})/{D['shares']}"
-        _put(ws, R["pe_shares"], j, f"=IF(AND({cl}{R['pe_eps']}>0,{cl}{R['pe_attrib']}>0),IF(AND({ratio}>0.67,"
-                                    f"{ratio}<1.5),{cl}{R['pe_attrib']}/{cl}{R['pe_eps']},{D['shares']}),{D['shares']})",
+        _put(ws, R["pe_shares"], j, f"=IF(AND({cl}{R['pe_eps']}>0,{cl}{R['pe_attrib']}>0),IF(AND({ratio}>{D['share_lo']},"
+                                    f"{ratio}<{D['share_hi']}),{cl}{R['pe_attrib']}/{cl}{R['pe_eps']},{D['shares']}),{D['shares']})",
              '#,##0.00')
         _put(ws, R["pe_pe"], j, f"={cl}{R['pe_price']}/({cl}{R['pe_earn']}/{cl}{R['pe_shares']})", F_X1, bold=True)
         _put(ws, R["pe_kept"], j, f'=IF(COUNT({rng})<2,{cl}{R["pe_pe"]},IF({cl}{R["pe_pe"]}<=$C${R["pe_out_mult"]}'
                                   f'*$C${R["pe_med_all"]},{cl}{R["pe_pe"]},"excluded"))', F_X1)
     ws.cell(R["pe_out_mult"], 1, "Outlier multiple of the median (config relative.pe_outlier_multiple)")
-    _put(ws, R["pe_out_mult"], 3, float(rel["pe_outlier_multiple"]), '0.0', color=BLUE)
+    mark_input(_put(ws, R["pe_out_mult"], 3, float(rel["pe_outlier_multiple"]), '0.0'))
     ws.cell(R["pe_med_all"], 1, "Median P/E, all years (x)")
     _put(ws, R["pe_med_all"], 3, f'=IF(COUNT({rng})>=1,MEDIAN({rng}),"n/a")', F_X1)
     ttm_pe = fin.ttm.get("profit_for_pe")
@@ -2208,8 +2312,10 @@ def write_valuation_summary(wb, ctx: Ctx):
             continue
         if isinstance(f, str) and "{" in f and key != "ntm_eps":
             f = f.format(**sub)
-        _put(ws, R[key], 3, f, fmt, bold=key in ("pe_base",),
-             color=BLUE if key in ("pe_rev",) or (key == "pe_cur_earn" and not isinstance(f, str)) else None)
+        c = _put(ws, R[key], 3, f, fmt, bold=key in ("pe_base",),
+                 color=BLUE if key in ("pe_rev",) or (key == "pe_cur_earn" and not isinstance(f, str)) else None)
+        if key == "pe_rev":
+            mark_input(c)
     pe_ok = f'AND(ISNUMBER(C{R["pe_base"]}),C{R["ntm_eps"]}>0)'
     for key, m in (("pe_value", "pe_active"), ("pe_low", "pe_bear"), ("pe_high", "pe_bull")):
         _put(ws, R[key], 3, f'=IF({pe_ok},C{R[m]}*C{R["ntm_eps"]},"n/a")', F_RS, bold=key == "pe_value")
@@ -2282,15 +2388,14 @@ def write_valuation_summary(wb, ctx: Ctx):
         for s in sotp_rows:
             ws.cell(r, 1, s["segment"])
             if s.get("value_cr") is None:
-                _put(ws, r, 2, float(s["metric_value_cr"]), F_NUM, color="C55A11")
-                _put(ws, r, 3, float(s["multiple"]), F_X1, color="C55A11")
+                mark_input(_put(ws, r, 2, float(s["metric_value_cr"]), F_NUM), sourced=True)
+                mark_input(_put(ws, r, 3, float(s["multiple"]), F_X1), sourced=True)
                 _put(ws, r, 4, f"=B{r}*C{r}", F_NUM)
             else:
-                _put(ws, r, 4, float(s["value_cr"]), F_NUM, color="C55A11")
+                mark_input(_put(ws, r, 4, float(s["value_cr"]), F_NUM), sourced=True)
             ws.cell(r, 5, s.get("method", ""))
             ws.cell(r, 9, s["source_text"]).font = Font(size=9, color=GREY)
-            for cc in range(1, 5):
-                ws.cell(r, cc).fill = _fill(OVERRIDE_FILL)
+            ws.cell(r, 1).fill = _fill(OVERRIDE_FILL)
             r += 1
         R["sotp_ev"] = r
         ws.cell(r, 1, "Total segment EV (₹ Cr)").font = Font(bold=True)
@@ -2328,7 +2433,7 @@ def write_valuation_summary(wb, ctx: Ctx):
     _put(ws, R["target"], 3, f"=IF(C{R['sotp_on']}=1,{sotp_ref},E{R['blend']})", F_RS, bold=True)
     _put(ws, R["upside"], 3, f"=C{R['target']}/C{R['price']}-1", '+0.0%;-0.0%;0.0%')
     _put(ws, R["etr"], 3, f"=C{R['upside']}+C{R['div_yield']}", '+0.0%;-0.0%;0.0%', bold=True)
-    _put(ws, R["rating"], 3, _rating_formula(f"C{R['etr']}", ctx.cfg), None, bold=True)
+    _put(ws, R["rating"], 3, _rating_formula(f"C{R['etr']}", ctx.cfg, ctx.drv), None, bold=True)
     for key in ("target", "rating"):
         ws.cell(R[key], 3).fill = _fill(pal.light)
         ws.cell(R[key], 1).fill = _fill(pal.light)
@@ -2373,8 +2478,7 @@ def _write_linked_sotp(ws, ctx: Ctx, R: Dict[str, int], r: int, net_cash: str, s
             j = seg_row[s["build_segment"]]
             _put(ws, r, 2, f"={ntm_rb(ctx.r(S_RB, f's{j}_ebitda'))}*{k}", F_NUM)
             for col, val, fmt in ((3, s["multiple"], F_X1), (5, s["stake"], '0%')):
-                cell = _put(ws, r, col, float(val), fmt, color="C55A11")
-                cell.fill = _fill(OVERRIDE_FILL)
+                mark_input(_put(ws, r, col, float(val), fmt), sourced=True)
         _put(ws, r, 4, f"=B{r}*C{r}", F_NUM)
         _put(ws, r, 6, f"=(1-E{r})*D{r}", F_NUM)
         _put(ws, r, 7, f"=D{r}-F{r}", F_NUM)
@@ -2433,14 +2537,19 @@ def _write_target_sensitivity(ws, ctx: Ctx, R: Dict[str, int], mrows: Dict[str, 
         ws.cell(r, 1, "Target: P/E x NTM EPS not shown (no P/E value).").font = Font(size=9, color=GREY)
         return
     ws.cell(r, 1, "Target: P/E multiple (rows) \\ NTM EPS (columns)").font = Font(bold=True)
+    hs, sc = r + 1 + len(PE_STEPS), 2 + len(EPS_STEPS)  # step inputs: row below the grid, column right of it
+    ws.cell(hs, 1, "NTM EPS step (input)").font = Font(size=9, color=GREY)
+    ws.cell(r, sc, "P/E step (input)").font = Font(size=9, color=GREY)
     for j, s in enumerate(EPS_STEPS):
-        cell = ws.cell(r, 2 + j, f"=$C${R['ntm_eps']}*(1+({s}))")
+        mark_input(_put(ws, hs, 2 + j, s, '0%'))
+        cell = ws.cell(r, 2 + j, f"=$C${R['ntm_eps']}*(1+{get_column_letter(2 + j)}${hs})")
         cell.number_format = F_EPS
         cell.font = Font(bold=True, color=pal.text_on_dark)
         cell.fill = _fill(pal.dark)
     for i, s in enumerate(PE_STEPS):
         rr = r + 1 + i
-        _put(ws, rr, 1, f"=$C${R['pe_active']}*(1+({s}))", F_X1, bold=True)
+        mark_input(_put(ws, rr, sc, s, '0%'))
+        _put(ws, rr, 1, f"=$C${R['pe_active']}*(1+${get_column_letter(sc)}{rr})", F_X1, bold=True)
         for j in range(len(EPS_STEPS)):
             f = (f"=IF({sotp_on}=1,{sotp_ref},{contrib('dcf')}+{contrib('ev')}+{wt('pe')}*$A{rr}"
                  f"*{get_column_letter(2 + j)}${r})")
@@ -2468,6 +2577,8 @@ def write_scenarios(wb, ctx: Ctx):
            "Columns B-D: snapshot at build (each scenario through forecast, DCF and multiples, computed by the Python "
            "engine; grey values). Column E is live and follows Drivers!C4. If an input changes, the stale checks below "
            "say so: rebuild the model to refresh the snapshot.", pal)
+    ws["A3"] = "₹ per share unless stated; amounts in ₹ Cr"
+    ws["A3"].font = Font(size=9, italic=True, color=GREY)
     ws.column_dimensions["A"].width = 52
     for col in "BCDEF":
         ws.column_dimensions[col].width = 14
@@ -2521,7 +2632,7 @@ def write_scenarios(wb, ctx: Ctx):
     R["check"] = r
     r += 1
     ws.cell(r, 1, "Scenario snapshot status").font = Font(bold=True)
-    _put(ws, r, 3, f'=IF(ABS(C{R["check"]})<0.01,"OK","STALE: rebuild the model")', None, bold=True)
+    _put(ws, r, 3, f'=IF(ABS(C{R["check"]})<{D["stale_tol"]},"OK","STALE: rebuild the model")', None, bold=True)
     R["status"] = r
 
     # reverse DCF: DCF value today at one flat 5-year growth rate, snapshot; implied growth live at the live price
@@ -2601,14 +2712,14 @@ def write_checks(wb, ctx: Ctx):
          "Forecast cash comes from the Cash Flow sheet, so this is a real check (no plug)"),
         ("cash", "Cash flow adds up in the reported years (largest |CFO + CFI + CFF - net cash flow|, ₹ Cr)",
          absmax(rng(S_CF, "cash_check", 0, n - 1)), 2.0, "<=", '#,##0.0',
-         "Limit: Screener rounds each line to 1 Cr (blue cell). Balance-sheet cash is not compared: Screener's "
+         "Limit: Screener rounds each line to 1 Cr (input cell). Balance-sheet cash is not compared: Screener's "
          "'Cash Equivalents' excludes some bank balances"),
         ("netblock", "Net block stays >= 0 in the forecast (smallest closing net block, ₹ Cr)",
          f"=MIN({rng(S_PPE, 'closing_net', n, ctx.n_all - 1)})", 0.0, ">=", F_NUM,
          "Depreciation is capped at the opening net block"),
         ("wacc_g", "WACC above terminal growth (WACC - g, active scenario)",
-         f"={q(S_DCF)}!$C${dcf['wacc']}-{q(S_DCF)}!$C${dcf['g']}", 0.01, ">=", F_PCT,
-         "Terminal growth is capped at WACC - 1 pp"),
+         f"={q(S_DCF)}!$C${dcf['wacc']}-{q(S_DCF)}!$C${dcf['g']}", f"={D['min_spread']}", ">=", F_PCT,
+         "Terminal growth is capped at WACC - the minimum spread (Drivers input block)"),
         ("weights", "Target weights used sum to 1",
          f"=SUM({q(S_VAL)}!$D${vs['m_dcf']}:$D${vs['m_ev']})", 1.0, "=", '0.000',
          "Weights renormalise over the methods with a value"),
@@ -2617,7 +2728,7 @@ def write_checks(wb, ctx: Ctx):
           f"{q(S_SCEN)}!$B${scen['target']}-{q(S_SCEN)}!$C${scen['target']})"), 0.0, ">=", F_RS,
          "Scenarios sheet, columns B-D"),
         ("snapshot", "Scenario snapshot matches the live model (Scenarios check cell, ₹)",
-         f"={q(S_SCEN)}!$C${scen['check']}", 0.01, "abs<", '0.00',
+         f"={q(S_SCEN)}!$C${scen['check']}", f"={D['stale_tol']}", "abs<", '0.00',
          "Rebuild the model after changing inputs; the stored bull / base / bear values are from the build"),
     ]
     if q_anchored(ctx):
@@ -2646,7 +2757,9 @@ def write_checks(wb, ctx: Ctx):
         R[key] = r
         ws.cell(r, 1, lab)
         _put(ws, r, 2, val, fmt)
-        _put(ws, r, 3, lim, fmt, color=BLUE if not isinstance(lim, str) else None)
+        lc = _put(ws, r, 3, lim, fmt)
+        if not isinstance(lim, str):
+            mark_input(lc)
         test = {"<=": f"B{r}<=C{r}", ">=": f"ROUND(B{r},9)>=C{r}", "=": f"ABS(B{r}-C{r})<0.000001",
                 "abs<": f"ABS(B{r})<C{r}", "abs<=": f"ABS(B{r})<=C{r}",
                 "anchor": f"AND(ROUND(B{r},9)>=ROUND(Drivers!$C${A['a_floor']},9),ROUND(B{r},9)<=ROUND(C{r},9))"}[op]
@@ -2676,7 +2789,7 @@ def write_checks(wb, ctx: Ctx):
     R["tv"] = r
     ws.cell(r, 1, "Terminal value share of DCF enterprise value")
     _put(ws, r, 2, f"={q(S_DCF)}!$C${dcf['tv_share']}", '0%')
-    _put(ws, r, 3, float(cfg["checks"]["tv_share_max"]), '0%', color=BLUE)
+    mark_input(_put(ws, r, 3, float(cfg["checks"]["tv_share_max"]), '0%'))
     _put(ws, r, 4, f'=IF(B{r}<=C{r},"within limit","above limit")', None, bold=True)
     ws.cell(r, 5, f"Flag {flag_title('TV_SHARE_HIGH')} (TV_SHARE_HIGH) above the limit").font = Font(size=9, color=GREY)
     r += 1
@@ -2722,9 +2835,9 @@ def write_analyst_inputs(wb, ctx: Ctx):
     _title(ws, f"{ctx.fin.name} - Analyst Inputs",
            "Sourced inputs from <SYMBOL>_analyst_inputs.json written by the host agent. Each changes the model only where "
            "shown (orange cells on the Drivers / Valuation Summary sheets).", pal)
-    for col, w in zip("ABCDE", (34, 16, 16, 50, 90)):
+    for col, w in zip("ABCDEF", (34, 16, 18, 16, 50, 90)):
         ws.column_dimensions[col].width = w
-    _head_row(ws, 4, ["Item", "Analyst value", "Model value", "Rationale", "Source"], pal)
+    _head_row(ws, 4, ["Item", "Analyst value", "Unit", "Model value", "Rationale", "Source"], pal)
     if ai is None:
         ws.cell(5, 1, "None: the model uses only reported data and config/market.json.").font = Font(color=GREY)
         return
@@ -2739,11 +2852,12 @@ def write_analyst_inputs(wb, ctx: Ctx):
         elif isinstance(e["value"], float):
             c.number_format = F_NUM
         c.fill = _fill(OVERRIDE_FILL)
+        ws.cell(r, 3, e.get("unit", ""))
         if e["model"] is not None:
-            m = ws.cell(r, 3, e["model"])
+            m = ws.cell(r, 4, e["model"])
             m.number_format = '0.0%' if abs(e["model"]) < 5 else '0.0'
-        ws.cell(r, 4, e["rationale"]).alignment = Alignment(wrap_text=True)
-        ws.cell(r, 5, e["source"]).alignment = Alignment(wrap_text=True)
+        ws.cell(r, 5, e["rationale"]).alignment = Alignment(wrap_text=True)
+        ws.cell(r, 6, e["source"]).alignment = Alignment(wrap_text=True)
     ws.sheet_view.showGridLines = False
 
 
@@ -2808,7 +2922,11 @@ def write_cover(wb, ctx: Ctx):
     r += 2
     ws.cell(r, 2, "How to read this model").font = Font(size=13, bold=True, color=pal.dark)
     notes = [
-        "Blue numbers are reported figures or inputs; black numbers are formulas; orange cells are sourced analyst inputs.",
+        "Yellow cells are inputs you can edit; orange cells are sourced analyst inputs; blue numbers are reported "
+        "figures; black numbers are formulas.",
+        "Sheets are protected without a password so formulas are not overwritten by accident (Review > Unprotect "
+        "Sheet to edit them). Long row definitions are in cell comments.",
+        "Named cells: " + ", ".join(NAMED_RANGES) + " (Formulas > Name Manager).",
         "Change the scenario in Drivers!C4 (1 Base, 2 Bull, 3 Bear). Only forecast years and the valuation change.",
         "Change the year on the Dashboard (cell E6) to update the KPI cards and charts.",
         "Liquidity ratios are approximations: Screener does not split current and non-current items.",
@@ -2873,12 +2991,143 @@ def build_workbook(fin: CompanyFinancials, drivers: Drivers, forecast: Forecast,
     # sheet order: Valuation Summary before Peers
     wb.move_sheet(S_VAL, offset=-1)
     build_dashboard(wb, ctx)
+    _finalize(wb, ctx)
     wb.calculation = CalcProperties(fullCalcOnLoad=True)
     wb.active = wb.sheetnames.index(S_DASH)
     return wb
 
 
-def write_model(path, *args, **kwargs) -> str:
+def write_model(path, *args, cache_values: Optional[bool] = None, **kwargs) -> str:
+    """Build and save the workbook. With LibreOffice installed the saved file also gets cached values (every formula's
+    result stored next to it), so viewers that do not recalculate (previews, pandas, mail clients) show numbers; Excel
+    still recalculates on open. ``cache_values=None`` follows the EQUITY_AGENT_CACHE_VALUES environment variable
+    (default on; "0" turns it off)."""
+    import os
+
+    from . import recalc
+
     wb = build_workbook(*args, **kwargs)
     wb.save(path)
+    if cache_values is None:
+        cache_values = os.environ.get("EQUITY_AGENT_CACHE_VALUES", "1") != "0"
+    if cache_values and recalc.soffice_path() is not None:
+        recalc.cache_values(path)
     return str(path)
+
+
+# --------------------------------------------------------------------------- #
+# workbook hygiene: number formats, protection, print setup, names
+# --------------------------------------------------------------------------- #
+def _split_sections(fmt: str) -> List[str]:
+    out, cur, in_q = [], "", False
+    for ch in fmt:
+        if ch == '"':
+            in_q = not in_q
+        if ch == ";" and not in_q:
+            out.append(cur)
+            cur = ""
+        else:
+            cur += ch
+    return out + [cur]
+
+
+def _unquoted(sec: str) -> str:
+    return re.sub(r'"[^"]*"|\\.|\[[^\]]*\]', "", sec)
+
+
+def is_date_format(fmt: str) -> bool:
+    return fmt != "General" and bool(re.search(r"[dmyhs]", _unquoted(fmt), re.I))
+
+
+def _zero_text(sec: str) -> str:
+    """How zero looks in a format section (no sign): quoted text kept, the number pattern as 0 with its decimals."""
+    out, i = "", 0
+    while i < len(sec):
+        ch = sec[i]
+        if ch == '"':
+            j = sec.index('"', i + 1)
+            out += sec[i + 1:j]
+            i = j + 1
+        elif ch == "\\":
+            out += sec[i + 1:i + 2]
+            i += 2
+        elif ch == "_":
+            out += " "
+            i += 2
+        elif ch == "*":
+            i += 2
+        elif ch == "[":
+            i = sec.index("]", i) + 1
+        elif ch in "#0?,.":
+            m = re.match(r"[#0?,]*(\.([0#?]+))?", sec[i:])
+            dec = len(m.group(2) or "")
+            out += "0" + ("." + "0" * dec if dec else "")
+            i += max(1, m.end())
+        elif ch == "+":
+            i += 1
+        else:
+            out += ch
+            i += 1
+    return out
+
+
+def safe_format(fmt: str) -> str:
+    """A number format that shows no negative zero: values that round to zero at the shown precision display as an
+    unsigned zero (a literal), positives and negatives as before. Conditional sections in this order behave the same
+    in Excel and LibreOffice: the third (else) section prints no sign, so negatives carry an explicit '-' or
+    parentheses."""
+    if not fmt or fmt == "General" or "@" in fmt or fmt.startswith("[>=") or is_date_format(fmt):
+        return fmt
+    secs = _split_sections(fmt)
+    pos = secs[0]
+    m = re.search(r"\.([0#?]+)", _unquoted(pos))
+    dec = len(m.group(1)) if m else 0
+    h = 0.5 * 10 ** -dec / (100 if "%" in _unquoted(pos) else 1)
+    hs = f"{h:.12f}".rstrip("0").rstrip(".")
+    neg = secs[1] if len(secs) > 1 and secs[1] else pos
+    if "-" not in _unquoted(neg) and "(" not in _unquoted(neg):
+        neg = "-" + neg
+    return f'[>={hs}]{pos};[>-{hs}]"{_zero_text(pos)}";{neg}'
+
+
+NAMED_RANGES = ("Scenario", "SelectedYear", "WACC", "g", "Target", "Shares")
+
+
+def _finalize(wb, ctx: Ctx):
+    """Formats without negative zero; every sheet protected without a password (input cells unlocked, columns and
+    rows can still be resized); print areas, landscape A4 fitted to the page width with the frozen rows / columns as
+    print titles (the Dashboard on one page); workbook names for the main inputs and results."""
+    from openpyxl.workbook.defined_name import DefinedName
+
+    cache: Dict[str, str] = {}
+    for ws in wb.worksheets:
+        for row in ws.iter_rows():
+            for c in row:
+                f = c.number_format
+                if c.value is not None and f and f != "General":
+                    if f not in cache:
+                        cache[f] = safe_format(f)
+                    if cache[f] != f:
+                        c.number_format = cache[f]
+        ws.protection.sheet = True
+        ws.protection.formatColumns = False
+        ws.protection.formatRows = False
+        ws.print_area = f"A1:{get_column_letter(max(1, ws.max_column))}{max(1, ws.max_row)}"
+        ws.page_setup.orientation = "landscape"
+        ws.page_setup.paperSize = ws.PAPERSIZE_A4
+        ws.sheet_properties.pageSetUpPr.fitToPage = True
+        ws.page_setup.fitToWidth = 1
+        ws.page_setup.fitToHeight = 1 if ws.title == S_DASH else 0
+        fp = ws.freeze_panes
+        if fp and ws.title != S_DASH:
+            m = re.match(r"([A-Z]+)(\d+)", fp)
+            col, row_ = m.group(1), int(m.group(2))
+            if row_ > 1:
+                ws.print_title_rows = f"1:{row_ - 1}"
+            if col != "A":
+                ws.print_title_cols = f"A:{get_column_letter(max(1, ws[col + '1'].column - 1))}"
+    names = {"Scenario": "Drivers!$C$4", "SelectedYear": f"{S_DASH}!$E$6",
+             "WACC": f"{q(S_DCF)}!$C${DCF_ROWS['wacc']}", "g": f"{q(S_DCF)}!$C${DCF_ROWS['g']}",
+             "Target": ctx.refs["target"], "Shares": ctx.drv["shares"]}
+    for name in NAMED_RANGES:
+        wb.defined_names[name] = DefinedName(name, attr_text=names[name])

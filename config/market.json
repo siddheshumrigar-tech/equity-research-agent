@@ -17,6 +17,8 @@
   "beta_blume": true,
   "forecast_years": 5,
   "fade_years": 5,
+  "min_wacc_g_spread": 0.01,
+  "min_wacc_g_spread_source": "Terminal growth stays at least 1 pp below WACC (and ROIC / RONIC at least 1 pp above g) so the Gordon terminal value stays finite and bounded.",
   "roic_cap": 1.0,
   "ronic_cap": 0.40,
   "ronic_cap_source": "Cap on the terminal return on new capital from the rule WACC + share x (ROIC - WACC): new investment by even the strongest franchise is assumed to earn at most 40% after tax in perpetuity. A sourced analyst RONIC is not capped.",

@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 os.environ["EQUITY_AGENT_NO_HISTORY"] = "1"  # tests must not write to memory/learnings.json
+os.environ["EQUITY_AGENT_CACHE_VALUES"] = "0"  # no LibreOffice pass per workbook (speed); tests opt in
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))

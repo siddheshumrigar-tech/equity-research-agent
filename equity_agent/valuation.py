@@ -61,6 +61,7 @@ WACC_STEPS = [-0.01, -0.005, 0.0, 0.005, 0.01]
 G_STEPS = [-0.01, -0.005, 0.0, 0.005, 0.01]
 GROWTH_STEPS = [-0.02, -0.01, 0.0, 0.01, 0.02]
 MARGIN_STEPS = [-0.02, -0.01, 0.0, 0.01, 0.02]
+SHARE_BAND = (0.67, 1.5)  # P/E history share count: profit / EPS used when within this band of today's count
 PE_STEPS = [-0.2, -0.1, 0.0, 0.1, 0.2]  # target grid: P/E multiple used x (1 + step)
 EPS_STEPS = [-0.1, -0.05, 0.0, 0.05, 0.1]  # ... and NTM EPS x (1 + step)
 METHODS = ("dcf", "pe", "ev_ebitda")
@@ -101,6 +102,11 @@ def verdict_for(upside: float, cfg: dict) -> str:  # backwards-compatible name
     return rating_for(upside, with_defaults(cfg))
 
 
+def min_spread(cfg: dict) -> float:
+    """Minimum WACC - terminal growth spread (also ROIC and RONIC >= g + spread); config ``min_wacc_g_spread``."""
+    return float(cfg.get("min_wacc_g_spread", 0.01))
+
+
 def scenario_rates(wacc: float, g: float, rf: float, scenario: str, cfg: dict) -> (float, float):
     """WACC and terminal growth for a scenario (Decision 4): WACC + offset; g + offset, where a higher g stays
     ``terminal_growth_rf_margin`` below the risk-free rate (never below the base g) and every g stays at least
@@ -111,7 +117,7 @@ def scenario_rates(wacc: float, g: float, rf: float, scenario: str, cfg: dict) -
     gs = g + off
     if off > 0:
         gs = max(g, min(gs, rf - float(sc.get("terminal_growth_rf_margin", 0.0025))))
-    return ws, min(gs, ws - 0.01)
+    return ws, min(gs, ws - min_spread(cfg))
 
 
 def ronic_rule(roic: float, wacc: float, share: float) -> float:
@@ -137,6 +143,7 @@ class DCFInputs:
     reinvestment_rate_last: float = 0.0  # final explicit year: net reinvestment / NOPAT (0 when NOPAT <= 0)
     ronic_cap: float = 1.0  # cap on the RONIC rule (not on an analyst input)
     stub: float = 1.0  # share of the first forecast year after the valuation date (1 = valued at the FY0 year-end)
+    min_spread: float = 0.01  # ROIC and RONIC stay at least this far above g (config min_wacc_g_spread)
 
 
 def reinvestment_rate(reinvestment: float, nopat: float) -> float:
@@ -163,7 +170,8 @@ def dcf_inputs(forecast: Forecast, drivers: Drivers, cfg: dict, stub: float = 1.
                      ebitda_margin_last=F["ebitda"][-1] / s[-1] if s[-1] else 0.0, roic_raw=roic_raw,
                      roic_cap=cfg.get("roic_cap", 1.0), n_fade=int(cfg.get("fade_years", 5)),
                      reinvestment_rate_last=reinvestment_rate(F["reinvestment"][-1], F["nopat"][-1]),
-                     ronic_cap=float(cfg.get("ronic_cap", 1.0)), stub=stub)
+                     ronic_cap=float(cfg.get("ronic_cap", 1.0)), stub=stub,
+                     min_spread=min_spread(cfg))
 
 
 @dataclass
@@ -198,7 +206,7 @@ class DCFResult:
 def effective_roic(inp: DCFInputs, g: float) -> float:
     if inp.roic_raw is None:
         return inp.roic_cap
-    return min(inp.roic_cap, max(inp.roic_raw, g + 0.01))
+    return min(inp.roic_cap, max(inp.roic_raw, g + inp.min_spread))
 
 
 def three_stage(inp: DCFInputs, wacc: float, g: float, share: float, ronic_override: Optional[float] = None) -> DCFResult:
@@ -210,7 +218,7 @@ def three_stage(inp: DCFInputs, wacc: float, g: float, share: float, ronic_overr
         rule = ronic_rule(roic, wacc, share)
         capped = rule > inp.ronic_cap
         ronic = min(rule, inp.ronic_cap)
-    ronic = max(ronic, g + 0.01)
+    ronic = max(ronic, g + inp.min_spread)
     n_exp, n_fade = len(inp.fcff), inp.n_fade
     rate0, target = inp.reinvestment_rate_last, g / ronic
     rev, rev_f, g_f, np_f, rr_f, re_f, fc_f = inp.sales_last, [], [], [], [], [], []
@@ -275,7 +283,8 @@ def pe_share_count(fin: CompanyFinancials, k: int) -> float:
     """Share count for year ``k``: attributable profit / reported EPS when within 0.67x-1.5x of today's count."""
     eps = fin.eps[k] if k < len(fin.eps) else None
     npf = fin.lines["profit_attributable"][k]
-    if eps and eps > 0 and npf > 0 and 0.67 < (npf / eps) / fin.shares_cr < 1.5:
+    lo, hi = SHARE_BAND
+    if eps and eps > 0 and npf > 0 and lo < (npf / eps) / fin.shares_cr < hi:
         return npf / eps
     return fin.shares_cr
 
@@ -664,8 +673,8 @@ def compute_valuation(fin: CompanyFinancials, drivers: Drivers, forecast: Foreca
     g = cfg["terminal_growth"]
     if analyst is not None and analyst.terminal_growth is not None:
         g = analyst.terminal_growth
-    if wacc - g < 0.01:
-        new_g = wacc - 0.01
+    if wacc - g < min_spread(cfg):
+        new_g = wacc - min_spread(cfg)
         warnings.append(f"Terminal growth {g:.2%} too close to WACC {wacc:.2%}; reduced to {new_g:.2%}.")
         g = new_g
     wacc_base, g_base = wacc, g

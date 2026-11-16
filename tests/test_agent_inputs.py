@@ -92,7 +92,8 @@ def test_excel_marks_overrides(res_tata_ai, tmp_path):
     assert cell.fill.start_color.rgb.endswith("FCE4D6")
     assert ws["I7"].comment is None
     ai_ws = wb["Analyst Inputs"]
-    assert any("SAMPLE Q2 FY27 earnings call" in str(ai_ws.cell(rr, 5).value) for rr in range(5, 15))
+    assert any("SAMPLE Q2 FY27 earnings call" in str(ai_ws.cell(rr, 6).value) for rr in range(5, 15))
+    assert ai_ws["C4"].value == "Unit" and ai_ws["C5"].value == "%"  # first entry: a growth override
 
 
 def test_narrative_validation(res_tata):
