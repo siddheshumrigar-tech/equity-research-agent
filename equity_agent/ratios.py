@@ -74,6 +74,118 @@ def annual(res) -> Dict[str, Series]:
     return out
 
 
+# Ratios sheet rows (Excel labels; tests/test_ratios_sheet.py checks every row against these series)
+EXTENDED_LABELS = {
+    "net_margin": "Net margin (PAT / revenue)",
+    "asset_turnover": "Asset turnover (revenue / average total assets, x)",
+    "equity_multiplier": "Equity multiplier (average total assets / average equity, x)",
+    "roe_dupont": "ROE = net margin x asset turnover x equity multiplier",
+    "ebit_operating": "Operating EBIT (EBITDA - depreciation, ₹ Cr)",
+    "tax_rate": "Tax rate (tax / PBT)",
+    "nopat": "NOPAT = operating EBIT x (1 - tax rate) (₹ Cr)",
+    "invested_capital": "Operating invested capital (₹ Cr, Balance Sheet)",
+    "roic": "ROIC (NOPAT / average operating invested capital)",
+    "shares": "Shares (Cr, Schedules)",
+    "eps": "EPS (₹, Income Statement)",
+    "bvps": "Book value per share (₹) = equity / shares",
+    "dps": "Dividend per share (₹) = dividends / shares",
+    "fcf": "Free cash flow = CFO - capex (₹ Cr)",
+    "fcfps": "Free cash flow per share (₹)",
+}
+MULTIPLE_LABELS = {"pe": "P/E (x)", "pb": "P/B (x)", "ev": "EV (₹ Cr)", "ev_ebitda": "EV/EBITDA (x)",
+                   "fcf_yield": "FCF yield", "div_yield": "Dividend yield"}
+IMPLIED_LABELS = {"mcap": "Market cap (₹ Cr) = price x shares", "ev": "EV (₹ Cr) = market cap - net cash bridge",
+                  "pe": "P/E on NTM EPS (x)", "ev_ebitda": "EV/EBITDA on NTM EBITDA (x)",
+                  "fcf_yield": "FCF yield on NTM CFO - capex", "pb": "P/B on NTM book equity (x)"}
+
+
+def _avg(s: Series) -> Series:
+    return [None] + [None if s[i - 1] is None or s[i] is None else (s[i - 1] + s[i]) / 2 for i in range(1, len(s))]
+
+
+def shares_by_year(res) -> Series:
+    """Reported years: attributable profit / reported EPS (the year's own count; today's count when EPS is missing);
+    forecast years: the valuation share count (as the Schedules sheet)."""
+    f, n_fc, sh = res.fin, len(res.forecast.years), res.valuation.shares_cr
+    out: Series = []
+    for a, e in zip(f.lines["profit_attributable"], f.eps):
+        e = e if e is not None else a / sh
+        out.append(a / e if e > 0 else None)
+    return out + [sh] * n_fc
+
+
+def extended(res) -> Dict[str, Series]:
+    """DuPont, ROIC and per-share series for reported + forecast years (the Ratios sheet).
+
+    DuPont uses the averages of ``annual``: net margin (PAT / revenue) x asset turnover (revenue / average total
+    assets) x equity multiplier (average total assets / average equity) = ROE. ROIC = NOPAT / average operating
+    invested capital (net block + CWIP + operating working capital, as the DCF), NOPAT = (EBITDA - depreciation) x
+    (1 - tax / PBT). Free cash flow = CFO - capex (the one chart definition; the DCF uses FCFF)."""
+    f, fc, v = res.fin, res.forecast, res.valuation
+    L, F = f.lines, fc.lines
+    cat = lambda k: list(L[k]) + list(F[k])
+    sales, npf, assets, equity = cat("sales"), cat("net_profit"), cat("total_assets"), cat("total_equity")
+    out: Dict[str, Series] = {}
+    out["net_margin"] = [_pos_div(p, s) for p, s in zip(npf, sales)]
+    out["asset_turnover"] = on_average(sales, assets)
+    out["equity_multiplier"] = [None if a is None else _pos_div(a, e) for a, e in zip(_avg(assets), _avg(equity))]
+    out["roe_dupont"] = [None if None in (m, t, e) else m * t * e
+                         for m, t, e in zip(out["net_margin"], out["asset_turnover"], out["equity_multiplier"])]
+    ebit = [e - d for e, d in zip(cat("ebitda"), cat("depreciation"))]
+    out["ebit_operating"] = ebit
+    out["tax_rate"] = [_pos_div(t, p) for t, p in zip(cat("tax"), cat("pbt"))]
+    out["nopat"] = [None if r is None else e * (1 - r) for e, r in zip(ebit, out["tax_rate"])]
+    nwc = [L["receivables"][i] + L["inventory"][i] + L["other_asset_items"][i] - L["trade_payables"][i]
+           - L["other_liability_items"][i] - L["advance_from_customers"][i] for i in range(f.n)]
+    ic = [L["fixed_assets"][i] + L["cwip"][i] + nwc[i] for i in range(f.n)] + list(F["invested_capital"])
+    out["invested_capital"] = ic
+    out["roic"] = on_average(out["nopat"], ic)
+    shares = shares_by_year(res)
+    out["shares"] = shares
+    sh = v.shares_cr
+    attrib = cat("profit_attributable")
+    out["eps"] = [(f.eps[i] if i < f.n and f.eps[i] is not None else attrib[i] / sh) for i in range(len(attrib))]
+    div = [max(a, 0.0) * p for a, p in zip(L["profit_attributable"], L["dividend_payout"])] + list(F["dividends"])
+    per = lambda xs: [_div(x, s) if s is not None and s > 0 else None for x, s in zip(xs, shares)]
+    out["bvps"] = per(equity)
+    out["dps"] = per(div)
+    out["fcf"] = [o - c for o, c in zip(cat("cfo"), cat("capex"))]
+    out["fcfps"] = per(out["fcf"])
+    return out
+
+
+def multiples(res, price: float, ext: Optional[Dict[str, Series]] = None) -> Dict[str, Series]:
+    """Multiples by year at ``price`` (the current price or the target): P/E = price / EPS, P/B = price / book value
+    per share, EV = price x that year's shares + borrowings (incl. leases) + minority - cash - investments (the one EV
+    definition, on that year-end balance sheet), EV/EBITDA, FCF yield = FCF per share / price, dividend yield = DPS /
+    price. n/a (None) where the denominator is not positive."""
+    x = ext or extended(res)
+    L, F = res.fin.lines, res.forecast.lines
+    cat = lambda k: list(L[k]) + list(F[k])
+    debt, mi, cash, inv, ebitda = cat("borrowings"), cat("minority_interest"), cat("cash"), cat("investments"), \
+        cat("ebitda")
+    ev = [None if s is None else enterprise_value(price * s, d, m, c, i)
+          for s, d, m, c, i in zip(x["shares"], debt, mi, cash, inv)]
+    return {"pe": [_pos_div(price, e) for e in x["eps"]], "pb": [_pos_div(price, b) for b in x["bvps"]], "ev": ev,
+            "ev_ebitda": [None if e is None else _pos_div(e, d) for e, d in zip(ev, ebitda)],
+            "fcf_yield": [None if p is None else p / price for p in x["fcfps"]],
+            "div_yield": [None if d is None else d / price for d in x["dps"]]}
+
+
+def implied_multiples(res, price: float) -> Dict[str, Optional[float]]:
+    """Multiples implied at ``price`` on next-twelve-months figures (Valuation Summary): NTM = weight x FY1 +
+    (1 - weight) x FY2 with the valuation's NTM weight; EV = price x shares + borrowings + minority - cash -
+    investments on the valuation bridge (the DCF's balance sheet)."""
+    v, F = res.valuation, res.forecast.lines
+    w = v.ntm_weight
+    ntm = lambda xs: w * xs[0] + (1 - w) * xs[1]
+    mcap = price * v.shares_cr
+    ev = enterprise_value(mcap, v.borrowings, v.minority_interest, v.cash, v.investments)
+    fcf = ntm([o - c for o, c in zip(F["cfo"], F["capex"])])
+    return {"mcap": mcap, "ev": ev, "pe": _pos_div(price, v.ntm_eps), "ev_ebitda": _pos_div(ev, v.ntm_ebitda),
+            "fcf_yield": fcf / mcap if mcap > 0 else None, "pb": _pos_div(mcap, ntm(F["total_equity"]))}
+
+
 def latest_actual(res, key: str) -> Optional[float]:
     """The ratio for the last reported year."""
     return annual(res)[key][res.fin.n - 1]

@@ -10,7 +10,7 @@ from equity_agent.excel_writer import DCF_ROWS
 
 EXPECTED_SHEETS = ["Cover Page", "Dashboard", "Drivers", "Analyst Inputs", "Cost Breakdown", "Revenue Build",
                    "Income Statement",
-                   "Quarterly", "PP&E Schedule", "Working Capital", "Cash Flow", "Balance Sheet", "Schedules",
+                   "Quarterly", "PP&E Schedule", "Working Capital", "Cash Flow", "Balance Sheet", "Schedules", "Ratios",
                    "CAPM & WACC", "DCF Valuation",
                    "Valuation Summary", "Peers", "Scenarios", "Checks", "Dashboard_Calc"]
 
@@ -80,7 +80,9 @@ def test_dashboard_layout(wb_tata, fin_tata):
 
 def test_dashboard_has_eight_anchored_charts(wb_tata, built_tata):
     with zipfile.ZipFile(built_tata.xlsx_path) as z:
-        charts = sorted(n for n in z.namelist() if n.startswith("xl/charts/chart"))
+        from test_dashboard import dashboard_chart_parts
+
+        charts = sorted(dashboard_chart_parts(z))  # the Valuation Summary football field is a ninth chart
         drawing = [n for n in z.namelist() if n.startswith("xl/drawings/drawing")]
         assert len(charts) == 8
         xml = "".join(z.read(n).decode("utf-8") for n in charts)

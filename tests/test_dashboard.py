@@ -22,15 +22,24 @@ def lay_tcs(res_tcs):
     return D.CalcLayout(len(D.expense_groups(res_tcs.fin)))
 
 
+def dashboard_chart_parts(z):
+    """Chart part names drawn on the Dashboard sheet (other sheets have charts too)."""
+    wb = openpyxl.load_workbook(z.filename, read_only=True)
+    idx = wb.sheetnames.index("Dashboard") + 1
+    rel = z.read(f"xl/worksheets/_rels/sheet{idx}.xml.rels").decode()
+    drawing = re.search(r'Target="[^"]*?(drawing\d+\.xml)"', rel).group(1)
+    drels = z.read(f"xl/drawings/_rels/{drawing}.rels").decode()
+    return ["xl/charts/" + m for m in re.findall(r'Target="[^"]*?(chart\d+\.xml)"', drels)]
+
+
 def _charts(path):
-    """{chart title: (xml, [Dashboard_Calc refs])} from the workbook's chart parts."""
+    """{chart title: (xml, [Dashboard_Calc refs])} from the Dashboard's chart parts."""
     out = {}
     with zipfile.ZipFile(path) as z:
-        for n in z.namelist():
-            if n.startswith("xl/charts/chart"):
-                xml = z.read(n).decode("utf-8")
-                title = "".join(re.findall(r"<a:t>(.*?)</a:t>", re.split(r"</(?:c:)?title>", xml)[0]))
-                out[title] = (xml, re.findall(r"<(?:c:)?f>(.*?)</(?:c:)?f>", xml))
+        for n in dashboard_chart_parts(z):
+            xml = z.read(n).decode("utf-8")
+            title = "".join(re.findall(r"<a:t>(.*?)</a:t>", re.split(r"</(?:c:)?title>", xml)[0]))
+            out[title] = (xml, re.findall(r"<(?:c:)?f>(.*?)</(?:c:)?f>", xml))
     return out
 
 

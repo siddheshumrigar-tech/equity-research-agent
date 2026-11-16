@@ -53,6 +53,7 @@ S_Q = "Quarterly"
 S_SCH = "Schedules"
 S_CHK = "Checks"
 S_RB = "Revenue Build"
+S_RAT = "Ratios"
 BUILD_FILL = "E2EFDA"  # Drivers cells that link to the revenue build
 
 F_NUM = '#,##0;(#,##0);0'
@@ -2535,6 +2536,7 @@ def _write_target_sensitivity(ws, ctx: Ctx, R: Dict[str, int], mrows: Dict[str, 
     R["tp_head"] = r
     if not v.target_grid_pe_eps:
         ws.cell(r, 1, "Target: P/E x NTM EPS not shown (no P/E value).").font = Font(size=9, color=GREY)
+        R["sens_end"] = r + 1
         return
     ws.cell(r, 1, "Target: P/E multiple (rows) \\ NTM EPS (columns)").font = Font(bold=True)
     hs, sc = r + 1 + len(PE_STEPS), 2 + len(EPS_STEPS)  # step inputs: row below the grid, column right of it
@@ -2556,6 +2558,256 @@ def _write_target_sensitivity(ws, ctx: Ctx, R: Dict[str, int], mrows: Dict[str, 
             _put(ws, rr, 2 + j, f, '#,##0', bold=i == 2 and j == 2)
     ws.cell(r, 9, "P/E used x (1 + step) times NTM EPS x (1 + step), times the P/E weight used, plus the DCF and "
                   "EV/EBITDA contributions").font = Font(size=9, color=GREY)
+    R["sens_end"] = hs + 1
+
+
+def write_valuation_extras(wb, ctx: Ctx):
+    """Valuation Summary sections 7 and 8: the football field (the PDF's bars, ``football_rows``, as live formulas
+    with a floating-bar chart; current price and target as thin marker bars) and the multiples implied at the current
+    price and at the target on NTM figures (``ratios.implied_multiples``)."""
+    from openpyxl.chart import BarChart, Reference, Series
+    from openpyxl.chart.data_source import AxDataSource, StrRef
+    from openpyxl.chart.series import DataPoint
+    from openpyxl.chart.shapes import GraphicalProperties
+    from openpyxl.drawing.line import LineProperties
+
+    ws = wb[S_VAL]
+    pal, v, fin, D = ctx.palette, ctx.val, ctx.fin, ctx.drv
+    R = ctx.rows[S_VAL]
+    dcf, n = DCF_ROWS, ctx.n_act
+    shares = D["shares"]
+    r = R["sens_end"] + 1
+    _section(ws, r, "7. Football field (₹ per share, live; the PDF valuation page shows the same bars)", pal, 8)
+    r += 1
+    R["ff_head"] = r
+    _head_row(ws, r, ["Football field bar", "Low (₹)", "High (₹)", "Width (₹)", "Chart label"], pal)
+    ws.cell(r, 1).alignment = Alignment(horizontal="left")
+    bars = []  # (label, low, high, label formula or None, note)
+    snap = ctx.snapshot
+    lo52, hi52 = (snap.low_52, snap.high_52) if snap is not None else (fin.low_52, fin.high_52)
+    if lo52 and hi52:
+        bars.append(("52-week range", float(lo52), float(hi52), None,
+                     "Market snapshot" + (f" ({snap.price_date_text})" if snap is not None else "")))
+    if any(x is not None for row in v.sensitivity_grid for x in row):
+        h = dcf["sens_head"]
+        grid = f"{q(S_DCF)}!$B${h + 1}:${get_column_letter(1 + len(G_STEPS))}${h + len(WACC_STEPS)}"
+        roll = f"(1+{q(S_DCF)}!$C${dcf['ke']}-{q(S_DCF)}!$C${dcf['div_yield']})"
+        bars.append(("DCF, 12m (WACC, g +/-1pp)", f"=MIN({grid})*{roll}", f"=MAX({grid})*{roll}", None,
+                     "DCF sheet WACC x g grid, rolled forward 12 months at Ke - dividend yield"))
+    if v.pe_low is not None:
+        lab = (f'="P/E "&TEXT(C{R["pe_bear"]},"0")&"x-"&TEXT(C{R["pe_bull"]},"0")&"x NTM EPS (bear-bull): "'
+               f'&TEXT(B{{r}},"#,##0")&" - "&TEXT(C{{r}},"#,##0")')
+        bars.append(("P/E bear-bull multiple x NTM EPS", f"=C{R['pe_low']}", f"=C{R['pe_high']}", lab,
+                     "Section 1: bear and bull P/E x NTM EPS"))
+    pm = v.peer_multiple
+    if v.ev_ebitda_value is not None and pm is not None and pm.q1 is not None and "peer_p25" in ctx.refs:
+        to_ps = lambda ref: f"=({ref}*C{R['ntm_ebitda']}+C{R['bridge']})/{shares}"
+        lab = (f'="Peer EV/EBITDA "&TEXT({ctx.refs["peer_p25"]},"0")&"x-"&TEXT({ctx.refs["peer_p75"]},"0")'
+               f'&"x (25th-75th pct.): "&TEXT(B{{r}},"#,##0")&" - "&TEXT(C{{r}},"#,##0")')
+        bars.append(("Peer EV/EBITDA 25th-75th percentile", to_ps(ctx.refs["peer_p25"]), to_ps(ctx.refs["peer_p75"]),
+                     lab, "Peers sheet trimmed quartiles x NTM EBITDA + bridge, per share"))
+    if v.scenarios:
+        sc = ctx.rows[S_SCEN]["target"]
+        bars.append(("Bear - bull scenarios", f"={q(S_SCEN)}!$D${sc}", f"={q(S_SCEN)}!$B${sc}", None,
+                     "Scenarios sheet (snapshot at build)"))
+    f0 = r + 1
+    for j, (label, lo, hi, lab, note) in enumerate(bars):
+        rr = f0 + j
+        ws.cell(rr, 1, label)
+        c_lo = _put(ws, rr, 2, lo, F_RS)
+        c_hi = _put(ws, rr, 3, hi, F_RS)
+        if not isinstance(lo, str):
+            c_lo.font = c_hi.font = Font(color=BLUE)
+        _put(ws, rr, 4, f"=C{rr}-B{rr}", F_RS)
+        _put(ws, rr, 5, lab.format(r=rr) if lab else f'=A{rr}&": "&TEXT(B{rr},"#,##0")&" - "&TEXT(C{rr},"#,##0")')
+        ws.cell(rr, 9, note).font = Font(size=9, color=GREY)
+    f1 = f0 + len(bars) - 1
+    span = f"(MAX($C${f0}:$C${f1})-MIN($B${f0}:$B${f1}))*0.006" if bars else "1"
+    for j, (label, ref) in enumerate((("Current price", D["price"]), ("12-month target", ctx.refs["target"]))):
+        rr = f1 + 1 + j
+        ws.cell(rr, 1, label)
+        _put(ws, rr, 4, f"={span}", F_RS)
+        _put(ws, rr, 2, f"={ref}-D{rr}/2", F_RS)
+        _put(ws, rr, 3, f"=B{rr}+D{rr}", F_RS)
+        _put(ws, rr, 5, f'="{label}: "&TEXT({ref},"#,##0")')
+        ws.cell(rr, 9, "Marker bar centred on the value").font = Font(size=9, color=GREY)
+    R["ff_last"] = last = f1 + 2
+    ws.column_dimensions["E"].width = 13
+
+    # 8. implied multiples
+    r = last + 2
+    _section(ws, r, "8. Multiples implied at the current price and at the target (next twelve months)", pal, 8)
+    r += 1
+    w_ = D["ntm_w"]
+    f1c, f2c = ctx.col(n), ctx.col(n + 1)
+    ntm = lambda sheet, key: f"{w_}*{q(sheet)}!{f1c}{ctx.r(sheet, key)}+(1-{w_})*{q(sheet)}!{f2c}{ctx.r(sheet, key)}"
+    cf = lambda col: f"{q(S_CF)}!{col}{ctx.r(S_CF, 'cfo')}+{q(S_CF)}!{col}{ctx.r(S_CF, 'capex')}"
+    inputs = [("im_eps", "NTM EPS (₹, section 1)", f"=C{R['ntm_eps']}", F_EPS),
+              ("im_ebitda", "NTM EBITDA (₹ Cr, section 2)", f"=C{R['ntm_ebitda']}", F_NUM),
+              ("im_fcf", "NTM free cash flow = CFO - capex (₹ Cr, Cash Flow)",
+               f"={w_}*({cf(f1c)})+(1-{w_})*({cf(f2c)})", F_NUM),
+              ("im_book", "NTM book equity (₹ Cr, Balance Sheet)", f"={ntm(S_BS, 'total_equity')}", F_NUM),
+              ("im_bridge", "Net cash bridge: cash + investments - borrowings - minority (₹ Cr, section 2)",
+               f"=C{R['bridge']}", F_NUM)]
+    for key, lab, f, fmt in inputs:
+        R[key] = r
+        ws.cell(r, 1, lab)
+        _put(ws, r, 3, f, fmt)
+        r += 1
+    _head_row(ws, r, ["Implied at", "Current price", "12-month target"], pal)
+    ws.cell(r, 1).alignment = Alignment(horizontal="left")
+    r += 1
+    R["im_price"] = r
+    ws.cell(r, 1, "Price (₹)")
+    _put(ws, r, 2, f"={D['price']}", F_RS)
+    _put(ws, r, 3, f"={ctx.refs['target']}", F_RS)
+    from .ratios import IMPLIED_LABELS
+    rows = {"mcap": ("=" + "{c}" + f"{R['im_price']}*{shares}", F_NUM),
+            "ev": ("={c}{mcap}-$C$" + str(R["im_bridge"]), F_NUM),
+            "pe": (f'=IF($C${R["im_eps"]}>0,{{c}}{R["im_price"]}/$C${R["im_eps"]},"n/a")', F_X1),
+            "ev_ebitda": (f'=IF($C${R["im_ebitda"]}>0,{{c}}{{ev}}/$C${R["im_ebitda"]},"n/a")', F_X1),
+            "fcf_yield": (f'=IF({{c}}{{mcap}}>0,$C${R["im_fcf"]}/{{c}}{{mcap}},"n/a")', F_PCT),
+            "pb": (f'=IF($C${R["im_book"]}>0,{{c}}{{mcap}}/$C${R["im_book"]},"n/a")', F_X1)}
+    for key in IMPLIED_LABELS:
+        r += 1
+        R[f"im_{key}"] = r
+    for key, lab in IMPLIED_LABELS.items():
+        rr = R[f"im_{key}"]
+        ws.cell(rr, 1, lab)
+        f, fmt = rows[key]
+        for col in "BC":
+            _put(ws, rr, 2 if col == "B" else 3, f.format(c=col, mcap=R["im_mcap"], ev=R["im_ev"]), fmt,
+                 bold=key in ("pe", "ev_ebitda"))
+    ws.cell(R["im_pe"], 9, "P/E and EV/EBITDA implied by the target show what the target asks the market to pay; "
+                           "compare them with section 1 (own history) and the Peers sheet").font = Font(size=9, color=GREY)
+    ctx.rows[S_VAL] = R
+
+    # football-field chart below section 8: invisible low bar + visible width (floating bars)
+    if bars:
+        ch = BarChart()
+        ch.type, ch.grouping, ch.overlap, ch.gapWidth = "bar", "stacked", 100, 50
+        cats = Reference(ws, min_col=5, min_row=f0, max_row=last)
+        base = Series(Reference(ws, min_col=2, min_row=f0, max_row=last), title="Low")
+        base.graphicalProperties = GraphicalProperties(noFill=True, ln=LineProperties(noFill=True))
+        width = Series(Reference(ws, min_col=4, min_row=f0, max_row=last), title="Range")
+        width.graphicalProperties = GraphicalProperties(solidFill=pal.primary, ln=LineProperties(noFill=True))
+        for idx, colr in ((len(bars), "404040"), (len(bars) + 1, "00B050")):
+            dp = DataPoint(idx=idx)
+            dp.graphicalProperties = GraphicalProperties(solidFill=colr, ln=LineProperties(solidFill=colr))
+            width.dPt.append(dp)
+        for s in (base, width):
+            s.cat = AxDataSource(strRef=StrRef(f=f"{q(S_VAL)}!$E${f0}:$E${last}"))
+            ch.series.append(s)
+        ch.title = "Football field (₹ per share): current price grey, target green"
+        ch.legend = None
+        ch.y_axis.number_format = '#,##0'
+        ch.y_axis.majorGridlines = None
+        ch.x_axis.scaling.orientation = "maxMin"
+        ch.x_axis.delete = ch.y_axis.delete = False
+        lows = [b[1] for b in bars if not isinstance(b[1], str)] + [x for x in (
+            v.pe_low, min((x for row in v.sensitivity_grid for x in row if x is not None), default=None),
+            v.scenarios["bear"].target if v.scenarios else None) if x is not None]
+        if lows:
+            lo = min(lows + [fin.price, v.target_price])
+            ch.y_axis.scaling.min = max(0.0, float(int(lo * 0.8 / 100) * 100))
+        ch.width, ch.height = 24, 9
+        ws.add_chart(ch, f"A{r + 2}")
+        R["ff_chart"] = r + 2
+
+
+RAT_KEYS = [("h_dupont",), "net_margin", "asset_turnover", "equity_multiplier", "roe_dupont", "roe_bs", None,
+            ("h_roic",), "ebit_operating", "tax_rate", "nopat", "invested_capital", "roic", "roce", None,
+            ("h_ps",), "shares", "eps", "bvps", "dps", "fcf", "fcfps", None,
+            ("h_cmp",), "price_cmp", "pe_cmp", "pb_cmp", "ev_cmp", "ev_ebitda_cmp", "fcf_yield_cmp", "div_yield_cmp",
+            None,
+            ("h_tgt",), "price_tgt", "pe_tgt", "pb_tgt", "ev_tgt", "ev_ebitda_tgt", "fcf_yield_tgt", "div_yield_tgt"]
+
+
+def write_ratios(wb, ctx: Ctx):
+    """Ratios sheet (after Schedules): DuPont, ROIC, per-share data and multiples by year at the current price and at
+    the target, as live formulas on the statements; definitions in ``equity_agent.ratios`` (``extended``,
+    ``multiples``), checked cell by cell in tests/test_ratios_sheet.py."""
+    from .ratios import EXTENDED_LABELS, MULTIPLE_LABELS
+
+    ws = wb.create_sheet(S_RAT, index=wb.sheetnames.index(S_SCH) + 1)
+    fin = ctx.fin
+    _title(ws, f"{fin.name} - Ratios",
+           "DuPont, return on invested capital, per-share data and valuation multiples by year (reported and "
+           "forecast), at the current price and at the 12-month target. Returns use average balances, so the first "
+           "reported year has none.", ctx.palette)
+    _period_header(ws, ctx)
+    ctx.rows[S_RAT] = R = _layout(RAT_KEYS)
+    c = ctx.col
+    w = lambda key, label, f, fmt=F_PCT, bold=False: _write_row(ws, ctx, S_RAT, key, label, f, f, fmt=fmt, bold=bold)
+    x = lambda sheet, key, i: f"{q(sheet)}!{c(i)}{ctx.r(sheet, key)}"
+    me = lambda key, i: f"{c(i)}{R[key]}"
+    num = lambda key, i: f"ISNUMBER({me(key, i)})"
+
+    def avg(sheet, key, i):
+        return f"({x(sheet, key, i - 1)}+{x(sheet, key, i)})/2"
+
+    pal = ctx.palette
+    _section(ws, R["h_dupont"], "DuPont: ROE = net margin x asset turnover x equity multiplier", pal, ctx.n_all)
+    w("net_margin", EXTENDED_LABELS["net_margin"],
+      lambda i: f'=IF({x(S_IS, "sales", i)}>0,{x(S_IS, "net_profit", i)}/{x(S_IS, "sales", i)},"n/a")')
+    w("asset_turnover", EXTENDED_LABELS["asset_turnover"],
+      lambda i: "n/a" if i == 0 else (f'=IF({avg(S_BS, "total_assets", i)}>0,{x(S_IS, "sales", i)}/'
+                                      f'({avg(S_BS, "total_assets", i)}),"n/a")'), fmt=F_X)
+    w("equity_multiplier", EXTENDED_LABELS["equity_multiplier"],
+      lambda i: "n/a" if i == 0 else (f'=IF({avg(S_BS, "total_equity", i)}>0,({avg(S_BS, "total_assets", i)})/'
+                                      f'({avg(S_BS, "total_equity", i)}),"n/a")'), fmt=F_X)
+    w("roe_dupont", EXTENDED_LABELS["roe_dupont"],
+      lambda i: (f'=IF(AND({num("net_margin", i)},{num("asset_turnover", i)},{num("equity_multiplier", i)}),'
+                 f'{me("net_margin", i)}*{me("asset_turnover", i)}*{me("equity_multiplier", i)},"n/a")'), bold=True)
+    w("roe_bs", "ROE on the Balance Sheet (check: same)", lambda i: f"={x(S_BS, 'roe', i)}")
+
+    _section(ws, R["h_roic"], "Return on invested capital", pal, ctx.n_all)
+    w("ebit_operating", EXTENDED_LABELS["ebit_operating"],
+      lambda i: f"={x(S_IS, 'ebitda', i)}-{x(S_IS, 'depreciation', i)}", fmt=F_NUM)
+    w("tax_rate", EXTENDED_LABELS["tax_rate"],
+      lambda i: f'=IF({x(S_IS, "pbt", i)}>0,{x(S_IS, "tax", i)}/{x(S_IS, "pbt", i)},"n/a")')
+    w("nopat", EXTENDED_LABELS["nopat"],
+      lambda i: f'=IF({num("tax_rate", i)},{me("ebit_operating", i)}*(1-{me("tax_rate", i)}),"n/a")', fmt=F_NUM)
+    w("invested_capital", EXTENDED_LABELS["invested_capital"], lambda i: f"={x(S_BS, 'invested_capital', i)}",
+      fmt=F_NUM)
+    w("roic", EXTENDED_LABELS["roic"],
+      lambda i: "n/a" if i == 0 else (f'=IF(AND({num("nopat", i)},({c(i - 1)}{R["invested_capital"]}+'
+                                      f'{me("invested_capital", i)})/2>0),{me("nopat", i)}/(({c(i - 1)}'
+                                      f'{R["invested_capital"]}+{me("invested_capital", i)})/2),"n/a")'), bold=True)
+    w("roce", "ROCE, pre-tax (Balance Sheet)", lambda i: f"={x(S_BS, 'roce', i)}")
+
+    _section(ws, R["h_ps"], "Per share (that year's share count; forecast at the valuation count)", pal, ctx.n_all)
+    per = lambda f: (lambda i: f'=IF(AND({num("shares", i)},N({me("shares", i)})>0),({f(i)})/{me("shares", i)},"n/a")')
+    w("shares", EXTENDED_LABELS["shares"], lambda i: f"={x(S_SCH, 'shares', i)}", fmt='#,##0.00')
+    w("eps", EXTENDED_LABELS["eps"], lambda i: f"={x(S_IS, 'eps', i)}", fmt=F_EPS)
+    w("bvps", EXTENDED_LABELS["bvps"], per(lambda i: x(S_BS, "total_equity", i)), fmt=F_EPS)
+    w("dps", EXTENDED_LABELS["dps"], per(lambda i: x(S_IS, "dividends", i)), fmt=F_EPS)
+    w("fcf", EXTENDED_LABELS["fcf"], lambda i: f"={x(S_CF, 'cfo', i)}+{x(S_CF, 'capex', i)}", fmt=F_NUM)
+    w("fcfps", EXTENDED_LABELS["fcfps"], per(lambda i: me("fcf", i)), fmt=F_EPS)
+
+    for tag, sfx, ref, title in (("CMP", "cmp", ctx.drv["price"], "Multiples at the current price"),
+                                 ("target", "tgt", ctx.refs["target"], "Multiples at the 12-month target")):
+        _section(ws, R[f"h_{sfx}"], f"{title} (EV on each year-end balance sheet: price x shares + borrowings "
+                                    f"incl. leases + minority - cash - investments)", pal, ctx.n_all)
+        P = lambda i, sfx=sfx: me(f"price_{sfx}", i)
+        k = lambda key, sfx=sfx: f"{key}_{sfx}"
+        w(k("price"), f"Price (₹) at {tag}", lambda i, ref=ref: f"={ref}", fmt=F_EPS)
+        w(k("pe"), f"{MULTIPLE_LABELS['pe']} at {tag}",
+          lambda i, P=P: f'=IF(AND({num("eps", i)},N({me("eps", i)})>0),{P(i)}/{me("eps", i)},"n/a")', fmt=F_X1)
+        w(k("pb"), f"{MULTIPLE_LABELS['pb']} at {tag}",
+          lambda i, P=P: f'=IF(AND({num("bvps", i)},N({me("bvps", i)})>0),{P(i)}/{me("bvps", i)},"n/a")', fmt=F_X1)
+        w(k("ev"), f"{MULTIPLE_LABELS['ev']} at {tag}",
+          lambda i, P=P: (f'=IF({num("shares", i)},{P(i)}*{me("shares", i)}+{x(S_BS, "borrowings", i)}'
+                          f'+{x(S_BS, "minority_interest", i)}-{x(S_BS, "cash", i)}-{x(S_BS, "investments", i)},"n/a")'),
+          fmt=F_NUM)
+        w(k("ev_ebitda"), f"{MULTIPLE_LABELS['ev_ebitda']} at {tag}",
+          lambda i, k=k: (f'=IF(AND({num(k("ev"), i)},{x(S_IS, "ebitda", i)}>0),{me(k("ev"), i)}/'
+                          f'{x(S_IS, "ebitda", i)},"n/a")'), fmt=F_X1, bold=True)
+        w(k("fcf_yield"), f"{MULTIPLE_LABELS['fcf_yield']} at {tag}",
+          lambda i, P=P: f'=IF({num("fcfps", i)},{me("fcfps", i)}/{P(i)},"n/a")')
+        w(k("div_yield"), f"{MULTIPLE_LABELS['div_yield']} at {tag}",
+          lambda i, P=P: f'=IF({num("dps", i)},{me("dps", i)}/{P(i)},"n/a")')
+    ws.sheet_view.showGridLines = False
 
 
 # --------------------------------------------------------------------------- #
@@ -2914,8 +3166,8 @@ def write_cover(wb, ctx: Ctx):
         r += 1
     r += 1
     ws.cell(r, 2, "Contents").font = Font(size=13, bold=True, color=pal.dark)
-    for name in (S_DASH, S_DRV, S_AI, S_CB, S_RB, S_IS, S_Q, S_PPE, S_WC, S_CF, S_BS, S_SCH, S_WACC, S_DCF, S_VAL, S_PEERS,
-                 S_SCEN, S_CHK):
+    for name in (S_DASH, S_DRV, S_AI, S_CB, S_RB, S_IS, S_Q, S_PPE, S_WC, S_CF, S_BS, S_SCH, S_RAT, S_WACC, S_DCF, S_VAL,
+                 S_PEERS, S_SCEN, S_CHK):
         r += 1
         c = ws.cell(r, 2, f'=HYPERLINK("#\'{name}\'!A1","{name}")')
         c.font = Font(color="0563C1", underline="single")
@@ -2986,6 +3238,8 @@ def build_workbook(fin: CompanyFinancials, drivers: Drivers, forecast: Forecast,
     write_valuation_summary(wb, ctx)
     _link_scenario_multiples(wb, ctx)
     write_scenarios(wb, ctx)
+    write_valuation_extras(wb, ctx)  # football field + implied multiples (needs the Scenarios rows)
+    write_ratios(wb, ctx)
     write_checks(wb, ctx)
     write_cover(wb, ctx)
     # sheet order: Valuation Summary before Peers
