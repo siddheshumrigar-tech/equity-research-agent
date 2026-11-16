@@ -6,17 +6,18 @@ Cost of capital
 
 Three-stage DCF (FCFF, mid-year discounting)
     1. Explicit years 1-5 from the 3-statement model:
-       FCFF = EBIT x (1 - t) + D&A - capex - change in NWC (EBIT excludes other income,
-       because cash and investments are added in the equity bridge).
+       FCFF = EBIT x (1 - t) - net reinvestment, net reinvestment = capex + new leases
+       (right-of-use additions) - D&A + change in NWC (EBIT excludes other income, because
+       cash and investments are added in the equity bridge; lease liabilities are debt).
     2. Fade years 6-10: revenue growth falls linearly from the year-5 rate to g; the
-       year-5 EBIT margin and tax rate are held; ROIC moves linearly from current ROIC to
-       the terminal return on new capital (RONIC); reinvestment = NOPAT x growth / ROIC.
+       year-5 EBIT margin and tax rate are held; the reinvestment rate (net reinvestment /
+       NOPAT) moves linearly from the year-5 rate to g / RONIC.
     3. Terminal value = NOPAT_10 x (1 + g) x (1 - g / RONIC) / (WACC - g), discounted with
        the year-10 mid-year factor.
     Current ROIC = NOPAT_5 / average operating invested capital (net block + CWIP +
     operating NWC) of years 4-5, capped at ``roic_cap`` and floored at g + 1%.
-    RONIC = max(WACC, min(ROIC, WACC + share x (ROIC - WACC))), share from the
-    ``ronic_share`` driver (scenario dependent) unless an analyst override is given.
+    RONIC = min(``ronic_cap``, max(WACC, min(ROIC, WACC + share x (ROIC - WACC)))), share
+    from the ``ronic_share`` driver (scenario dependent), unless an analyst override is given.
 
 12-month target
     * DCF rolled forward 12 months at Ke minus dividend yield.
@@ -105,6 +106,19 @@ class DCFInputs:
     roic_raw: Optional[float]
     roic_cap: float
     n_fade: int
+    reinvestment_rate_last: float = 0.0  # final explicit year: net reinvestment / NOPAT (0 when NOPAT <= 0)
+    ronic_cap: float = 1.0  # cap on the RONIC rule (not on an analyst input)
+
+
+def reinvestment_rate(reinvestment: float, nopat: float) -> float:
+    return reinvestment / nopat if nopat > 0 else 0.0
+
+
+def capex_share(fc: Forecast) -> float:
+    """Average capex % of revenue over the explicit forecast years."""
+    F = fc.lines
+    vals = [c / s for c, s in zip(F["capex"], F["sales"]) if s]
+    return sum(vals) / len(vals) if vals else 0.0
 
 
 def dcf_inputs(forecast: Forecast, drivers: Drivers, cfg: dict) -> DCFInputs:
@@ -118,7 +132,9 @@ def dcf_inputs(forecast: Forecast, drivers: Drivers, cfg: dict) -> DCFInputs:
                      margin_last=F["ebit_operating"][-1] / s[-1] if s[-1] else 0.0,
                      tax_last=drivers.value("tax_rate", forecast.scenario, len(s) - 1), nopat_last=F["nopat"][-1],
                      ebitda_margin_last=F["ebitda"][-1] / s[-1] if s[-1] else 0.0, roic_raw=roic_raw,
-                     roic_cap=cfg.get("roic_cap", 1.0), n_fade=int(cfg.get("fade_years", 5)))
+                     roic_cap=cfg.get("roic_cap", 1.0), n_fade=int(cfg.get("fade_years", 5)),
+                     reinvestment_rate_last=reinvestment_rate(F["reinvestment"][-1], F["nopat"][-1]),
+                     ronic_cap=float(cfg.get("ronic_cap", 1.0)))
 
 
 @dataclass
@@ -131,7 +147,7 @@ class DCFResult:
     revenue_fade: List[float]
     growth_fade: List[float]
     nopat_fade: List[float]
-    roic_fade: List[float]
+    reinvestment_rate_fade: List[float]
     reinvestment_fade: List[float]
     periods: List[float]
     dfs: List[float]
@@ -142,6 +158,7 @@ class DCFResult:
     pv_tv: float
     ev: float
     nopat_terminal: float
+    ronic_capped: bool = False  # the RONIC rule was above ``ronic_cap``
 
     @property
     def sum_pv(self) -> float:
@@ -156,17 +173,24 @@ def effective_roic(inp: DCFInputs, g: float) -> float:
 
 def three_stage(inp: DCFInputs, wacc: float, g: float, share: float, ronic_override: Optional[float] = None) -> DCFResult:
     roic = effective_roic(inp, g)
-    ronic = ronic_override if ronic_override is not None else ronic_rule(roic, wacc, share)
+    capped = False
+    if ronic_override is not None:
+        ronic = ronic_override
+    else:
+        rule = ronic_rule(roic, wacc, share)
+        capped = rule > inp.ronic_cap
+        ronic = min(rule, inp.ronic_cap)
     ronic = max(ronic, g + 0.01)
     n_exp, n_fade = len(inp.fcff), inp.n_fade
-    rev, rev_f, g_f, np_f, roic_f, re_f, fc_f = inp.sales_last, [], [], [], [], [], []
+    rate0, target = inp.reinvestment_rate_last, g / ronic
+    rev, rev_f, g_f, np_f, rr_f, re_f, fc_f = inp.sales_last, [], [], [], [], [], []
     for k in range(1, n_fade + 1):
         gk = inp.growth_last + (g - inp.growth_last) * k / n_fade
         rev = rev * (1 + gk)
         nopat = rev * inp.margin_last * (1 - inp.tax_last)
-        rk = roic + (ronic - roic) * k / n_fade
-        reinv = nopat * gk / rk
-        rev_f.append(rev), g_f.append(gk), np_f.append(nopat), roic_f.append(rk), re_f.append(reinv)
+        rk = rate0 + (target - rate0) * k / n_fade  # year-5 reinvestment rate -> g / RONIC
+        reinv = nopat * rk
+        rev_f.append(rev), g_f.append(gk), np_f.append(nopat), rr_f.append(rk), re_f.append(reinv)
         fc_f.append(nopat - reinv)
     fcff = list(inp.fcff) + fc_f
     periods = [t - 0.5 for t in range(1, len(fcff) + 1)]
@@ -177,9 +201,9 @@ def three_stage(inp: DCFInputs, wacc: float, g: float, share: float, ronic_overr
     pv_tv = tv * dfs[-1]
     sum_e, sum_f = sum(pvs[:n_exp]), sum(pvs[n_exp:])
     return DCFResult(wacc=wacc, g=g, roic=roic, ronic=ronic, fcff=fcff, revenue_fade=rev_f, growth_fade=g_f,
-                     nopat_fade=np_f, roic_fade=roic_f, reinvestment_fade=re_f, periods=periods, dfs=dfs, pvs=pvs,
-                     sum_pv_explicit=sum_e, sum_pv_fade=sum_f, tv=tv, pv_tv=pv_tv, ev=sum_e + sum_f + pv_tv,
-                     nopat_terminal=nopat_last * (1 + g))
+                     nopat_fade=np_f, reinvestment_rate_fade=rr_f, reinvestment_fade=re_f, periods=periods, dfs=dfs,
+                     pvs=pvs, sum_pv_explicit=sum_e, sum_pv_fade=sum_f, tv=tv, pv_tv=pv_tv, ev=sum_e + sum_f + pv_tv,
+                     nopat_terminal=nopat_last * (1 + g), ronic_capped=capped)
 
 
 def dcf_per_share(inp: DCFInputs, wacc: float, g: float, share: float, bridge_net: float, shares: float,
@@ -310,8 +334,10 @@ class Valuation:
     revenue_fade: List[float]
     growth_fade: List[float]
     nopat_fade: List[float]
-    roic_fade: List[float]
+    reinvestment_rate_fade: List[float]
     reinvestment_fade: List[float]
+    reinvestment: List[float]  # every DCF year: explicit capex + new leases - D&A + change in NWC, then the fade
+    reinvestment_rate: List[float]  # reinvestment / NOPAT, every DCF year
     periods: List[float]
     discount_factors: List[float]
     pv_fcff: List[float]
@@ -320,7 +346,9 @@ class Valuation:
     sum_pv: float
     roic_raw: Optional[float]
     roic: float
+    roic_capped: bool  # current ROIC above ``roic_cap``
     ronic: float
+    ronic_capped: bool  # the RONIC rule above ``ronic_cap``
     ronic_source: str
     terminal_value: float
     pv_terminal_value: float
@@ -518,7 +546,7 @@ def compute_valuation(fin: CompanyFinancials, drivers: Drivers, forecast: Foreca
                 for key, step in (("sales_growth", gs), ("ebitda_margin", ms)):
                     it = d2.items[key]
                     it.base, it.bull, it.bear = it.base + step, it.bull + step, it.bear + step
-                fc2 = run_forecast(fin, d2, scen, len(forecast.years), cfg.get("cwip_years"))
+                fc2 = run_forecast(fin, d2, scen, len(forecast.years))
                 row.append(dcf_per_share(dcf_inputs(fc2, d2, cfg), wacc, g, share, bnet, shares, ronic_override))
             gm_grid.append(row)
 
@@ -527,7 +555,7 @@ def compute_valuation(fin: CompanyFinancials, drivers: Drivers, forecast: Foreca
     if compute_extras:
         probs = cfg["scenarios"].get("probabilities", {"bull": 0.25, "base": 0.5, "bear": 0.25})
         for s in ("bull", "base", "bear"):
-            fc_s = forecast if s == scen else run_forecast(fin, drivers, s, len(forecast.years), cfg.get("cwip_years"))
+            fc_s = forecast if s == scen else run_forecast(fin, drivers, s, len(forecast.years))
             inp_s = dcf_inputs(fc_s, drivers, cfg)
             r_s = three_stage(inp_s, wacc, g, drivers.value("ronic_share", s), ronic_override)
             dcf_s = (r_s.ev + bnet) / shares
@@ -536,7 +564,7 @@ def compute_valuation(fin: CompanyFinancials, drivers: Drivers, forecast: Foreca
             tgt_s, _ = blend({"dcf": dcf_s12, "pe": pe_s, "ev_ebitda": ev_s}, weights_cfg)
             scen_vals[s] = ScenarioValue(
                 scenario=s, sales_growth=drivers.value("sales_growth", s), ebitda_margin=drivers.value("ebitda_margin", s),
-                capex_pct=drivers.value("capex_pct", s), ronic=r_s.ronic, dcf_value=dcf_s, dcf_value_12m=dcf_s12,
+                capex_pct=capex_share(fc_s), ronic=r_s.ronic, dcf_value=dcf_s, dcf_value_12m=dcf_s12,
                 pe_value=pe_s, ev_ebitda_value=ev_s, target=tgt_s, expected_total_return=tgt_s / fin.price - 1 + dy,
                 probability=probs.get(s, 0.0), revenue_final=fc_s.lines["sales"][-1],
                 ebitda_final=fc_s.lines["ebitda"][-1], eps_ntm=eps_s)
@@ -551,12 +579,18 @@ def compute_valuation(fin: CompanyFinancials, drivers: Drivers, forecast: Foreca
         rf=rf, erp=erp, beta=beta, beta_raw=beta_raw, beta_source=beta_source, ke=ke, kd_pre=kd_pre, tax_rate=tax,
         kd_post=kd_post, market_cap=e, debt=dbt, weight_equity=e / (e + dbt), weight_debt=dbt / (e + dbt), wacc=wacc,
         terminal_growth=g, years=years10, stage=["explicit"] * n_exp + ["fade"] * inp.n_fade, fcff=r.fcff,
-        revenue_fade=r.revenue_fade, growth_fade=r.growth_fade, nopat_fade=r.nopat_fade, roic_fade=r.roic_fade,
-        reinvestment_fade=r.reinvestment_fade, periods=r.periods, discount_factors=r.dfs, pv_fcff=r.pvs,
+        revenue_fade=r.revenue_fade, growth_fade=r.growth_fade, nopat_fade=r.nopat_fade,
+        reinvestment_rate_fade=r.reinvestment_rate_fade, reinvestment_fade=r.reinvestment_fade,
+        reinvestment=list(forecast.lines["reinvestment"]) + r.reinvestment_fade,
+        reinvestment_rate=[reinvestment_rate(x, y) for x, y in zip(forecast.lines["reinvestment"],
+                                                                    forecast.lines["nopat"])] + r.reinvestment_rate_fade,
+        periods=r.periods, discount_factors=r.dfs, pv_fcff=r.pvs,
         sum_pv_explicit=r.sum_pv_explicit, sum_pv_fade=r.sum_pv_fade, sum_pv=r.sum_pv, roic_raw=inp.roic_raw,
-        roic=r.roic, ronic=r.ronic,
+        roic=r.roic, roic_capped=inp.roic_raw is not None and inp.roic_raw > inp.roic_cap, ronic=r.ronic,
+        ronic_capped=r.ronic_capped,
         ronic_source=("Analyst input" if ronic_override is not None else
-                      f"WACC + {share:.0%} x (ROIC - WACC), floored at WACC, capped at ROIC"),
+                      f"WACC + {share:.0%} x (ROIC - WACC), floored at WACC, capped at ROIC and at "
+                      f"{inp.ronic_cap:.0%}"),
         terminal_value=r.tv, pv_terminal_value=r.pv_tv, enterprise_value=r.ev,
         tv_share=r.pv_tv / r.ev if r.ev else 0.0, tv_nopat_multiple=tv_nopat_mult, tv_ebitda_multiple=tv_ebitda_mult,
         cash=br["cash"], investments=br["investments"], borrowings=br["borrowings"],
@@ -589,7 +623,7 @@ def reverse_dcf_growth(fin: CompanyFinancials, drivers: Drivers, scenario: str, 
         it.base = it.bull = it.bear = growth
         d2.overrides.pop("sales_growth", None)
         d2.paths.pop("sales_growth", None)  # one flat rate for all five years
-        fc = run_forecast(fin, d2, scenario, cfg.get("forecast_years", 5), cfg.get("cwip_years"))
+        fc = run_forecast(fin, d2, scenario, cfg.get("forecast_years", 5))
         return dcf_per_share(dcf_inputs(fc, d2, cfg), wacc, g, share, bnet, fin.shares_cr, ronic_override)
 
     grid = [x / 100 for x in range(-30, 81)]

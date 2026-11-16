@@ -18,7 +18,7 @@ def assumptions(r: R, num: int) -> list:
             + [r.P(y, "th") for y in fc.year_labels] + [r.P("Basis", "thl")]]
     for key in DRIVER_ORDER:
         d = drv.items[key]
-        f = (lambda v: fmt_pct(v)) if d.unit == "pct" else (lambda v: f"{v:.0f}")
+        f = {"pct": (lambda v: fmt_pct(v)), "x": (lambda v: f"{v:.2f}x")}.get(d.unit, lambda v: f"{v:.0f}")
         per_year = [drv.value(key, "base", t) if key != "ronic_share" else d.base for t in range(nf)]
         ovs = drv.overrides.get(key, {})
         lab = d.label + (" *" if ovs else "")
@@ -84,9 +84,13 @@ def data_notes(r: R, num: int) -> list:
         "long-run anchors by year 5 (growth: average of the 10-year company CAGR and the trimmed peer-median 5-year "
         "CAGR, between terminal growth and 20%; margin: 10-year median). Other drivers are 3-year historical figures. "
         "A sourced analyst input replaces any year; working-capital days glide from the last reported year; loans & "
-        "advances held flat; CWIP capitalised evenly; minority share of profit at its 3-year average.",
-        "DCF: FCFF for 5 explicit years, 5 fade years (growth to g, ROIC to RONIC, reinvestment = NOPAT x g / ROIC) and a "
-        "value-driver terminal value; mid-year discounting; rolled forward 12 months at cost of equity minus dividend yield.",
+        "advances held flat; minority share of profit at its 3-year average.",
+        "Reinvestment: capex = maintenance (non-lease depreciation x (1 + growth)) + growth (increase in revenue / "
+        "5-year median sales-to-capital); depreciation capped at the opening net block, with retirements; year-end "
+        "CWIP held as a ratio to capex; new leases and lease principal repaid forecast from their 3-year ratios.",
+        "DCF: FCFF for 5 explicit years, 5 fade years (growth to g; reinvestment rate from the year-5 rate to "
+        f"g / RONIC, RONIC capped at {res.cfg.get('ronic_cap', 1.0):.0%}) and a value-driver terminal value; mid-year "
+        "discounting; rolled forward 12 months at cost of equity minus dividend yield.",
         "Relative: mean fiscal-year-end P/E (actual traded prices, that year's share count) and peer median EV/EBITDA, "
         "each on next-twelve-months earnings.",
         "Rating on expected total return (upside + dividend yield): " + ", ".join(

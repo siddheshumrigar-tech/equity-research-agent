@@ -63,9 +63,9 @@ def _dcf_table(r: R):
     heads = fc.year_labels + [f"FY{y % 100:02d}F" for y in v.years[n_e:]]
     rev = list(F["sales"]) + v.revenue_fade
     nopat = list(F["nopat"]) + v.nopat_fade
-    reinv = [cx - d + dn for cx, d, dn in zip(F["capex"], F["depreciation"], F["delta_nwc"])] + v.reinvestment_fade
     rows = [[r.P(f"{RS} Cr", "thl")] + [r.P(h, "th") for h in heads]]
-    spec = [("Revenue", rev, fmt_num), ("NOPAT", nopat, fmt_num), ("Net reinvestment", reinv, fmt_num),
+    spec = [("Revenue", rev, fmt_num), ("NOPAT", nopat, fmt_num), ("Net reinvestment", v.reinvestment, fmt_num),
+            ("Reinvestment rate", v.reinvestment_rate, fmt_pct),
             ("FCFF", v.fcff, fmt_num), ("Discount factor", v.discount_factors, lambda x: f"{x:.3f}"),
             ("PV of FCFF", v.pv_fcff, fmt_num)]
     for lab, vals, fmt in spec:
@@ -73,7 +73,7 @@ def _dcf_table(r: R):
     lw = CONTENT_W * 0.15
     cw = (CONTENT_W - lw) / len(heads)
     return data_table(r.theme, rows, [lw] + [cw] * len(heads), estimate_cols=range(n_e + 1, len(heads) + 1),
-                      total_rows=(4,))
+                      total_rows=(5,))
 
 
 def _bridge(r: R, width: float):
@@ -113,7 +113,9 @@ def valuation(r: R, num: int) -> list:
     out.append(pair(r.ex.make("Cost of capital and long-run returns", _wacc_table(r, HALF_W), "config/market.json, yfinance, model"),
                     r.ex.make("Enterprise value to equity value", _bridge(r, HALF_W), "Model; Screener.in balance sheet")))
     out.append(r.ex.make("Three-stage DCF: explicit years (E), fade years (F), then terminal value", _dcf_table(r),
-                         "Model. Fade: growth falls linearly to g, ROIC moves to RONIC, reinvestment = NOPAT x g / ROIC."))
+                         "Model. Net reinvestment = capex + new leases - D&A + change in NWC; reinvestment rate = net "
+                         "reinvestment / NOPAT. Fade: growth falls linearly to g and the reinvestment rate moves from "
+                         "the final explicit year's rate to g / RONIC."))
     g1 = _grid(r, [f"{w:.1%}" for w in v.sensitivity_wacc], [f"{g:.1%}" for g in v.sensitivity_g], v.sensitivity_grid,
                HALF_W, "WACC \\ g")
     left = r.ex.make(f"DCF value today ({RS}/share): WACC vs terminal growth", g1, "Model")
@@ -170,7 +172,8 @@ def scenarios(r: R) -> list:
     rows = [[r.P("", "thl")] + [r.P(s.title(), "th") for s in order]]
     spec = [("Revenue growth, long run (driver)", lambda s: fmt_pct(s.sales_growth)),
             ("EBITDA margin, long run (driver)", lambda s: fmt_pct(s.ebitda_margin)),
-            ("Capex % of revenue", lambda s: fmt_pct(s.capex_pct)), ("Terminal RONIC", lambda s: fmt_pct(s.ronic, 0)),
+            ("Capex % of revenue, forecast average", lambda s: fmt_pct(s.capex_pct)),
+            ("Terminal RONIC", lambda s: fmt_pct(s.ronic, 0)),
             (f"Revenue {res.forecast.year_labels[-1]} ({RS} Cr)", lambda s: fmt_num(s.revenue_final)),
             (f"DCF value, 12m ({RS})", lambda s: fmt_rs(s.dcf_value_12m)), (f"P/E value ({RS})", lambda s: fmt_rs(s.pe_value)),
             (f"EV/EBITDA value ({RS})", lambda s: fmt_rs(s.ev_ebitda_value)),

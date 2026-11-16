@@ -65,19 +65,31 @@ def test_zero_growth_ronic_wacc_is_perpetuity():
     assert r.ev == pytest.approx(100 / w * (1 + w) ** 0.5, rel=1e-9)
 
 
-def test_fade_reinvestment_math():
-    inp = _inp(growth_last=0.10, margin_last=0.2, tax_last=0.25, roic_raw=0.30)
+def test_fade_reinvestment_glides_from_year5_rate_to_g_over_ronic():
+    inp = _inp(growth_last=0.10, margin_last=0.2, tax_last=0.25, roic_raw=0.30, reinvestment_rate_last=0.40)
     r = three_stage(inp, 0.12, 0.05, 0.5)
     assert r.roic == pytest.approx(0.30)
     assert r.ronic == pytest.approx(0.21)
     assert r.growth_fade[0] == pytest.approx(0.10 + (0.05 - 0.10) / 5)
     assert r.growth_fade[-1] == pytest.approx(0.05)
-    assert r.roic_fade[-1] == pytest.approx(0.21)
+    target = 0.05 / 0.21
+    assert r.reinvestment_rate_fade[0] == pytest.approx(0.40 + (target - 0.40) / 5)
+    assert r.reinvestment_rate_fade[-1] == pytest.approx(target)
     nopat1 = 1000 * (1 + r.growth_fade[0]) * 0.2 * 0.75
     assert r.nopat_fade[0] == pytest.approx(nopat1)
-    assert r.reinvestment_fade[0] == pytest.approx(nopat1 * r.growth_fade[0] / r.roic_fade[0])
+    assert r.reinvestment_fade[0] == pytest.approx(nopat1 * r.reinvestment_rate_fade[0])
     assert r.fcff[5] == pytest.approx(nopat1 - r.reinvestment_fade[0])
     assert r.tv == pytest.approx(r.nopat_fade[-1] * 1.05 * (1 - 0.05 / 0.21) / 0.07)
+
+
+def test_ronic_cap_limits_the_rule_but_not_an_analyst_input():
+    inp = _inp(roic_raw=2.0, roic_cap=1.0, ronic_cap=0.40)
+    r = three_stage(inp, 0.12, 0.05, 0.5)
+    assert r.roic == pytest.approx(1.0)  # current ROIC capped
+    assert r.ronic == pytest.approx(0.40)  # rule 12% + 50% x (100% - 12%) = 56%, capped
+    assert r.ronic_capped
+    assert three_stage(inp, 0.12, 0.05, 0.5, ronic_override=0.60).ronic == pytest.approx(0.60)
+    assert not three_stage(_inp(roic_raw=0.30, ronic_cap=0.40), 0.12, 0.05, 0.5).ronic_capped
 
 
 def test_ntm_weight():

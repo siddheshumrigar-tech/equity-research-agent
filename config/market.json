@@ -18,9 +18,16 @@
   "forecast_years": 5,
   "fade_years": 5,
   "roic_cap": 1.0,
+  "ronic_cap": 0.40,
+  "ronic_cap_source": "Cap on the terminal return on new capital from the rule WACC + share x (ROIC - WACC): new investment by even the strongest franchise is assumed to earn at most 40% after tax in perpetuity. A sourced analyst RONIC is not capped.",
   "ronic_premium_share": {"base": 0.5, "bull": 0.75, "bear": 0.25},
-  "cwip_years": 2,
   "wc_glide_years": 2,
+  "reinvestment": {
+    "sales_to_capital_years": 5,
+    "sales_to_capital_bounds": [0.5, 20.0],
+    "cwip_ratio_max": 3.0,
+    "method": "Capex = maintenance + growth, x the scenario multiple. Maintenance = non-lease depreciation x (1 + revenue growth); lease depreciation is proxied by the lease principal repaid. Growth = increase in revenue / sales-to-capital, where sales-to-capital = median over the last 5 years of revenue / (net block + CWIP - lease liabilities, a proxy for right-of-use assets), bounded 0.5x-20x. Depreciation = rate x opening gross block, capped at the opening net block; fully depreciated assets retire at the 3-year average rate (gross block and accumulated depreciation fall together). Year-end CWIP = 3-year average CWIP / capex x capex (at most 3x). New leases = 3-year average % of revenue (lease liabilities growing with revenue when principal repaid is not reported); principal repaid = 3-year average % of opening lease liabilities. Fade years: reinvestment moves in a straight line from the year-5 rate (net reinvestment / NOPAT) to g / RONIC."
+  },
   "anchors": {
     "company_years": 10,
     "peer_years": 5,

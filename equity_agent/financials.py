@@ -438,6 +438,12 @@ def build_financials(raw: RawCompany) -> CompanyFinancials:
     cff_items = raw.schedule("cash-flow", cf.schedules.get("Cash from Financing Activity", "")) if cf is not None else {}
     div = _sched_series(cff_items, "Dividends paid", labels) if cff_items else None
     L["dividends_paid"] = [abs(v) for v in div] if div is not None else [0.0] * len(labels)
+    # Screener's "Financial liabilities" financing line = lease principal repaid (Ind AS 116); interest is separate
+    lease_rep = _sched_series(cff_items, "Financial liabilities", labels) if cff_items else None
+    L["lease_repaid"] = [abs(v) for v in lease_rep] if lease_rep is not None else [0.0] * len(labels)
+    if lease_rep is None and any(L["lease_liabilities"]):
+        warnings.append("Lease principal repaid ('Financial liabilities' in financing cash flow) not reported; lease "
+                        "liabilities grow with revenue in the forecast.")
 
     # ---- reported ratios (cross-check only) -------------------------------- #
     ratios = raw.tables.get("ratios")

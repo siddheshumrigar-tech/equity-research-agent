@@ -16,9 +16,11 @@ DEFAULTS = {
     "forecast_years": 5,
     "fade_years": 5,
     "roic_cap": 1.0,
+    "ronic_cap": 0.40,
     "ronic_premium_share": {"base": 0.5, "bull": 0.75, "bear": 0.25},
-    "cwip_years": 2,
     "wc_glide_years": 2,
+    "reinvestment": {"sales_to_capital_years": 5, "sales_to_capital_bounds": [0.5, 20.0], "cwip_ratio_max": 3.0,
+                     "method": "Capex = maintenance + growth (see config/market.json)."},
     "anchors": {"company_years": 10, "peer_years": 5, "peer_iqr_k": 1.5, "growth_cap": 0.20, "margin_years": 10,
                 "glide_to_year": 5, "method": "Long-run anchors for revenue growth and EBITDA margin (see "
                                               "config/market.json)."},

@@ -63,6 +63,17 @@ def run_checks(fin, drivers, val, md, cfg: Optional[dict] = None, valuation_date
     if val.fcff and (val.fcff[-1] <= 0 or val.fcff[len(val.fcff) // 2 - 1] <= 0):
         flags.append(Flag("NEGATIVE_FCFF", HIGH, "Final explicit or fade-year free cash flow is negative; the DCF is "
                           "not meaningful without a view on when investment pays back.", val.fcff[-1]))
+    roic_capped, ronic_capped = getattr(val, "roic_capped", False), getattr(val, "ronic_capped", False)
+    if roic_capped or ronic_capped:
+        parts = []
+        if roic_capped:
+            parts.append(f"current ROIC {val.roic_raw:.0%} is above the {cfg.get('roic_cap', 1.0):.0%} cap, so the "
+                         f"DCF uses {val.roic:.0%}")
+        if ronic_capped:
+            parts.append(f"the terminal RONIC rule gives more than the {cfg.get('ronic_cap', 1.0):.0%} cap, so the "
+                         f"terminal value uses {val.ronic:.0%}")
+        flags.append(Flag("ROIC_CAPPED", MEDIUM, "Returns capped: " + "; ".join(parts) + ". The terminal value "
+                          "depends on how long the returns on new capital last.", val.roic_raw))
     if val.reverse_dcf_growth is None:
         flags.append(Flag("REVERSE_DCF_UNREACHABLE", MEDIUM,
                           "No 5-year revenue growth between -30% and +80% (other drivers unchanged) makes the DCF equal "

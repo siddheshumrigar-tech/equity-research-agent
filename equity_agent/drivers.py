@@ -2,7 +2,7 @@
 
 Each driver is the 3-year average (or 3-year CAGR for sales) of the actual ratio,
 clamped to a sensible range. Bull / Bear move sales growth by +/- 3 pp, the
-EBITDA margin by +/- 1.5 pp and capex intensity by x0.9 / x1.1 (config
+EBITDA margin by +/- 1.5 pp and capex by x0.9 / x1.1 (config
 ``scenarios``). Every value is written to the Drivers sheet where the user can
 edit it.
 
@@ -15,6 +15,10 @@ Revenue growth and EBITDA margin follow a path (``DriverPath``): FY1 from the qu
 are any (``quarterly.fy1_anchor``; a scenario offset then applies only to the unreported part of the year), else the
 3-year figure, then a straight line to the long-run anchor (``long_run_anchors``, config ``anchors``) in forecast
 year 5. For these two drivers base / bull / bear are the long-run anchor +/- the scenario offset.
+
+Reinvestment drivers (decision 7, config ``reinvestment``): sales-to-capital (5-year median, bounded) for growth
+capex, the capex scenario multiple, CWIP / capex, retirements % of opening gross block, new leases % of revenue and
+lease principal repaid % of opening lease liabilities.
 """
 from __future__ import annotations
 
@@ -86,6 +90,9 @@ class Drivers:
     paths: Dict[str, DriverPath] = field(default_factory=dict)  # FY1 start + glide (revenue growth, EBITDA margin)
     fy1: object = None  # quarterly.FY1Anchor when FY1 is anchored on reported quarters
     anchors: object = None  # Anchors: long-run revenue growth and EBITDA margin
+    # "payments": new leases = % of revenue, principal repaid = % of opening liabilities; "revenue": lease liabilities
+    # grow with revenue (principal repaid not reported)
+    lease_basis: str = "payments"
 
     def value(self, key: str, scenario: str = "base", t: Optional[int] = None) -> float:
         """Driver value; with ``t`` (forecast year index) the per-year value incl. glide and overrides."""
@@ -283,12 +290,46 @@ def build_drivers(fin: CompanyFinancials, cfg: Optional[dict] = None, peers=None
     mins = [-L["minority_share"][k] / L["net_profit"][k] for k in idx if L["net_profit"][k] > 0]
     add("minority_pct", "Minority share % of PAT", "pct", _avg(mins), -0.50, 0.50,
         f"{w}-yr average of Screener minority share / PAT", default=0.0)
-    capex_hist = _avg([L["capex"][k] / s[k] for k in idx if s[k]])
-    add("capex_pct", "Capex % of revenue", "pct", capex_hist, 0.0, 0.50,
-        f"{w}-yr average fixed assets purchased / revenue; bull x{capex_mult.get('bull', 1)}, "
-        f"bear x{capex_mult.get('bear', 1)}")
-    cx = items["capex_pct"]
-    cx.bull, cx.bear = cx.base * capex_mult.get("bull", 1.0), cx.base * capex_mult.get("bear", 1.0)
+    # ---- reinvestment (decision 7): capex = maintenance + growth, CWIP, retirements, leases ---------------- #
+    rv = cfg["reinvestment"]
+    ny = min(int(rv["sales_to_capital_years"]), n)
+    lo, hi = rv["sales_to_capital_bounds"]
+    s2c = [s[k] / cap for k in range(n - ny, n)
+           if (cap := L["fixed_assets"][k] + L["cwip"][k] - L["lease_liabilities"][k]) > 0]
+    add("sales_to_capital", "Sales-to-capital (x) for growth capex", "x",
+        statistics.median(s2c) if s2c else None, float(lo), float(hi),
+        f"{ny}-yr median revenue / (net block + CWIP - lease liabilities); growth capex = increase in revenue / "
+        f"this", default=float(hi))
+    items["capex_mult"] = Driver("capex_mult", "Capex scenario multiple (x maintenance + growth capex)", "x", None,
+                                 1.0, float(capex_mult.get("bull", 1.0)), float(capex_mult.get("bear", 1.0)),
+                                 "config/market.json scenarios capex_mult")
+    add("cwip_ratio", "Capital work in progress / capex (x)", "x",
+        _avg([L["cwip"][k] / L["capex"][k] for k in idx if L["capex"][k] > 0]), 0.0, float(rv["cwip_ratio_max"]),
+        f"{w}-yr average year-end CWIP / capex; forecast CWIP = this x capex", default=0.0)
+    if fin.gross_block is not None:
+        gb, ad = fin.gross_block, fin.acc_dep
+        add("retire_rate", "Retirements % of opening gross block", "pct",
+            _avg([(ad[k - 1] + L["depreciation"][k] - ad[k]) / gb[k - 1] for k in idx if k > 0 and gb[k - 1] > 0]),
+            0.0, 0.30, f"{w}-yr average (opening accumulated depreciation + depreciation - closing) / opening gross "
+                       "block; fully depreciated assets leave both balances", default=0.0)
+    else:
+        items["retire_rate"] = Driver("retire_rate", "Retirements % of opening gross block", "pct", None, 0.0, 0.0,
+                                      0.0, "No gross block reported: depreciation on the net block, no retirements")
+    lease, rep = L["lease_liabilities"], L["lease_repaid"]
+    if any(lease[k] for k in idx) and not any(rep[k] for k in idx):
+        lease_basis = "revenue"
+        notes.append("Lease principal repaid not reported: lease liabilities grow with revenue.")
+    else:
+        lease_basis = "payments"
+    add("lease_repay_rate", "Lease principal repaid % of opening lease liabilities", "pct",
+        _avg([rep[k] / lease[k - 1] for k in idx if k > 0 and lease[k - 1] > 0]) if lease_basis == "payments"
+        else None, 0.0, 1.0, f"{w}-yr average Screener 'Financial liabilities' (financing cash flow) / opening lease "
+                             "liabilities; also the proxy for right-of-use depreciation", default=0.0)
+    add("lease_add_pct", "New leases (right-of-use additions) % of revenue", "pct",
+        _avg([(lease[k] - lease[k - 1] + rep[k]) / s[k] for k in idx if k > 0 and s[k]])
+        if lease_basis == "payments" else None, 0.0, 0.20,
+        f"{w}-yr average (change in lease liabilities + principal repaid) / revenue" if lease_basis == "payments"
+        else "Not used: lease liabilities grow with revenue (principal repaid not reported)", default=0.0)
     add("dso", "Receivable days (DSO)", "days", _avg([L["receivables"][k] / s[k] * 365 for k in idx if s[k]]), 0, 365,
         f"{w}-yr average receivables / revenue x 365")
     c = L["cogs"]
@@ -359,12 +400,13 @@ def build_drivers(fin: CompanyFinancials, cfg: Optional[dict] = None, peers=None
                      "implied by the COGS driver; operating expenses are negative that year.")
     return Drivers(items=items, dep_basis=dep_basis, window_years=[fin.years[k] for k in idx], notes=notes,
                    dpo_basis=dpo_basis, glide_from=glide_from, glide_years=int(cfg.get("wc_glide_years", 2)),
-                   paths=paths, fy1=anchor, anchors=anc)
+                   paths=paths, fy1=anchor, anchors=anc, lease_basis=lease_basis)
 
 
 DRIVER_ORDER = [
-    "sales_growth", "cogs_pct", "ebitda_margin", "other_income_pct", "interest_rate", "dep_rate", "tax_rate",
-    "minority_pct", "capex_pct", "dso", "dio", "dpo", "dividend_payout", "other_ca_pct", "other_liab_pct", "ronic_share",
+    "sales_growth", "cogs_pct", "ebitda_margin", "other_income_pct", "interest_rate", "dep_rate", "retire_rate",
+    "tax_rate", "minority_pct", "sales_to_capital", "capex_mult", "cwip_ratio", "lease_add_pct", "lease_repay_rate",
+    "dso", "dio", "dpo", "dividend_payout", "other_ca_pct", "other_liab_pct", "ronic_share",
 ]
 # drivers with a per-forecast-year value (everything except valuation-only inputs)
 YEAR_DRIVERS = [k for k in DRIVER_ORDER if k != "ronic_share"]

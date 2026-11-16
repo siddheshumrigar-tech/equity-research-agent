@@ -6,20 +6,26 @@ statement and there is no plug line.
 
 Treatment notes:
 * Loans & advances are non-operating and held flat (they are not working capital).
-* Capital work in progress is capitalised into the block evenly over ``cwip_years``.
+* Reinvestment (plan decision 7): capex = (maintenance + growth) x the scenario multiple. Maintenance = non-lease
+  depreciation x (1 + revenue growth), with lease (right-of-use) depreciation proxied by the lease principal repaid;
+  growth = increase in revenue / sales-to-capital. Capex goes through CWIP: year-end CWIP = CWIP / capex ratio x
+  capex (never more than opening CWIP + capex), the rest is capitalised.
+* Depreciation = rate x opening gross block, capped at the opening net block; retirements (fully depreciated assets)
+  leave the gross block and accumulated depreciation together.
+* Leases: new leases (right-of-use additions, non-cash) enter the net block and lease liabilities; the principal
+  repaid is a financing cash outflow. FCFF deducts capex and new leases (lease liabilities are debt in the bridge).
 * Minority interest & associates take the historical share of profit after tax.
 """
 from __future__ import annotations
 
 import sys
 from dataclasses import dataclass
-from typing import Dict, List, Optional
+from typing import Dict, List
 
 from .drivers import Drivers, build_drivers
 from .financials import CompanyFinancials
 
 FORECAST_YEARS = 5
-CWIP_YEARS = 2
 
 
 @dataclass
@@ -57,33 +63,35 @@ def invested_capital(b: Dict[str, float]) -> float:
     return b["fixed_assets"] + b["cwip"] + b["nwc"]
 
 
-def run_forecast(fin: CompanyFinancials, drivers: Drivers, scenario: str = "base", n_years: int = FORECAST_YEARS,
-                 cwip_years: Optional[int] = None) -> Forecast:
-    cwip_years = max(1, int(cwip_years or CWIP_YEARS))
+def run_forecast(fin: CompanyFinancials, drivers: Drivers, scenario: str = "base",
+                 n_years: int = FORECAST_YEARS) -> Forecast:
     dv = lambda k, t: drivers.value(k, scenario, t)
     b = base_year_balances(fin)
-    cwip0 = b["cwip"]
+    gross = drivers.dep_basis == "gross"
     years = [fin.years[-1] + i for i in range(1, n_years + 1)]
     keys = ["sales", "cogs", "gross_profit", "opex", "ebitda", "other_income", "depreciation", "ebit", "interest",
             "pbt", "exceptional_items", "tax", "net_profit", "minority_share", "profit_attributable",
-            "exceptional_items_at", "adjusted_pat", "eps", "eps_adj", "dividends", "capex", "cwip_transfer", "gross_block",
-            "acc_dep", "fixed_assets", "cwip", "investments", "receivables", "inventory", "trade_payables", "other_ca",
-            "loans_advances", "other_liab", "minority_interest", "borrowings", "lt_borrowings", "st_borrowings",
-            "lease_liabilities", "other_borrowings", "equity_capital", "reserves", "total_equity", "cash",
-            "total_assets", "total_liabilities", "balance_check", "nwc", "delta_nwc", "cfo", "cfi", "cff",
-            "net_cash_flow", "nopat", "fcff", "ebit_operating", "invested_capital", "dso", "dio", "dpo"]
+            "exceptional_items_at", "adjusted_pat", "eps", "eps_adj", "dividends", "lease_repaid", "lease_additions",
+            "lease_depreciation", "non_lease_depreciation", "capex_maintenance", "capex_growth", "capex", "capitalised",
+            "retirements", "gross_block", "acc_dep", "fixed_assets", "cwip", "investments", "receivables", "inventory",
+            "trade_payables", "other_ca", "loans_advances", "other_liab", "minority_interest", "borrowings",
+            "lt_borrowings", "st_borrowings", "lease_liabilities", "other_borrowings", "equity_capital", "reserves",
+            "total_equity", "cash", "total_assets", "total_liabilities", "balance_check", "nwc", "delta_nwc", "cfo",
+            "cfi", "cff", "net_cash_flow", "nopat", "reinvestment", "fcff", "ebit_operating", "invested_capital",
+            "dso", "dio", "dpo"]
     out: Dict[str, List[float]] = {k: [] for k in keys}
     prev = dict(b)
     for t in range(n_years):
         cur: Dict[str, float] = {}
         cur["sales"] = prev["sales"] * (1 + dv("sales_growth", t))
+        growth = cur["sales"] / prev["sales"] - 1 if prev["sales"] else 0.0
         cur["cogs"] = cur["sales"] * dv("cogs_pct", t)
         cur["gross_profit"] = cur["sales"] - cur["cogs"]
         cur["ebitda"] = cur["sales"] * dv("ebitda_margin", t)
         cur["opex"] = cur["gross_profit"] - cur["ebitda"]
         cur["other_income"] = cur["sales"] * dv("other_income_pct", t)
-        if drivers.dep_basis == "gross":
-            cur["depreciation"] = prev["gross_block"] * dv("dep_rate", t)
+        if gross:  # capped at the opening net block: an asset is never depreciated below zero
+            cur["depreciation"] = min(prev["gross_block"] * dv("dep_rate", t), prev["fixed_assets"])
         else:
             cur["depreciation"] = prev["fixed_assets"] * dv("dep_rate", t)
         cur["ebit"] = cur["ebitda"] + cur["other_income"] - cur["depreciation"]
@@ -98,16 +106,34 @@ def run_forecast(fin: CompanyFinancials, drivers: Drivers, scenario: str = "base
         cur["eps"] = cur["profit_attributable"] / fin.shares_cr
         cur["eps_adj"] = (cur["profit_attributable"] + cur["adjusted_pat"] - cur["net_profit"]) / fin.shares_cr
         cur["dividends"] = max(cur["profit_attributable"], 0.0) * dv("dividend_payout", t)
-        cur["capex"] = cur["sales"] * dv("capex_pct", t)
-        cur["cwip_transfer"] = min(prev["cwip"], cwip0 / cwip_years) if cwip0 > 0 else 0.0
-        cur["cwip"] = prev["cwip"] - cur["cwip_transfer"]
-        added = cur["capex"] + cur["cwip_transfer"]
-        cur["gross_block"] = (prev["gross_block"] + added) if prev["gross_block"] is not None else None
-        cur["acc_dep"] = (prev["acc_dep"] + cur["depreciation"]) if prev["acc_dep"] is not None else None
-        cur["fixed_assets"] = prev["fixed_assets"] + added - cur["depreciation"]
-        for k in ("investments", "borrowings", "lt_borrowings", "st_borrowings",
-                  "lease_liabilities", "other_borrowings", "equity_capital", "loans_advances"):
+        # leases: principal repaid on the opening liability; new leases on revenue (or the liability grows with it)
+        cur["lease_repaid"] = prev["lease_liabilities"] * dv("lease_repay_rate", t)
+        if drivers.lease_basis == "revenue":
+            cur["lease_additions"] = max(0.0, prev["lease_liabilities"] * growth + cur["lease_repaid"])
+        else:
+            cur["lease_additions"] = cur["sales"] * dv("lease_add_pct", t)
+        cur["lease_liabilities"] = prev["lease_liabilities"] + cur["lease_additions"] - cur["lease_repaid"]
+        # capex = (maintenance + growth) x scenario multiple; right-of-use depreciation ~ lease principal repaid
+        cur["lease_depreciation"] = min(cur["depreciation"], cur["lease_repaid"])
+        cur["non_lease_depreciation"] = cur["depreciation"] - cur["lease_depreciation"]
+        cur["capex_maintenance"] = cur["non_lease_depreciation"] * (1 + growth)
+        cur["capex_growth"] = max(0.0, cur["sales"] - prev["sales"]) / dv("sales_to_capital", t)
+        cur["capex"] = (cur["capex_maintenance"] + cur["capex_growth"]) * dv("capex_mult", t)
+        cur["cwip"] = min(cur["capex"] * dv("cwip_ratio", t), prev["cwip"] + cur["capex"])
+        cur["capitalised"] = prev["cwip"] + cur["capex"] - cur["cwip"]
+        if gross:
+            cur["retirements"] = min(prev["gross_block"] * dv("retire_rate", t), prev["acc_dep"])
+            cur["gross_block"] = prev["gross_block"] + cur["capitalised"] + cur["lease_additions"] - cur["retirements"]
+            cur["acc_dep"] = prev["acc_dep"] + cur["depreciation"] - cur["retirements"]
+        else:
+            cur["retirements"], cur["gross_block"], cur["acc_dep"] = 0.0, None, None
+        cur["fixed_assets"] = (prev["fixed_assets"] + cur["capitalised"] + cur["lease_additions"]
+                               - cur["depreciation"])
+        for k in ("investments", "lt_borrowings", "st_borrowings", "other_borrowings", "equity_capital",
+                  "loans_advances"):
             cur[k] = prev[k]
+        cur["borrowings"] = (cur["lt_borrowings"] + cur["st_borrowings"] + cur["lease_liabilities"]
+                             + cur["other_borrowings"])
         cur["minority_interest"] = prev["minority_interest"] - cur["minority_share"]  # minorities retain their share
         cur["dso"], cur["dio"], cur["dpo"] = dv("dso", t), dv("dio", t), dv("dpo", t)
         cur["receivables"] = cur["sales"] * cur["dso"] / 365
@@ -122,7 +148,7 @@ def run_forecast(fin: CompanyFinancials, drivers: Drivers, scenario: str = "base
         cur["total_equity"] = cur["equity_capital"] + cur["reserves"]
         cur["cfo"] = cur["net_profit"] + cur["depreciation"] - cur["delta_nwc"]
         cur["cfi"] = -cur["capex"]
-        cur["cff"] = -cur["dividends"]
+        cur["cff"] = -cur["dividends"] - cur["lease_repaid"]
         cur["net_cash_flow"] = cur["cfo"] + cur["cfi"] + cur["cff"]
         cur["cash"] = prev["cash"] + cur["net_cash_flow"]
         cur["total_assets"] = (cur["fixed_assets"] + cur["cwip"] + cur["investments"] + cur["receivables"]
@@ -132,7 +158,8 @@ def run_forecast(fin: CompanyFinancials, drivers: Drivers, scenario: str = "base
         cur["balance_check"] = cur["total_assets"] - cur["total_liabilities"]
         cur["ebit_operating"] = cur["ebitda"] - cur["depreciation"]
         cur["nopat"] = cur["ebit_operating"] * (1 - dv("tax_rate", t))
-        cur["fcff"] = cur["nopat"] + cur["depreciation"] - cur["capex"] - cur["delta_nwc"]
+        cur["reinvestment"] = cur["capex"] + cur["lease_additions"] - cur["depreciation"] + cur["delta_nwc"]
+        cur["fcff"] = cur["nopat"] - cur["reinvestment"]
         cur["invested_capital"] = invested_capital(cur)
         for k in keys:
             out[k].append(cur[k])

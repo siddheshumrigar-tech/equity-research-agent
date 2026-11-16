@@ -49,7 +49,9 @@ SOURCE_TYPES = ("annual_report", "concall", "investor_presentation", "exchange_f
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 DRIVER_RANGES = {"sales_growth": (-0.5, 1.0), "cogs_pct": (0, 0.95), "ebitda_margin": (-0.5, 0.8),
                  "other_income_pct": (0, 0.3), "interest_rate": (0, 0.3), "dep_rate": (0, 0.6), "tax_rate": (0, 0.5),
-                 "minority_pct": (-0.6, 0.6), "capex_pct": (0, 0.8), "dso": (0, 400), "dio": (0, 400),
+                 "minority_pct": (-0.6, 0.6), "retire_rate": (0, 0.5), "sales_to_capital": (0.1, 50),
+                 "capex_mult": (0, 3), "cwip_ratio": (0, 5), "lease_add_pct": (0, 0.3), "lease_repay_rate": (0, 1),
+                 "dso": (0, 400), "dio": (0, 400),
                  "dpo": (0, 400), "dividend_payout": (0, 1.5), "other_ca_pct": (0, 3), "other_liab_pct": (0, 3)}
 
 

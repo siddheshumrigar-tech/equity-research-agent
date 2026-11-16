@@ -42,8 +42,8 @@ def test_scenario_offsets(fin_asian):
     assert g.bull == pytest.approx(g.base + GROWTH_OFFSET)
     assert g.bear == pytest.approx(g.base - GROWTH_OFFSET)
     assert m.bull == pytest.approx(m.base + MARGIN_OFFSET)
-    cx = d.items["capex_pct"]
-    assert cx.bull == pytest.approx(cx.base * 0.9) and cx.bear == pytest.approx(cx.base * 1.1)
+    cx = d.items["capex_mult"]
+    assert cx.base == 1.0 and cx.bull == pytest.approx(0.9) and cx.bear == pytest.approx(1.1)
     assert d.items["ronic_share"].bull > d.items["ronic_share"].base > d.items["ronic_share"].bear
 
 
@@ -94,12 +94,14 @@ def test_loans_flat_and_outside_nwc(fin_asian):
                                             - F["trade_payables"][k] - F["other_liab"][k])
 
 
-def test_cwip_capitalised(fin_asian):
-    fc = run_forecast(fin_asian, build_drivers(fin_asian), "base", cwip_years=2)
-    c0 = fin_asian.lines["cwip"][-1]
-    assert fc.lines["cwip_transfer"][0] == pytest.approx(c0 / 2)
-    assert fc.lines["cwip"][1] == pytest.approx(0.0, abs=1e-9)
-    assert fc.lines["cwip"][-1] == pytest.approx(0.0, abs=1e-9)
+def test_cwip_held_as_a_ratio_of_capex(fin_asian):
+    d = build_drivers(fin_asian)
+    L = fin_asian.lines
+    ratio = statistics.mean(L["cwip"][k] / L["capex"][k] for k in (-3, -2, -1))
+    assert d.value("cwip_ratio") == pytest.approx(ratio)
+    F = run_forecast(fin_asian, d, "base").lines
+    assert F["cwip"][-1] == pytest.approx(min(ratio * F["capex"][-1], F["cwip"][-2] + F["capex"][-1]))
+    assert F["capitalised"][0] == pytest.approx(L["cwip"][-1] + F["capex"][0] - F["cwip"][0])
 
 
 def test_working_capital_glide(fin_tata):

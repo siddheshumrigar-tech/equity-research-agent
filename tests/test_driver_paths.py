@@ -93,7 +93,7 @@ def _check_drivers(wb, vals, d, scenario, nf):
 def test_drivers_sheet_formulas_match_python(built_tcs, recalc_tcs):
     wb = openpyxl.load_workbook(built_tcs.xlsx_path)
     ws = wb["Drivers"]
-    for key in ("sales_growth", "ebitda_margin", "capex_pct"):
+    for key in ("sales_growth", "ebitda_margin", "capex_mult"):
         r = 7 + DRIVER_ORDER.index(key)
         assert all(str(ws.cell(r, c).value).startswith("=") for c in (4, 5)), key
     for key in PATH_KEYS:

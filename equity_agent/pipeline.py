@@ -81,7 +81,7 @@ def analyse(symbol: str, cache_dir: str | Path = "cache", offline: bool = False,
     labels = [f"FY{(fin.years[-1] + i) % 100:02d}E" for i in range(1, n_years + 1)]
     if analyst is not None:
         analyst.apply(drivers, labels)
-    forecast = run_forecast(fin, drivers, "base", n_years, cfg.get("cwip_years"))
+    forecast = run_forecast(fin, drivers, "base", n_years)
     md = fetch_market_data(fin.symbol, cfg, cache_dir=client.cache_dir, offline=offline, refresh=refresh,
                            ttl_seconds=ttl)
     snap = build_snapshot(fin, md)

@@ -37,6 +37,7 @@ S_IS, S_PPE, S_WC, S_CF, S_BS = "Income Statement", "PP&E Schedule", "Working Ca
 S_WACC, S_DCF, S_CALC = "CAPM & WACC", "DCF Valuation", "Dashboard_Calc"
 S_VAL, S_PEERS, S_SCEN, S_AI = "Valuation Summary", "Peers", "Scenarios", "Analyst Inputs"
 S_Q = "Quarterly"
+S_SCH = "Schedules"
 
 F_NUM = '#,##0;(#,##0);0'
 F_NUM1 = '#,##0.0;(#,##0.0);0.0'
@@ -221,12 +222,17 @@ IS_KEYS = ["sales", "growth", "cogs", "gross_profit", "gross_margin", "opex", "e
            "other_income", "exceptional_items", "depreciation", "ebit", "interest", "pbt", "pbt_margin", "tax",
            "tax_rate", "net_profit", "net_margin", "minority_share", "profit_attributable", "exceptional_items_at",
            "adjusted_pat", None, "eps", "eps_adj", "dividend_payout", "dividends"]
-PPE_KEYS = ["opening_net", "capex", "cwip_transfer", "depreciation", "other_movements", "closing_net", None,
-            "gross_block", "acc_dep", "cwip", None, "capex_pct", "dep_rate_hist"]
+PPE_KEYS = ["opening_net", "capex", "cwip_increase", "lease_additions", "depreciation", "other_movements",
+            "closing_net", None, "gross_block", "retirements", "acc_dep", "cwip", None, ("h_build",), "growth",
+            "lease_dep", "non_lease_dep", "capex_maint", "delta_sales", "capex_growth", None, ("h_ratios",),
+            "capex_pct", "dep_rate_hist", "retire_rate_hist", "s2c_hist", "cwip_ratio_hist"]
+SCH_KEYS = [("h_lease",), "lease_open", "lease_add", "lease_repaid", "lease_close", "lease_repay_rate",
+            "lease_add_pct"]
 WC_KEYS = ["receivables", "inventory", "trade_payables", "other_ca", "other_liab", "nwc", "delta_nwc", None,
            "loans_advances", None, "dso", "dio", "dpo", "ccc"]
 CF_KEYS = ["net_profit", "depreciation", "wc_other", "cfo", None, "capex", "other_investing", "cfi", None,
-           "dividends", "other_financing", "cff", None, "net_cash_flow", "opening_cash", "closing_cash", None, "fcf"]
+           "dividends", "lease_repaid", "other_financing", "cff", None, "net_cash_flow", "opening_cash", "closing_cash",
+           None, "fcf"]
 BS_KEYS = [("h_le",), "equity_capital", "reserves", "total_equity", "minority_interest", "lt_borrowings",
            "st_borrowings", "lease_liabilities", "other_borrowings", "borrowings", "trade_payables", "other_liab",
            "total_liabilities", None, ("h_a",), "fixed_assets", "cwip", "investments", "receivables", "inventory", "cash",
@@ -250,6 +256,7 @@ def build_layouts(ctx: Ctx):
     ctx.rows[S_WC] = _layout(WC_KEYS)
     ctx.rows[S_CF] = _layout(CF_KEYS)
     ctx.rows[S_BS] = _layout(BS_KEYS)
+    ctx.rows[S_SCH] = _layout(SCH_KEYS)
     ctx.rows[S_CB] = _layout(_cb_keys(ctx.fin))
 
 
@@ -306,11 +313,11 @@ def write_drivers(wb, ctx: Ctx):
     path_cells = {"sales_growth": ("a_g_start", "a_g_scale"), "ebitda_margin": ("a_m_start", "a_m_scale")}
     off_rows = {"sales_growth": ("+", "growth_offset", "-", "growth_offset"),
                 "ebitda_margin": ("+", "margin_offset", "-", "margin_offset"),
-                "capex_pct": ("*", "capex_bull", "*", "capex_bear")}
+                "capex_mult": ("*", "capex_bull", "*", "capex_bear")}
     for key in DRIVER_ORDER:
         d = ctx.drivers.items[key]
         r = drow[key]
-        fmt = F_PCT if d.unit == "pct" else '0.0'
+        fmt = {"pct": F_PCT, "x": F_X}.get(d.unit, '0.0')
         ws.cell(r, 1, d.label)
         hist = _history_formula(ctx, key)
         if hist is not None:
@@ -449,8 +456,24 @@ def _history_formula(ctx: Ctx, key: str) -> Optional[str]:
     elif key == "minority_pct":
         terms = [f"-{cell(S_IS, 'minority_share', k)}/{cell(S_IS, 'net_profit', k)}" for k in idx
                  if L["net_profit"][k] > 0]
-    elif key == "capex_pct":
-        terms = [f"{cell(S_PPE, 'capex', k)}/{sales(k)}" for k in idx if s[k]]
+    elif key == "sales_to_capital":
+        ny = min(int(ctx.cfg["reinvestment"]["sales_to_capital_years"]), n)
+        cap = lambda k: (f"({cell(S_PPE, 'closing_net', k)}+{cell(S_PPE, 'cwip', k)}"
+                         f"-{cell(S_BS, 'lease_liabilities', k)})")
+        terms = [f"{sales(k)}/{cap(k)}" for k in range(n - ny, n)
+                 if L["fixed_assets"][k] + L["cwip"][k] - L["lease_liabilities"][k] > 0]
+        return f"=MEDIAN({','.join(terms)})" if terms else None
+    elif key == "cwip_ratio":
+        terms = [f"{cell(S_PPE, 'cwip', k)}/{cell(S_PPE, 'capex', k)}" for k in idx if L["capex"][k] > 0]
+    elif key == "retire_rate":
+        terms = [f"{cell(S_PPE, 'retirements', k)}/{cell(S_PPE, 'gross_block', k - 1)}" for k in idx
+                 if k > 0 and fin.gross_block[k - 1] > 0]
+    elif key == "lease_repay_rate":
+        lease = L["lease_liabilities"]
+        terms = [f"{cell(S_SCH, 'lease_repaid', k)}/{cell(S_SCH, 'lease_open', k)}" for k in idx
+                 if k > 0 and lease[k - 1] > 0]
+    elif key == "lease_add_pct":
+        terms = [f"{cell(S_SCH, 'lease_add', k)}/{sales(k)}" for k in idx if k > 0 and s[k]]
     elif key == "dso":
         terms = [f"{cell(S_WC, 'receivables', k)}/{sales(k)}*365" for k in idx if s[k]]
     elif key == "dio":
@@ -613,7 +636,8 @@ def _driver_inputs(ctx: Ctx) -> list:
         ("roic_cap", "Cap on current ROIC", cfg.get("roic_cap", 1.0), '0%', "Limits reinvestment math for asset-light firms"),
         ("ronic_ovr", "Terminal RONIC override (blank = rule)", ronic_ovr, F_PCT,
          ("Analyst input: " + ai._terminal_src) if ronic_ovr is not None else "Blank: RONIC = WACC + share x (ROIC - WACC)"),
-        ("cwip_years", "Years to capitalise CWIP", int(cfg.get("cwip_years", 2)), '0', "CWIP moves into the block evenly"),
+        ("ronic_cap", "Cap on terminal RONIC (rule only; an analyst RONIC is not capped)", cfg.get("ronic_cap", 1.0),
+         '0%', cfg.get("ronic_cap_source", "config/market.json")),
         ("fade_years", "Fade years (structural; edit in config)", int(cfg.get("fade_years", 5)), '0', ""),
         ("glide", "Working-capital glide years", int(cfg.get("wc_glide_years", 2)), '0',
          "Days move from the last reported year to the driver over this many years"),
@@ -625,9 +649,9 @@ def _driver_inputs(ctx: Ctx) -> list:
          "config/market.json scenarios"),
         ("margin_offset", "Scenario offset: EBITDA margin (bull +, bear -)", sc.get("margin_offset", 0.015), F_PCT,
          "config/market.json scenarios"),
-        ("capex_bull", "Scenario multiple: capex % of revenue, bull", capex_mult.get("bull", 1.0), '0.00',
+        ("capex_bull", "Scenario multiple: capex, bull", capex_mult.get("bull", 1.0), '0.00',
          "config/market.json scenarios"),
-        ("capex_bear", "Scenario multiple: capex % of revenue, bear", capex_mult.get("bear", 1.0), '0.00',
+        ("capex_bear", "Scenario multiple: capex, bear", capex_mult.get("bear", 1.0), '0.00',
          "config/market.json scenarios"),
         ("glide_to", "Revenue growth and EBITDA margin reach the long-run anchor in forecast year",
          int(an["glide_to_year"]), '0', "Straight line from FY1; config/market.json anchors"),
@@ -671,7 +695,9 @@ def write_income_statement(wb, ctx: Ctx):
     w("exceptional_items", "  of which exceptional items, pre-tax (none forecast)", L["exceptional_items"],
       lambda i: 0, indent=1)
     if ctx.drivers.dep_basis == "gross":
-        dep_f = lambda i: f"={q(S_PPE)}!{c(i - 1)}{ctx.r(S_PPE, 'gross_block')}*{dy('dep_rate', i)}"
+        # capped at the opening net block
+        dep_f = lambda i: (f"=MIN({q(S_PPE)}!{c(i - 1)}{ctx.r(S_PPE, 'gross_block')}*{dy('dep_rate', i)},"
+                           f"{q(S_PPE)}!{c(i - 1)}{ctx.r(S_PPE, 'closing_net')})")
     else:
         dep_f = lambda i: f"={q(S_PPE)}!{c(i - 1)}{ctx.r(S_PPE, 'closing_net')}*{dy('dep_rate', i)}"
     w("depreciation", "Depreciation & amortisation", L["depreciation"], dep_f)
@@ -924,45 +950,121 @@ def write_ppe(wb, ctx: Ctx):
     ws = wb.create_sheet(S_PPE)
     fin, L, n = ctx.fin, ctx.fin.lines, ctx.n_act
     _title(ws, f"{fin.name} - PP&E Schedule",
-           "Net block roll-forward. 'Other movements' in actual years = acquisitions, leases (ROU), disposals and "
-           "revaluations implied by the reported balances. Forecast: CWIP is capitalised evenly over "
-           "Drivers 'Years to capitalise CWIP'.", ctx.palette)
+           "Net block roll-forward. Capex passes through CWIP; new leases (right-of-use additions, Schedules sheet) "
+           "add to the block without cash. 'Other movements' in actual years = acquisitions, disposals and "
+           "revaluations implied by the reported balances. Forecast capex = (maintenance + growth) x the scenario "
+           "multiple (rows below).", ctx.palette)
     _period_header(ws, ctx)
     R = ctx.rows[S_PPE]
-    c = ctx.col
-    is_r = ctx.rows[S_IS]
-    last_a = c(n - 1)
-    cwip0 = f"${last_a}${R['cwip']}"
+    c, dy = ctx.col, ctx.dy
+    is_r, bs_r, sch_r = ctx.rows[S_IS], ctx.rows[S_BS], ctx.rows[S_SCH]
+    x = lambda key, i: f"{c(i)}{R[key]}"  # this sheet
+    sales = lambda i: f"{q(S_IS)}!{c(i)}{is_r['sales']}"
+    sch = lambda key, i: f"{q(S_SCH)}!{c(i)}{sch_r[key]}"
+    gross = fin.gross_block is not None
+    both = lambda f, first=None: (lambda i: first if i == 0 else f(i))  # actual years: nothing before the first
     w = lambda *a, **k: _write_row(ws, ctx, S_PPE, *a, **k)
-    w("opening_net", "Opening net block", lambda i: None if i == 0 else f"={c(i - 1)}{R['closing_net']}",
-      lambda i: f"={c(i - 1)}{R['closing_net']}")
+    w("opening_net", "Opening net block", both(lambda i: f"={x('closing_net', i - 1)}"),
+      lambda i: f"={x('closing_net', i - 1)}")
     w("capex", "Add: capex (fixed assets purchased)", L["capex"],
-      lambda i: f"={q(S_IS)}!{c(i)}{is_r['sales']}*{ctx.dy('capex_pct', i)}")
-    w("cwip_transfer", "Add: CWIP capitalised (forecast)", None,
-      lambda i: f"=IF({cwip0}>0,MIN({c(i - 1)}{R['cwip']},{cwip0}/{ctx.drv['cwip_years']}),0)")
-    w("depreciation", "Less: depreciation", lambda i: f"={q(S_IS)}!{c(i)}{is_r['depreciation']}",
-      lambda i: f"={q(S_IS)}!{c(i)}{is_r['depreciation']}")
+      lambda i: f"=({x('capex_maint', i)}+{x('capex_growth', i)})*{dy('capex_mult', i)}")
+    cwip_inc = lambda i: f"={x('cwip', i)}-{x('cwip', i - 1)}"
+    w("cwip_increase", "Less: increase in capital work in progress", both(cwip_inc), cwip_inc)
+    lease_add = lambda i: f"={sch('lease_add', i)}"
+    w("lease_additions", "Add: right-of-use additions (new leases)", both(lease_add), lease_add)
+    dep = lambda i: f"={q(S_IS)}!{c(i)}{is_r['depreciation']}"
+    w("depreciation", "Less: depreciation", dep, dep)
     w("other_movements", "Other movements (balancing, actuals only)",
-      lambda i: None if i == 0 else f"={c(i)}{R['closing_net']}-{c(i)}{R['opening_net']}-{c(i)}{R['capex']}+{c(i)}{R['depreciation']}",
-      lambda i: 0)
+      both(lambda i: (f"={x('closing_net', i)}-{x('opening_net', i)}-{x('capex', i)}+{x('cwip_increase', i)}"
+                      f"-{x('lease_additions', i)}+{x('depreciation', i)}")), lambda i: 0)
     w("closing_net", "Closing net block (Fixed assets)", L["fixed_assets"],
-      lambda i: (f"={c(i)}{R['opening_net']}+{c(i)}{R['capex']}+{c(i)}{R['cwip_transfer']}-{c(i)}{R['depreciation']}"
-                 f"+{c(i)}{R['other_movements']}"),
+      lambda i: (f"={x('opening_net', i)}+{x('capex', i)}-{x('cwip_increase', i)}+{x('lease_additions', i)}"
+                 f"-{x('depreciation', i)}+{x('other_movements', i)}"),
       bold=True, top_border=True)
-    if fin.gross_block is not None:
+    if gross:
         w("gross_block", "Gross block", fin.gross_block,
-          lambda i: f"={c(i - 1)}{R['gross_block']}+{c(i)}{R['capex']}+{c(i)}{R['cwip_transfer']}")
-        w("acc_dep", "Accumulated depreciation", fin.acc_dep, lambda i: f"={c(i - 1)}{R['acc_dep']}+{c(i)}{R['depreciation']}")
+          lambda i: (f"={x('gross_block', i - 1)}+{x('capex', i)}-{x('cwip_increase', i)}+{x('lease_additions', i)}"
+                     f"-{x('retirements', i)}"))
+        w("retirements", "Retirements (fully depreciated; leave gross block and accumulated depreciation)",
+          both(lambda i: f"={x('acc_dep', i - 1)}+{x('depreciation', i)}-{x('acc_dep', i)}"),
+          lambda i: f"=MIN({x('gross_block', i - 1)}*{dy('retire_rate', i)},{x('acc_dep', i - 1)})")
+        w("acc_dep", "Accumulated depreciation", fin.acc_dep,
+          lambda i: f"={x('acc_dep', i - 1)}+{x('depreciation', i)}-{x('retirements', i)}")
     else:
         ws.cell(R["gross_block"], 1, "Gross block (not reported by Screener)")
+        ws.cell(R["retirements"], 1, "Retirements (no gross block: none)")
         ws.cell(R["acc_dep"], 1, "Accumulated depreciation (not reported by Screener)")
-    w("cwip", "Capital work in progress", L["cwip"], lambda i: f"={c(i - 1)}{R['cwip']}-{c(i)}{R['cwip_transfer']}")
-    w("capex_pct", "Capex % of revenue", lambda i: f"=IFERROR({c(i)}{R['capex']}/{q(S_IS)}!{c(i)}{is_r['sales']},0)",
-      lambda i: f"=IFERROR({c(i)}{R['capex']}/{q(S_IS)}!{c(i)}{is_r['sales']},0)", fmt=F_PCT)
-    base_key = "gross_block" if fin.gross_block is not None else "closing_net"
-    w("dep_rate_hist", f"Depreciation % of opening {'gross' if base_key == 'gross_block' else 'net'} block",
-      lambda i: None if i == 0 else f"=IFERROR({c(i)}{R['depreciation']}/{c(i - 1)}{R[base_key]},0)",
-      lambda i: f"=IFERROR({c(i)}{R['depreciation']}/{c(i - 1)}{R[base_key]},0)", fmt=F_PCT)
+    w("cwip", "Capital work in progress", L["cwip"],
+      lambda i: f"=MIN({x('capex', i)}*{dy('cwip_ratio', i)},{x('cwip', i - 1)}+{x('capex', i)})")
+    _section(ws, R["h_build"], "Capex build (forecast): capex = (maintenance + growth) x scenario multiple", ctx.palette,
+             ctx.n_all)
+    w("growth", "Revenue growth", both(lambda i: f"={q(S_IS)}!{c(i)}{is_r['growth']}"),
+      lambda i: f"={q(S_IS)}!{c(i)}{is_r['growth']}", fmt=F_PCT)
+    lease_dep = lambda i: f"=MIN({x('depreciation', i)},{sch('lease_repaid', i)})"
+    w("lease_dep", "Lease depreciation (proxy: lease principal repaid)", lease_dep, lease_dep)
+    nld = lambda i: f"={x('depreciation', i)}-{x('lease_dep', i)}"
+    w("non_lease_dep", "Non-lease depreciation", nld, nld)
+    w("capex_maint", "Maintenance capex = non-lease depreciation x (1 + revenue growth)", None,
+      lambda i: f"={x('non_lease_dep', i)}*(1+{x('growth', i)})")
+    d_sales = lambda i: f"={sales(i)}-{sales(i - 1)}"
+    w("delta_sales", "Increase in revenue", both(d_sales), d_sales)
+    w("capex_growth", "Growth capex = max(0, increase in revenue) / sales-to-capital", None,
+      lambda i: f"=MAX(0,{x('delta_sales', i)})/{dy('sales_to_capital', i)}")
+    _section(ws, R["h_ratios"], "Ratios", ctx.palette, ctx.n_all)
+    cpct = lambda i: f'=IF({sales(i)}>0,{x("capex", i)}/{sales(i)},"n/a")'
+    w("capex_pct", "Capex % of revenue", cpct, cpct, fmt=F_PCT)
+    base_key = "gross_block" if gross else "closing_net"
+    dr = lambda i: f'=IF({x(base_key, i - 1)}>0,{x("depreciation", i)}/{x(base_key, i - 1)},"n/a")'
+    w("dep_rate_hist", f"Depreciation % of opening {'gross' if gross else 'net'} block", both(dr), dr, fmt=F_PCT)
+    if gross:
+        rr = lambda i: f'=IF({x("gross_block", i - 1)}>0,{x("retirements", i)}/{x("gross_block", i - 1)},"n/a")'
+        w("retire_rate_hist", "Retirements % of opening gross block", both(rr), rr, fmt=F_PCT)
+    cap = lambda i: f"({x('closing_net', i)}+{x('cwip', i)}-{q(S_BS)}!{c(i)}{bs_r['lease_liabilities']})"
+    s2c = lambda i: f'=IF({cap(i)}>0,{sales(i)}/{cap(i)},"n/a")'
+    w("s2c_hist", "Sales-to-capital: revenue / (net block + CWIP - lease liabilities)", s2c, s2c, fmt=F_X)
+    cr = lambda i: f'=IF({x("capex", i)}>0,{x("cwip", i)}/{x("capex", i)},"n/a")'
+    w("cwip_ratio_hist", "CWIP / capex", cr, cr, fmt=F_X)
+
+
+# --------------------------------------------------------------------------- #
+# Schedules: leases (debt, minority interest and share count follow)
+# --------------------------------------------------------------------------- #
+def write_schedules(wb, ctx: Ctx):
+    ws = wb.create_sheet(S_SCH)
+    fin, L = ctx.fin, ctx.fin.lines
+    _title(ws, f"{fin.name} - Schedules",
+           "Roll-forwards behind the Balance Sheet. Leases: new leases add to the net block and to lease liabilities "
+           "without cash; the principal repaid (Screener 'Financial liabilities' in financing cash flow) is a "
+           "financing outflow.", ctx.palette)
+    _period_header(ws, ctx)
+    R = ctx.rows[S_SCH]
+    c, dy = ctx.col, ctx.dy
+    is_r, bs_r = ctx.rows[S_IS], ctx.rows[S_BS]
+    x = lambda key, i: f"{c(i)}{R[key]}"
+    sales = lambda i: f"{q(S_IS)}!{c(i)}{is_r['sales']}"
+    both = lambda f: (lambda i: None if i == 0 else f(i))
+    w = lambda *a, **k: _write_row(ws, ctx, S_SCH, *a, **k)
+    _section(ws, R["h_lease"], "Lease liabilities (Ind AS 116)", ctx.palette, ctx.n_all)
+    w("lease_open", "Opening lease liabilities", both(lambda i: f"={x('lease_close', i - 1)}"),
+      lambda i: f"={x('lease_close', i - 1)}")
+    if ctx.drivers.lease_basis == "revenue":
+        add_f = lambda i: f"=MAX(0,{x('lease_open', i)}*{q(S_IS)}!{c(i)}{is_r['growth']}+{x('lease_repaid', i)})"
+        add_lab = "Add: new leases (liabilities grow with revenue; principal repaid not reported)"
+    else:
+        add_f = lambda i: f"={sales(i)}*{dy('lease_add_pct', i)}"
+        add_lab = "Add: new leases (right-of-use additions)"
+    w("lease_add", add_lab, both(lambda i: f"={x('lease_close', i)}-{x('lease_open', i)}+{x('lease_repaid', i)}"),
+      add_f)
+    w("lease_repaid", "Less: lease principal repaid", L["lease_repaid"],
+      lambda i: f"={x('lease_open', i)}*{dy('lease_repay_rate', i)}")
+    w("lease_close", "Closing lease liabilities (Balance Sheet)",
+      lambda i: f"={q(S_BS)}!{c(i)}{bs_r['lease_liabilities']}",
+      lambda i: f"={x('lease_open', i)}+{x('lease_add', i)}-{x('lease_repaid', i)}", bold=True, top_border=True)
+    rr = lambda i: f'=IF({x("lease_open", i)}>0,{x("lease_repaid", i)}/{x("lease_open", i)},"n/a")'
+    w("lease_repay_rate", "Principal repaid % of opening lease liabilities", both(rr), rr, fmt=F_PCT)
+    ap = lambda i: f'=IF({sales(i)}>0,{x("lease_add", i)}/{sales(i)},"n/a")'
+    w("lease_add_pct", "New leases % of revenue", both(ap), ap, fmt=F_PCT)
+    ws.sheet_view.showGridLines = False
 
 
 # --------------------------------------------------------------------------- #
@@ -1042,10 +1144,16 @@ def write_cash_flow(wb, ctx: Ctx):
     w("cfi", "Cash from investing activities", L["cfi"], lambda i: f"={c(i)}{R['capex']}+{c(i)}{R['other_investing']}",
       bold=True, top_border=True)
     w("dividends", "Dividends paid", [-v for v in L["dividends_paid"]], lambda i: f"=-{q(S_IS)}!{c(i)}{is_r['dividends']}")
-    w("other_financing", "Borrowings & other financing",
-      lambda i: f"={c(i)}{R['cff']}-{c(i)}{R['dividends']}",
-      lambda i: f"={q(S_BS)}!{c(i)}{bs_r['borrowings']}-{q(S_BS)}!{c(i - 1)}{bs_r['borrowings']}")
-    w("cff", "Cash from financing activities", L["cff"], lambda i: f"={c(i)}{R['dividends']}+{c(i)}{R['other_financing']}",
+    sch_r = ctx.rows[S_SCH]
+    lease = lambda i: f"=-{q(S_SCH)}!{c(i)}{sch_r['lease_repaid']}"
+    w("lease_repaid", "Lease principal repaid", lease, lease)
+    debt = lambda i: "+".join(f"{q(S_BS)}!{c(i)}{bs_r[k]}" for k in ("lt_borrowings", "st_borrowings",
+                                                                     "other_borrowings"))
+    w("other_financing", "Borrowings & other financing (forecast: change in borrowings excl. leases)",
+      lambda i: f"={c(i)}{R['cff']}-{c(i)}{R['dividends']}-{c(i)}{R['lease_repaid']}",
+      lambda i: f"=({debt(i)})-({debt(i - 1)})")
+    w("cff", "Cash from financing activities", L["cff"],
+      lambda i: f"={c(i)}{R['dividends']}+{c(i)}{R['lease_repaid']}+{c(i)}{R['other_financing']}",
       bold=True, top_border=True)
     ncf = lambda i: f"={c(i)}{R['cfo']}+{c(i)}{R['cfi']}+{c(i)}{R['cff']}"
     w("net_cash_flow", "Net cash flow", L["net_cash_flow"], ncf, bold=True)
@@ -1083,7 +1191,8 @@ def write_balance_sheet(wb, ctx: Ctx):
       lambda i: f"={c(i - 1)}{R['minority_interest']}-{q(S_IS)}!{c(i)}{is_r['minority_share']}")
     w("lt_borrowings", "Long-term borrowings", L["lt_borrowings"], flat("lt_borrowings"), indent=1)
     w("st_borrowings", "Short-term borrowings", L["st_borrowings"], flat("st_borrowings"), indent=1)
-    w("lease_liabilities", "Lease liabilities", L["lease_liabilities"], flat("lease_liabilities"), indent=1)
+    w("lease_liabilities", "Lease liabilities (Schedules)", L["lease_liabilities"],
+      lambda i: f"={q(S_SCH)}!{c(i)}{ctx.r(S_SCH, 'lease_close')}", indent=1)
     w("other_borrowings", "Other borrowings", L["other_borrowings"], flat("other_borrowings"), indent=1)
     br = lambda i: (f"={c(i)}{R['lt_borrowings']}+{c(i)}{R['st_borrowings']}+{c(i)}{R['lease_liabilities']}"
                     f"+{c(i)}{R['other_borrowings']}")
@@ -1195,13 +1304,13 @@ def write_wacc(wb, ctx: Ctx):
 # DCF (3-stage)
 # --------------------------------------------------------------------------- #
 DCF_LINE_KEYS = ["revenue", "growth", "ebitda", "dep", "ebit", "ebit_margin", "tax_rate", "nopat", "add_dep", "capex",
-                 "dnwc", "roic", "reinvestment", "fcff", "period", "df", "pv"]
+                 "lease_add", "dnwc", "reinvestment", "reinv_rate", "fcff", "period", "df", "pv"]
 DCF_ROWS = {k: 5 + i for i, k in enumerate(DCF_LINE_KEYS)}
-_SUM_KEYS = ["wacc", "g", "ic_prev", "ic_last", "roic_raw", "roic_cap", "roic", "ronic_share", "ronic_ovr", "ronic",
-             "sum_pv_explicit", "sum_pv_fade", "sum_pv", "tv", "pv_tv", "ev", "tv_share", "cash", "inv", "debt",
-             "minority", "equity", "shares", "dcf_value", "ke", "div_yield", "dcf_12m", "tv_nopat_mult", None,
-             "exit_mult", "exit_value"]
-DCF_ROWS.update({k: 24 + i for i, k in enumerate(_SUM_KEYS) if k})
+_SUM_KEYS = ["wacc", "g", "ic_prev", "ic_last", "roic_raw", "roic_cap", "roic", "ronic_share", "ronic_ovr",
+             "ronic_cap", "ronic", "sum_pv_explicit", "sum_pv_fade", "sum_pv", "tv", "pv_tv", "ev", "tv_share", "cash",
+             "inv", "debt", "minority", "equity", "shares", "dcf_value", "ke", "div_yield", "dcf_12m", "tv_nopat_mult",
+             None, "exit_mult", "exit_value"]
+DCF_ROWS.update({k: 6 + len(DCF_LINE_KEYS) + i for i, k in enumerate(_SUM_KEYS) if k})
 DCF_ROWS["sens_head"] = DCF_ROWS["exit_value"] + 4
 HELPER_COL0 = 14  # column N: sensitivity helper area
 
@@ -1214,9 +1323,10 @@ def write_dcf(wb, ctx: Ctx):
     nfade = int(ctx.cfg.get("fade_years", 5))
     ntot = nf + nfade
     _title(ws, f"{fin.name} - DCF Valuation (3-stage FCFF, mid-year discounting)",
-           "Explicit years: FCFF = EBIT x (1 - t) + D&A - capex - change in NWC (EBIT excludes other income; cash and "
-           "investments are added in the bridge). Fade years: growth falls linearly to g, ROIC moves to RONIC, "
-           "reinvestment = NOPAT x growth / ROIC. Terminal value = NOPAT x (1 + g) x (1 - g / RONIC) / (WACC - g).", pal)
+           "Explicit years: FCFF = EBIT x (1 - t) - (capex + new leases - D&A + change in NWC); EBIT excludes other "
+           "income (cash and investments are added in the bridge) and lease liabilities are debt. Fade years: growth "
+           "falls linearly to g; the reinvestment rate moves from the year-5 rate to g / RONIC. Terminal value = "
+           "NOPAT x (1 + g) x (1 - g / RONIC) / (WACC - g).", pal)
     ws.column_dimensions["A"].width = 46
     for j in range(ntot + 1):
         ws.column_dimensions[get_column_letter(2 + j)].width = 12
@@ -1250,14 +1360,15 @@ def write_dcf(wb, ctx: Ctx):
                 "nopat": f"={c}{R['ebit']}*(1-{c}{R['tax_rate']})",
                 "add_dep": f"={c}{R['dep']}",
                 "capex": f"={q(S_PPE)}!{src}{ppe_r['capex']}",
+                "lease_add": f"={q(S_SCH)}!{src}{ctx.r(S_SCH, 'lease_add')}",
                 "dnwc": f"={q(S_WC)}!{src}{wc_r['delta_nwc']}",
-                "reinvestment": f"={c}{R['capex']}-{c}{R['dep']}+{c}{R['dnwc']}",
-                "fcff": f"={c}{R['nopat']}+{c}{R['add_dep']}-{c}{R['capex']}-{c}{R['dnwc']}",
+                "reinvestment": f"={c}{R['capex']}+{c}{R['lease_add']}-{c}{R['dep']}+{c}{R['dnwc']}",
+                "reinv_rate": f"=IF({c}{R['nopat']}>0,{c}{R['reinvestment']}/{c}{R['nopat']},0)",
+                "fcff": f"={c}{R['nopat']}-{c}{R['reinvestment']}",
             }
-            if j == nf - 1:
-                cells["roic"] = f"=$C${R['roic']}"
         else:
             k = j - nf + 1
+            r5 = f"${lastx}${R['reinv_rate']}"
             cells = {
                 "growth": f"=${lastx}${R['growth']}+({g_ref}-${lastx}${R['growth']})*{k}/{nfade}",
                 "revenue": f"={p}{R['revenue']}*(1+{c}{R['growth']})",
@@ -1265,8 +1376,8 @@ def write_dcf(wb, ctx: Ctx):
                 "ebit": f"={c}{R['revenue']}*{c}{R['ebit_margin']}",
                 "tax_rate": f"=${lastx}${R['tax_rate']}",
                 "nopat": f"={c}{R['ebit']}*(1-{c}{R['tax_rate']})",
-                "roic": f"=$C${R['roic']}+($C${R['ronic']}-$C${R['roic']})*{k}/{nfade}",
-                "reinvestment": f"={c}{R['nopat']}*{c}{R['growth']}/{c}{R['roic']}",
+                "reinv_rate": f"={r5}+({g_ref}/$C${R['ronic']}-{r5})*{k}/{nfade}",
+                "reinvestment": f"={c}{R['nopat']}*{c}{R['reinv_rate']}",
                 "fcff": f"={c}{R['nopat']}-{c}{R['reinvestment']}",
             }
         cells["period"] = j + 0.5
@@ -1274,16 +1385,17 @@ def write_dcf(wb, ctx: Ctx):
         cells["pv"] = f"={c}{R['fcff']}*{c}{R['df']}"
         for key, v in cells.items():
             cell = ws.cell(R[key], 2 + j, v)
-            fmt = {"tax_rate": F_PCT, "growth": F_PCT, "ebit_margin": F_PCT, "roic": F_PCT, "df": '0.0000',
+            fmt = {"tax_rate": F_PCT, "growth": F_PCT, "ebit_margin": F_PCT, "reinv_rate": F_PCT, "df": '0.0000',
                    "period": '0.0'}.get(key, F_NUM)
             cell.number_format = fmt
             if key in ("fcff", "pv"):
                 cell.font = Font(bold=True)
     labels = {"revenue": "Revenue", "growth": "  Revenue growth", "ebitda": "EBITDA", "dep": "Depreciation & amortisation",
               "ebit": "EBIT (operating, excl. other income)", "ebit_margin": "  EBIT margin", "tax_rate": "Tax rate",
-              "nopat": "NOPAT = EBIT x (1 - t)", "add_dep": "Add: D&A", "capex": "Less: capex",
-              "dnwc": "Less: increase in net working capital", "roic": "ROIC (fade: towards RONIC)",
-              "reinvestment": "Net reinvestment (capex - D&A + change in NWC; fade: NOPAT x g / ROIC)",
+              "nopat": "NOPAT = EBIT x (1 - t)", "add_dep": "D&A (memo)", "capex": "Capex",
+              "lease_add": "New leases (right-of-use additions)", "dnwc": "Increase in net working capital",
+              "reinvestment": "Net reinvestment = capex + new leases - D&A + change in NWC (fade: NOPAT x rate)",
+              "reinv_rate": "Reinvestment rate = net reinvestment / NOPAT (fade: year-5 rate -> g / RONIC)",
               "fcff": "Free cash flow to firm (FCFF)", "period": "Discount period (mid-year)", "df": "Discount factor",
               "pv": "Present value of FCFF"}
     for key, lab in labels.items():
@@ -1305,9 +1417,10 @@ def write_dcf(wb, ctx: Ctx):
          f"=IF({avg_ic}>0,MIN(C{R['roic_cap']},MAX(C{R['roic_raw']},C{R['g']}+0.01)),C{R['roic_cap']})", F_PCT),
         ("ronic_share", "Share of ROIC premium kept (active scenario)", f"={D['ronic_share']}", '0%'),
         ("ronic_ovr", "Terminal RONIC override (Drivers)", f'=IF(ISNUMBER({D["ronic_ovr"]}),{D["ronic_ovr"]},"none")', F_PCT),
-        ("ronic", "Terminal RONIC",
-         f"=MAX(C{R['g']}+0.01,IF(ISNUMBER(C{R['ronic_ovr']}),C{R['ronic_ovr']},MAX(C{R['wacc']},MIN(C{R['roic']},"
-         f"C{R['wacc']}+C{R['ronic_share']}*(C{R['roic']}-C{R['wacc']})))))", F_PCT),
+        ("ronic_cap", "Cap on the RONIC rule", f"={D['ronic_cap']}", '0%'),
+        ("ronic", "Terminal RONIC = MIN(cap, MAX(WACC, MIN(ROIC, WACC + share x (ROIC - WACC)))), floored at g + 1%",
+         f"=MAX(C{R['g']}+0.01,IF(ISNUMBER(C{R['ronic_ovr']}),C{R['ronic_ovr']},MIN(C{R['ronic_cap']},"
+         f"MAX(C{R['wacc']},MIN(C{R['roic']},C{R['wacc']}+C{R['ronic_share']}*(C{R['roic']}-C{R['wacc']}))))))", F_PCT),
         ("sum_pv_explicit", "PV of FCFF, explicit years", f"=SUM({first}{R['pv']}:{lastx}{R['pv']})", F_NUM),
         ("sum_pv_fade", "PV of FCFF, fade years", f"=SUM({get_column_letter(2 + nf)}{R['pv']}:{lastf}{R['pv']})", F_NUM),
         ("sum_pv", "Sum of PV of FCFF", f"=C{R['sum_pv_explicit']}+C{R['sum_pv_fade']}", F_NUM),
@@ -1369,7 +1482,8 @@ def _write_sensitivity(ws, ctx: Ctx, nf: int, nfade: int):
     H = HELPER_COL0
     hc = lambda k: get_column_letter(H + k)
     ws.cell(h - 1, H, "Sensitivity helper (one row per grid cell): WACC, g, ROIC, RONIC, then growth / revenue / FCFF "
-                      "for each fade year, then value per share").font = Font(size=8, color=GREY)
+                      "for each fade year (reinvestment rate from the year-5 rate to g / RONIC), then value per "
+                      "share").font = Font(size=8, color=GREY)
     for i, s in enumerate(WACC_STEPS):
         r = h + 1 + i
         wc = ws.cell(r, 1, f"=$C${R['wacc']}+({s})")
@@ -1382,18 +1496,20 @@ def _write_sensitivity(ws, ctx: Ctx, nf: int, nfade: int):
             ws.cell(hr, H + 1, f"={get_column_letter(2 + j)}${h}")
             ws.cell(hr, H + 2, f"=IF({avg_ic}>0,MIN($C${R['roic_cap']},MAX($C${R['roic_raw']},{g_}+0.01)),$C${R['roic_cap']})")
             roic_ = f"${hc(2)}{hr}"
-            ws.cell(hr, H + 3, f"=MAX({g_}+0.01,IF(ISNUMBER($C${R['ronic_ovr']}),$C${R['ronic_ovr']},MAX({w_},MIN({roic_},"
-                               f"{w_}+$C${R['ronic_share']}*({roic_}-{w_})))))")
+            ws.cell(hr, H + 3, f"=MAX({g_}+0.01,IF(ISNUMBER($C${R['ronic_ovr']}),$C${R['ronic_ovr']},"
+                               f"MIN($C${R['ronic_cap']},MAX({w_},MIN({roic_},"
+                               f"{w_}+$C${R['ronic_share']}*({roic_}-{w_}))))))")
             ronic_ = f"${hc(3)}{hr}"
+            r5 = f"${lastx}${R['reinv_rate']}"
             pv_terms = []
             for k in range(1, nfade + 1):
                 cg, crv, cf = H + 4 + 3 * (k - 1), H + 5 + 3 * (k - 1), H + 6 + 3 * (k - 1)
                 ws.cell(hr, cg, f"=${lastx}${R['growth']}+({g_}-${lastx}${R['growth']})*{k}/{nfade}")
                 prev_rev = f"${lastx}${R['revenue']}" if k == 1 else f"{hc(crv - H - 3)}{hr}"
                 ws.cell(hr, crv, f"={prev_rev}*(1+{get_column_letter(cg)}{hr})")
-                roic_k = f"({roic_}+({ronic_}-{roic_})*{k}/{nfade})"
+                rate_k = f"({r5}+({g_}/{ronic_}-{r5})*{k}/{nfade})"
                 ws.cell(hr, cf, f"={get_column_letter(crv)}{hr}*${lastx}${R['ebit_margin']}*(1-${lastx}${R['tax_rate']})"
-                                f"*(1-{get_column_letter(cg)}{hr}/{roic_k})")
+                                f"*(1-{rate_k})")
                 pv_terms.append(f"{get_column_letter(cf)}{hr}/(1+{w_})^{nf + k - 0.5}")
             rev_last = f"{get_column_letter(H + 5 + 3 * (nfade - 1))}{hr}"
             nopat_last = f"{rev_last}*${lastx}${R['ebit_margin']}*(1-${lastx}${R['tax_rate']})"
@@ -1764,14 +1880,16 @@ def write_scenarios(wb, ctx: Ctx):
     _head_row(ws, 4, ["", "Bull", "Base", "Bear", "Live (Drivers!C4)"], pal)
     labels = {"sales_growth": ("Revenue growth, long run (driver)", F_PCT),
               "ebitda_margin": ("EBITDA margin, long run (driver)", F_PCT),
-              "capex_pct": ("Capex % of revenue (driver)", F_PCT), "ronic": ("Terminal RONIC", F_PCT),
+              "capex_pct": ("Capex % of revenue, forecast average", F_PCT), "ronic": ("Terminal RONIC", F_PCT),
               "dcf_value": ("DCF value today (₹)", F_RS), "dcf_value_12m": ("DCF value, 12 months (₹)", F_RS),
               "pe_value": ("P/E value (₹)", F_RS), "ev_ebitda_value": ("EV/EBITDA value (₹)", F_RS),
               "target": ("Scenario value, model blend (₹)", F_RS),
               "expected_total_return": ("Expected total return", '+0.0%;-0.0%'), "probability": ("Probability", '0%')}
     dcf = DCF_ROWS
     live = {"sales_growth": f"={D['sales_growth']}", "ebitda_margin": f"={D['ebitda_margin']}",
-            "capex_pct": f"={D['capex_pct']}", "ronic": f"={q(S_DCF)}!$C${dcf['ronic']}",
+            "capex_pct": (f"=AVERAGE({q(S_PPE)}!{ctx.col(ctx.n_act)}{ctx.r(S_PPE, 'capex_pct')}:"
+                          f"{ctx.last_col}{ctx.r(S_PPE, 'capex_pct')})"),
+            "ronic": f"={q(S_DCF)}!$C${dcf['ronic']}",
             "dcf_value": f"={q(S_DCF)}!$C${dcf['dcf_value']}", "dcf_value_12m": f"={q(S_DCF)}!$C${dcf['dcf_12m']}",
             "pe_value": f"={ctx.refs['pe_value']}", "ev_ebitda_value": f"={ctx.refs['ev_value']}",
             "target": f"={ctx.refs['blend']}",
@@ -1941,6 +2059,7 @@ def build_workbook(fin: CompanyFinancials, drivers: Drivers, forecast: Forecast,
     write_working_capital(wb, ctx)
     write_cash_flow(wb, ctx)
     write_balance_sheet(wb, ctx)
+    write_schedules(wb, ctx)
     write_wacc(wb, ctx)
     write_dcf(wb, ctx)
     write_peers(wb, ctx)

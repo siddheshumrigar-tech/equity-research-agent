@@ -111,7 +111,8 @@ def balance_sheet(r: R) -> list:
             ("Total assets", c("total_assets"), fmt_num, True)]
     return [r.ex.make(f"Balance sheet ({RS} Cr)", _table(r, spec),
                       "Screener.in balance sheet and schedules, model estimates. Loans & advances held flat "
-                      "(non-operating); CWIP capitalised over the configured years; cash is the cash-flow output.")]
+                      "(non-operating); CWIP held as a ratio to capex; lease liabilities from the lease schedule; "
+                      "cash is the cash-flow output.")]
 
 
 def cash_flow(r: R) -> list:
