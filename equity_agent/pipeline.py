@@ -106,7 +106,8 @@ def write_outputs(res: RunResult, output_dir: str | Path = "output", make_pdf: b
     sym = res.fin.symbol
     xlsx = out / f"{sym}_Financial_Model.xlsx"
     write_model(xlsx, res.fin, res.drivers, res.forecast, res.valuation, res.palette, res.cfg, res.market,
-                peers=res.peers, analyst=res.analyst, flags=res.flags, snapshot=res.snapshot)
+                peers=res.peers, analyst=res.analyst, flags=res.flags, snapshot=res.snapshot,
+                flag_responses=(res.narrative.flag_responses if getattr(res, "narrative", None) else None))
     res.xlsx_path = str(xlsx)
     if make_pdf:
         from .pdf_report import write_pdf

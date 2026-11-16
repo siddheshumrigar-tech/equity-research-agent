@@ -5,6 +5,7 @@ from typing import List
 
 from reportlab.platypus import KeepInFrame, Paragraph, Spacer, Table, TableStyle
 
+from ...checks import flag_title
 from ...model_engine import forecast_revenue_cagr
 from ..common import R
 from ..metrics import key_metrics, window
@@ -58,11 +59,7 @@ def auto_points(r: R) -> List[str]:
                    "the market prices returns or a horizon beyond the model.")
     hi = [fl for fl in res.flags if fl.severity == "high"]
     if hi:
-        names = {"TV_SHARE_HIGH": "terminal value dominates the DCF",
-                 "DCF_RELATIVE_DIVERGENCE": "DCF and multiples disagree by more than 2x",
-                 "EXTREME_UPSIDE": "target is more than 40% from the price",
-                 "NEGATIVE_FCFF": "free cash flow turns negative"}
-        pts.append("<b>Model flags.</b> " + "; ".join(names.get(fl.code, fl.code) for fl in hi)
+        pts.append("<b>Model flags.</b> " + "; ".join(flag_title(fl.code) for fl in hi)
                    + ". These need the analyst's response before publication.")
     return pts
 

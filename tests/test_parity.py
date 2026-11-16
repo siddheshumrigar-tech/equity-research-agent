@@ -23,15 +23,6 @@ ROWS = {
 }
 
 
-@pytest.fixture(scope="module")
-def recalc_asian(built_asian):
-    import recalc
-
-    if not recalc.available():
-        pytest.skip("No recalculation engine (LibreOffice or the 'formulas' package) installed")
-    return recalc.recalc(built_asian.xlsx_path)
-
-
 def _row(ws, prefix):
     rows = [r for r in range(1, ws.max_row + 1)
             if isinstance(ws.cell(r, 1).value, str) and ws.cell(r, 1).value.strip().startswith(prefix)]

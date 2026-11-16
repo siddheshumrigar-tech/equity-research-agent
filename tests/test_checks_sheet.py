@@ -1,0 +1,123 @@
+"""Task 11: flag titles and pluralisation, the Checks sheet (each check fires, master OK on the fixtures), live
+Cover and the Dashboard status cell."""
+import re
+import shutil
+from pathlib import Path
+
+import openpyxl
+import pytest
+
+import recalc
+from equity_agent import checks
+from equity_agent.checks import FLAG_TITLES, flag_title, plural
+from equity_agent.excel_writer import DCF_ROWS, Q_BROWS, S_CHK, build_workbook
+
+
+def _labels(ws, col=1):
+    return {ws.cell(r, col).value: r for r in range(1, ws.max_row + 1) if isinstance(ws.cell(r, col).value, str)}
+
+
+def _row_starting(ws, prefix):
+    return next(r for r in range(1, ws.max_row + 1) if str(ws.cell(r, 1).value or "").startswith(prefix))
+
+
+def test_every_flag_code_has_a_title():
+    src = Path(checks.__file__).read_text(encoding="utf-8")
+    codes = set(re.findall(r'Flag\("([A-Z0-9_]+)"', src))
+    assert codes and codes <= set(FLAG_TITLES)
+    assert "(s)" not in src
+    assert flag_title("YTD_GROWTH_GAP") == "Year-to-date growth differs from the forecast"
+    assert flag_title("SOMETHING_NEW") == "Something new"
+
+
+def test_plural():
+    assert plural(1, "reported quarter") == "1 reported quarter"
+    assert plural(3, "reported quarter") == "3 reported quarters"
+
+
+def test_flag_dict_carries_the_title(res_tata):
+    d = res_tata.flags[0].to_dict()
+    assert d["title"] == flag_title(d["code"])
+
+
+def _statuses(vals, ws):
+    """{check label: status} for the integrity rows, and the master status."""
+    out, master = {}, None
+    for r in range(5, ws.max_row + 1):
+        lab = ws.cell(r, 1).value
+        if lab == "MODEL CHECKS":
+            master = vals.get((S_CHK.upper(), f"D{r}"))
+            break
+        if lab:
+            out[lab] = vals.get((S_CHK.upper(), f"D{r}"))
+    return out, master
+
+
+@pytest.mark.parametrize("name", ["tata", "tcs", "reliance", "asian"])
+def test_master_ok_on_fixtures(name, request):
+    built = request.getfixturevalue(f"built_{name}")
+    vals = request.getfixturevalue(f"recalc_{name}")
+    ws = openpyxl.load_workbook(built.xlsx_path)[S_CHK]
+    st, master = _statuses(vals, ws)
+    assert len(st) >= 9
+    assert set(st.values()) == {"OK"}, st
+    assert master == "OK"
+    assert vals[("DASHBOARD", "X1")] == "OK"
+
+
+def test_each_check_fires(built_tata, tmp_path):
+    if not recalc.available():
+        pytest.skip("No recalculation engine installed")
+    dst = tmp_path / "broken.xlsx"
+    shutil.copy(built_tata.xlsx_path, dst)
+    wb = openpyxl.load_workbook(dst)
+    bs, cf, ppe = wb["Balance Sheet"], wb["Cash Flow"], wb["PP&E Schedule"]
+    n = sum(1 for c in range(2, bs.max_column + 1) if str(bs.cell(3, c).value or "").endswith("A"))
+    first_f = openpyxl.utils.get_column_letter(2 + n)
+    bs[f"B{_labels(bs)['Cash & equivalents']}"] = 99999
+    cf[f"B{_labels(cf)['Cash from operating activities']}"] = cf[f"B{_labels(cf)['Cash from operating activities']}"].value + 100
+    ppe[f"{first_f}{_labels(ppe)['Closing net block (Fixed assets)']}"] = -1
+    wb["DCF Valuation"][f"C{DCF_ROWS['g']}"] = 0.5
+    wb["Valuation Summary"][f"D{_labels(wb['Valuation Summary'])['DCF, rolled forward 12 months']}"] = 0.9
+    sc = wb["Scenarios"]
+    t = _labels(sc)["Scenario value, model blend (₹)"]
+    sc[f"B{t}"] = 0
+    sc[f"C{t}"] = sc[f"C{t}"].value + 1000
+    wb["Quarterly"][f"B{Q_BROWS['fy0_sales']}"] = 1
+    drv = wb["Drivers"]
+    drv[f"C{_row_starting(drv, 'Revenue growth anchor')}"] = 0.9
+    drv[f"C{_row_starting(drv, 'EBITDA margin anchor')}"] = 0.99
+    wb.save(dst)
+    vals = recalc.recalc(dst)
+    st, master = _statuses(vals, wb[S_CHK])
+    assert set(st.values()) == {"FAIL"}, st
+    assert master == f"FAIL: {len(st)} checks"
+
+
+def test_cover_links_to_the_model(built_tata, recalc_tata, res_tata):
+    ws = openpyxl.load_workbook(built_tata.xlsx_path)["Cover Page"]
+    rows = _labels(ws, col=2)
+    v = res_tata.valuation
+    get = lambda lab: recalc_tata[("COVER PAGE", f"C{rows[lab]}")]
+    for lab in ("Current price (₹)", "Market cap (₹ Cr)", "12-month target price (₹)", "Rating",
+                "Model checks (Checks sheet)"):
+        assert str(ws[f"C{rows[lab]}"].value).startswith("=")
+    assert get("Current price (₹)") == pytest.approx(res_tata.fin.price)
+    assert get("12-month target price (₹)") == pytest.approx(v.target_price, abs=0.01)
+    assert get("Expected total return") == pytest.approx(v.expected_total_return, abs=1e-6)
+    assert get("Rating") == v.rating
+    assert get("Model checks (Checks sheet)") == "OK"
+    assert get("Scenario (Drivers!C4)") == "Base"
+
+
+def test_flag_rows_show_the_response_status(res_tata):
+    r = res_tata
+    hi = [fl.code for fl in r.flags if fl.severity == "high"]
+    assert hi
+    kw = dict(md=r.market, peers=r.peers, analyst=r.analyst, flags=r.flags, snapshot=r.snapshot)
+    for responses, status in (({}, "awaiting response"), ({c: "Because." for c in hi}, "answered")):
+        ws = build_workbook(r.fin, r.drivers, r.forecast, r.valuation, r.palette, r.cfg, flag_responses=responses,
+                            **kw)[S_CHK]
+        rows = [rr for rr in range(1, ws.max_row + 1) if ws.cell(rr, 3).value in hi]
+        assert rows and all(ws.cell(rr, 4).value == status for rr in rows)
+        assert all(ws.cell(rr, 1).value == flag_title(ws.cell(rr, 3).value) for rr in rows)

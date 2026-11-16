@@ -9,8 +9,11 @@ there (orange fill, cell comment with the source). The Python engine in
 ``model_engine.py`` / ``valuation.py`` computes the same numbers; tests
 recalculate the workbook and compare.
 
-The only stored (non-formula) model results are the two non-live scenarios on the
-Scenarios sheet; its check cell proves the live scenario equals its stored value.
+The only stored (non-formula) model results are the bull / base / bear columns and
+the reverse-DCF grid on the Scenarios sheet (snapshot at build); its check cells
+prove the live scenario equals its stored value. The Checks sheet holds the
+integrity checks and the master status shown on the Cover and the Dashboard; the
+Cover is written last so its values link to the model.
 """
 from __future__ import annotations
 
@@ -20,12 +23,14 @@ from typing import Callable, Dict, List, Optional, Union
 
 from openpyxl import Workbook
 from openpyxl.comments import Comment
+from openpyxl.formatting.rule import FormulaRule
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from openpyxl.workbook.properties import CalcProperties
 from openpyxl.worksheet.datavalidation import DataValidation
 
 from .brand import Palette
+from .checks import flag_title
 from .drivers import DRIVER_ORDER, GLIDE_KEYS, YEAR_DRIVERS, Drivers
 from .financials import CompanyFinancials, cost_of_revenue_label, opex_label
 from .market_data import MarketData
@@ -38,6 +43,7 @@ S_WACC, S_DCF, S_CALC = "CAPM & WACC", "DCF Valuation", "Dashboard_Calc"
 S_VAL, S_PEERS, S_SCEN, S_AI = "Valuation Summary", "Peers", "Scenarios", "Analyst Inputs"
 S_Q = "Quarterly"
 S_SCH = "Schedules"
+S_CHK = "Checks"
 
 F_NUM = '#,##0;(#,##0);0'
 F_NUM1 = '#,##0.0;(#,##0.0);0.0'
@@ -78,6 +84,7 @@ class Ctx:
     drv: Dict[str, str] = field(default_factory=dict)  # driver/input key -> absolute ref (active value)
     drow: Dict[str, int] = field(default_factory=dict)  # driver key -> Drivers row
     refs: Dict[str, str] = field(default_factory=dict)  # named results (target, rating, upside, ...)
+    flag_responses: Dict[str, str] = field(default_factory=dict)  # narrative answers to the flags (by code)
 
     @property
     def n_act(self) -> int:
@@ -237,7 +244,7 @@ WC_KEYS = ["receivables", "inventory", "trade_payables", "other_ca", "other_liab
            "loans_advances", None, "dso", "dio", "dpo", "ccc"]
 CF_KEYS = ["net_profit", "depreciation", "wc_other", "cfo", None, "capex", "other_investing", "cfi", None,
            "dividends", "minority_dividends", "lease_repaid", "other_financing", "cff", None, "net_cash_flow",
-           "opening_cash", "closing_cash", None, "fcf"]
+           "opening_cash", "closing_cash", None, "fcf", None, "cash_check"]
 BS_KEYS = [("h_le",), "equity_capital", "reserves", "total_equity", "minority_interest", "lt_borrowings",
            "st_borrowings", "lease_liabilities", "other_borrowings", "borrowings", "trade_payables", "other_liab",
            "total_liabilities", None, ("h_a",), "fixed_assets", "cwip", "investments", "receivables", "inventory", "cash",
@@ -318,6 +325,7 @@ def write_drivers(wb, ctx: Ctx):
         ctx.drv[key] = f"Drivers!$F${ctx.drow[ref]}"
     ctx.drv["g_rf_margin"] = f"Drivers!$C${ctx.drow['sc_g_margin']}"
     arow = _anchor_rows(ctx, r_sc0 + len(SC_KEYS) + 3)
+    ctx.rows[S_DRV] = arow
     wc_rows = _layout(WC_KEYS)
     last_a = ctx.col(n - 1)
     drow = ctx.drow
@@ -1308,6 +1316,9 @@ def write_cash_flow(wb, ctx: Ctx):
       lambda i: f"={c(i)}{R['opening_cash']}+{c(i)}{R['net_cash_flow']}", bold=True)
     w("fcf", "Free cash flow (actual: CFO - capex reported; forecast: FCFF)", L["fcf"],
       lambda i: f"={q(S_DCF)}!{get_column_letter(2 + i - n)}{DCF_ROWS['fcff']}", bold=True)
+    chk = lambda i: f"={c(i)}{R['cfo']}+{c(i)}{R['cfi']}+{c(i)}{R['cff']}-{c(i)}{R['net_cash_flow']}"
+    w("cash_check", "Check: CFO + CFI + CFF - net cash flow (reported years: Screener's rounding; Checks sheet)", chk,
+      chk, fmt='#,##0.0;-#,##0.0;0.0')
 
 
 # --------------------------------------------------------------------------- #
@@ -2038,6 +2049,7 @@ def write_valuation_summary(wb, ctx: Ctx):
         rr = mrows[key]
         _put(ws, rr, 4, f"=IF(ISNUMBER(B{rr}),C{rr}/({avail}),0)", '0%')
         _put(ws, rr, 5, f"=IF(ISNUMBER(B{rr}),B{rr}*D{rr},0)", F_RS)
+    R.update({f"m_{k}": rr for k, rr in mrows.items()})
     R["blend"] = r
     ws.cell(r, 1, "Blended value (₹)").font = Font(bold=True)
     _put(ws, r, 5, f"=SUM(E{mrows['dcf']}:E{mrows['ev']})", F_RS, bold=True)
@@ -2283,6 +2295,141 @@ def write_scenarios(wb, ctx: Ctx):
 
 
 # --------------------------------------------------------------------------- #
+# Checks
+# --------------------------------------------------------------------------- #
+CHECK_STATUS_OK = "OK"
+
+
+def write_checks(wb, ctx: Ctx):
+    """Model-integrity checks (live) with a master status cell, then the credibility items: TV share, the
+    reverse-DCF snapshot and the model flags (with the analyst's response status). Only the integrity checks set the
+    master status; the flags need the analyst's answer, not a model fix."""
+    ws = wb.create_sheet(S_CHK)
+    pal, fin, n, D, cfg = ctx.palette, ctx.fin, ctx.n_act, ctx.drv, ctx.cfg
+    _title(ws, f"{fin.name} - Model checks",
+           "Integrity checks recalculate with the model; MODEL CHECKS is OK only when every one passes (it is shown on "
+           "the Cover and the Dashboard). Credibility items below need the analyst's judgement and do not change it.",
+           pal)
+    for col, w in zip("ABCDE", (66, 14, 14, 16, 90)):
+        ws.column_dimensions[col].width = w
+    R: Dict[str, int] = {}
+    c, last = ctx.col, ctx.last_col
+    rng = lambda sheet, key, i0, i1: f"{q(sheet)}!{c(i0)}{ctx.r(sheet, key)}:{c(i1)}{ctx.r(sheet, key)}"
+    absmax = lambda x: f"=MAX(MAX({x}),-MIN({x}))"
+    dcf, scen, vs = DCF_ROWS, ctx.rows[S_SCEN], ctx.rows[S_VAL]
+    A = ctx.rows[S_DRV]
+    ok = f'"{CHECK_STATUS_OK}","FAIL"'
+    items = [
+        ("bal", "Balance sheet balances (largest |assets - liabilities|, every year, ₹ Cr)",
+         absmax(rng(S_BS, "balance_check", 0, ctx.n_all - 1)), 0.01, "<=", '#,##0.00',
+         "Forecast cash comes from the Cash Flow sheet, so this is a real check (no plug)"),
+        ("cash", "Cash flow adds up in the reported years (largest |CFO + CFI + CFF - net cash flow|, ₹ Cr)",
+         absmax(rng(S_CF, "cash_check", 0, n - 1)), 2.0, "<=", '#,##0.0',
+         "Limit: Screener rounds each line to 1 Cr (blue cell). Balance-sheet cash is not compared: Screener's "
+         "'Cash Equivalents' excludes some bank balances"),
+        ("netblock", "Net block stays >= 0 in the forecast (smallest closing net block, ₹ Cr)",
+         f"=MIN({rng(S_PPE, 'closing_net', n, ctx.n_all - 1)})", 0.0, ">=", F_NUM,
+         "Depreciation is capped at the opening net block"),
+        ("wacc_g", "WACC above terminal growth (WACC - g, active scenario)",
+         f"={q(S_DCF)}!$C${dcf['wacc']}-{q(S_DCF)}!$C${dcf['g']}", 0.01, ">=", F_PCT,
+         "Terminal growth is capped at WACC - 1 pp"),
+        ("weights", "Target weights used sum to 1",
+         f"=SUM({q(S_VAL)}!$D${vs['m_dcf']}:$D${vs['m_ev']})", 1.0, "=", '0.000',
+         "Weights renormalise over the methods with a value"),
+        ("order", "Scenario order: bear <= base <= bull (smallest step between scenario values, ₹; snapshot)",
+         (f"=MIN({q(S_SCEN)}!$C${scen['target']}-{q(S_SCEN)}!$D${scen['target']},"
+          f"{q(S_SCEN)}!$B${scen['target']}-{q(S_SCEN)}!$C${scen['target']})"), 0.0, ">=", F_RS,
+         "Scenarios sheet, columns B-D"),
+        ("snapshot", "Scenario snapshot matches the live model (Scenarios check cell, ₹)",
+         f"={q(S_SCEN)}!$C${scen['check']}", 0.01, "abs<", '0.00',
+         "Rebuild the model after changing inputs; the stored bull / base / bear values are from the build"),
+    ]
+    if q_anchored(ctx):
+        items.append(("q_fy0", f"Quarterly: four {fin.year_labels[-1]} quarters vs reported annual revenue (gap, %)",
+                      f"={q_cell('fy0_check')}/{q_cell('fy0_sales')}", 0.01, "abs<=", '0.00%',
+                      "The FY1 anchor adds last year's remaining quarters, so they must add up to the year"))
+    cogs = f"Drivers!$C${ctx.drow['cogs_pct']}"
+    items += [
+        ("a_growth", "Long-run revenue growth anchor between its floor (terminal growth) and cap",
+         f"=Drivers!$C${A['a_growth']}", f"=Drivers!$C${A['a_cap']}", "anchor", F_PCT,
+         "Drivers anchor block; the limit column shows the cap"),
+        ("a_margin", "Long-run EBITDA margin anchor at most the gross margin (1 - COGS driver)",
+         f"=Drivers!$C${A['a_margin']}", f"=1-{cogs}", "<=", F_PCT, "Drivers anchor block"),
+    ]
+    _head_row(ws, 4, ["Integrity check", "Value", "Limit", "Status", "Note"], pal)
+    r = 5
+    for key, lab, val, lim, op, fmt, note in items:
+        R[key] = r
+        ws.cell(r, 1, lab)
+        _put(ws, r, 2, val, fmt)
+        _put(ws, r, 3, lim, fmt, color=BLUE if not isinstance(lim, str) else None)
+        test = {"<=": f"B{r}<=C{r}", ">=": f"ROUND(B{r},9)>=C{r}", "=": f"ABS(B{r}-C{r})<0.000001",
+                "abs<": f"ABS(B{r})<C{r}", "abs<=": f"ABS(B{r})<=C{r}",
+                "anchor": f"AND(ROUND(B{r},9)>=ROUND(Drivers!$C${A['a_floor']},9),ROUND(B{r},9)<=ROUND(C{r},9))"}[op]
+        _put(ws, r, 4, f"=IF(ISNUMBER(B{r}),IF({test},{ok}),\"FAIL\")", None, bold=True)
+        ws.cell(r, 5, note).font = Font(size=9, color=GREY)
+        r += 1
+    first, lastr = 5, r - 1
+    r += 1
+    R["master"] = r
+    ws.cell(r, 1, "MODEL CHECKS").font = Font(bold=True, size=12)
+    nfail = f'COUNTIF(D{first}:D{lastr},"FAIL")'
+    _put(ws, r, 4, f'=IF({nfail}=0,"{CHECK_STATUS_OK}","FAIL: "&{nfail}&IF({nfail}=1," check"," checks"))', None,
+         bold=True)
+    for col in range(1, 5):
+        ws.cell(r, col).fill = _fill(pal.light)
+    ws.conditional_formatting.add(f"D{first}:D{r}", FormulaRule(formula=[f'LEFT(D{first},4)="FAIL"'],
+                                                                font=Font(color="9C0006", bold=True),
+                                                                fill=_fill("FFC7CE")))
+    ws.conditional_formatting.add(f"D{first}:D{r}", FormulaRule(formula=[f'D{first}="{CHECK_STATUS_OK}"'],
+                                                                font=Font(color="006100", bold=True),
+                                                                fill=_fill("C6EFCE")))
+
+    # credibility items
+    r += 2
+    _head_row(ws, r, ["Credibility item", "Value", "Limit", "Status", "Note"], pal)
+    r += 1
+    R["tv"] = r
+    ws.cell(r, 1, "Terminal value share of DCF enterprise value")
+    _put(ws, r, 2, f"={q(S_DCF)}!$C${dcf['tv_share']}", '0%')
+    _put(ws, r, 3, float(cfg["checks"]["tv_share_max"]), '0%', color=BLUE)
+    _put(ws, r, 4, f'=IF(B{r}<=C{r},"within limit","above limit")', None, bold=True)
+    ws.cell(r, 5, f"Flag {flag_title('TV_SHARE_HIGH')} (TV_SHARE_HIGH) above the limit").font = Font(size=9, color=GREY)
+    r += 1
+    R["rev"] = r
+    ws.cell(r, 1, "Reverse-DCF snapshot (valid for the build scenario)")
+    _put(ws, r, 4, f"={q(S_SCEN)}!$C${scen['rev_status']}", None, bold=True)
+    ws.cell(r, 5, "Scenarios sheet; switching Drivers!C4 makes it stale by design").font = Font(size=9, color=GREY)
+    r += 2
+    resp = ctx.flag_responses or {}
+    flags = [fl for fl in ctx.flags if fl.severity in ("high", "medium")]
+    hi = [fl for fl in flags if fl.severity == "high"]
+    waiting = [fl for fl in hi if fl.code not in resp]
+    R["flags"] = r
+    ws.cell(r, 1, "Model credibility flags (at build)").font = Font(bold=True)
+    ws.cell(r, 4, (f"{len(hi)} high, {len(waiting)} awaiting response" if hi else "no high flags")).font = \
+        Font(bold=True, color="C00000" if waiting else BLACK)
+    r += 1
+    _head_row(ws, r, ["Flag", "Severity", "Code", "Status", "Message"], pal)
+    for fl in flags:
+        r += 1
+        ws.cell(r, 1, flag_title(fl.code)).font = Font(bold=fl.severity == "high")
+        ws.cell(r, 2, fl.severity.upper())
+        ws.cell(r, 3, fl.code).font = Font(size=8, color=GREY)
+        st = ("answered" if fl.code in resp else "awaiting response") if fl.severity == "high" else "note"
+        ws.cell(r, 4, st).font = Font(bold=st == "awaiting response", color="C00000" if st == "awaiting response"
+                                      else BLACK)
+        ws.cell(r, 5, fl.message).font = Font(size=9)
+    if not flags:
+        ws.cell(r + 1, 1, "None.").font = Font(size=9, color=GREY)
+    ctx.rows[S_CHK] = R
+    ctx.refs["model_checks"] = f"{q(S_CHK)}!$D${R['master']}"
+    ctx.refs["flag_status"] = f"{q(S_CHK)}!$D${R['flags']}"
+    ws.freeze_panes = "A5"
+    ws.sheet_view.showGridLines = False
+
+
+# --------------------------------------------------------------------------- #
 # Analyst inputs
 # --------------------------------------------------------------------------- #
 def write_analyst_inputs(wb, ctx: Ctx):
@@ -2320,9 +2467,9 @@ def write_analyst_inputs(wb, ctx: Ctx):
 # Cover page
 # --------------------------------------------------------------------------- #
 def write_cover(wb, ctx: Ctx):
-    ws = wb.active
-    ws.title = S_COVER
-    pal, fin, val = ctx.palette, ctx.fin, ctx.val
+    """Filled last, so its values can link to the model (price, market cap, target, return, rating, checks)."""
+    ws = wb[S_COVER]
+    pal, fin, val, D = ctx.palette, ctx.fin, ctx.val, ctx.drv
     ws.sheet_view.showGridLines = False
     ws.column_dimensions["A"].width = 3
     ws.column_dimensions["B"].width = 34
@@ -2343,25 +2490,34 @@ def write_cover(wb, ctx: Ctx):
         ("Fiscal years", f"FY{fin.years[0] % 100:02d}A - FY{fin.years[-1] % 100:02d}A reported, "
                          f"{ctx.forecast.year_labels[0]} - {ctx.forecast.year_labels[-1]} forecast, then "
                          f"{int(ctx.cfg.get('fade_years', 5))} fade years"),
-        ("Current price (₹)", f"{fin.price:,.2f}"),
+        ("Current price (₹)", f"={D['price']}", F_EPS),
         ("Price date", ctx.snapshot.price_date if ctx.snapshot is not None else "n/a"),
         ("52-week high / low (₹)", (f"{ctx.snapshot.high_52:,.0f} / {ctx.snapshot.low_52:,.0f}"
                                     if ctx.snapshot is not None and ctx.snapshot.high_52 else "n/a")),
-        ("Market cap (₹ Cr)", f"{fin.market_cap:,.0f}"),
-        ("12-month target price (₹, base case)", f"{val.target_price:,.2f}"),
-        ("Upside / (downside)", f"{val.upside:+.1%}"),
-        ("Expected total return", f"{val.expected_total_return:+.1%}"),
-        ("Rating", val.rating),
+        ("Market cap (₹ Cr)", f"={D['mcap']}", F_NUM),
+        ("Scenario (Drivers!C4)", "=Drivers!$D$4"),
+        ("12-month target price (₹)", f"={ctx.refs['target']}", F_EPS),
+        ("Upside / (downside)", f"={ctx.refs['upside']}", '+0.0%;-0.0%;0.0%'),
+        ("Expected total return", f"={ctx.refs['etr']}", '+0.0%;-0.0%;0.0%'),
+        ("Rating", f"={ctx.refs['rating']}"),
+        ("Model checks (Checks sheet)", f"={ctx.refs['model_checks']}"),
+        ("Credibility flags (Checks sheet)", f"={ctx.refs['flag_status']}"),
         ("Analyst inputs", ctx.analyst.path if ctx.analyst is not None else "none"),
     ]
     r = 6
-    for k, v in info:
+    for k, v, *fmt in info:
         ws.cell(r, 2, k).font = Font(bold=True)
-        ws.cell(r, 3, v)
+        cell = ws.cell(r, 3, v)
+        cell.alignment = Alignment(horizontal="left")
+        if fmt:
+            cell.number_format = fmt[0]
+        if k.startswith(("Rating", "Model checks")):
+            cell.font = Font(bold=True)
         r += 1
     r += 1
     ws.cell(r, 2, "Contents").font = Font(size=13, bold=True, color=pal.dark)
-    for name in (S_DASH, S_DRV, S_AI, S_CB, S_IS, S_PPE, S_WC, S_CF, S_BS, S_WACC, S_DCF, S_VAL, S_PEERS, S_SCEN):
+    for name in (S_DASH, S_DRV, S_AI, S_CB, S_IS, S_Q, S_PPE, S_WC, S_CF, S_BS, S_SCH, S_WACC, S_DCF, S_VAL, S_PEERS,
+                 S_SCEN, S_CHK):
         r += 1
         c = ws.cell(r, 2, f'=HYPERLINK("#\'{name}\'!A1","{name}")')
         c.font = Font(color="0563C1", underline="single")
@@ -2382,7 +2538,7 @@ def write_cover(wb, ctx: Ctx):
         ws.cell(r, 2, "Model credibility flags").font = Font(size=13, bold=True, color="C00000")
         for fl in ctx.flags:
             r += 1
-            ws.cell(r, 2, f"[{fl.severity.upper()}] {fl.code}").font = Font(bold=fl.severity == "high",
+            ws.cell(r, 2, f"[{fl.severity.upper()}] {flag_title(fl.code)}").font = Font(bold=fl.severity == "high",
                                                                             color="C00000" if fl.severity == "high" else BLACK)
             ws.cell(r, 3, fl.message)
     warnings = list(fin.warnings) + list(ctx.drivers.notes) + list(val.warnings) + (list(ctx.md.warnings) if ctx.md else [])
@@ -2399,16 +2555,17 @@ def write_cover(wb, ctx: Ctx):
 # --------------------------------------------------------------------------- #
 def build_workbook(fin: CompanyFinancials, drivers: Drivers, forecast: Forecast, val: Valuation, palette: Palette,
                    cfg: dict, md: Optional[MarketData] = None, peers=None, analyst=None, flags=None,
-                   snapshot=None) -> Workbook:
+                   snapshot=None, flag_responses=None) -> Workbook:
     from .config import with_defaults
     from .dashboard import build_dashboard  # local import: dashboard needs the row layouts
 
     ctx = Ctx(fin=fin, drivers=drivers, forecast=forecast, val=val, palette=palette, cfg=with_defaults(cfg), md=md,
-              peers=peers, analyst=analyst, flags=list(flags or []), snapshot=snapshot)
+              peers=peers, analyst=analyst, flags=list(flags or []), snapshot=snapshot,
+              flag_responses=dict(flag_responses or {}))
     build_layouts(ctx)
     ctx.rows[S_DCF] = DCF_ROWS
     wb = Workbook()
-    write_cover(wb, ctx)
+    wb.active.title = S_COVER  # filled last (live links to the model)
     wb.create_sheet(S_DASH)  # placeholder position; filled by build_dashboard
     write_drivers(wb, ctx)
     write_analyst_inputs(wb, ctx)
@@ -2426,6 +2583,8 @@ def build_workbook(fin: CompanyFinancials, drivers: Drivers, forecast: Forecast,
     write_valuation_summary(wb, ctx)
     _link_scenario_multiples(wb, ctx)
     write_scenarios(wb, ctx)
+    write_checks(wb, ctx)
+    write_cover(wb, ctx)
     # sheet order: Valuation Summary before Peers
     wb.move_sheet(S_VAL, offset=-1)
     build_dashboard(wb, ctx)

@@ -104,7 +104,7 @@ def fy1_anchor(fin) -> Tuple[Optional[FY1Anchor], List[str]]:
     if (len(fy0_q) != 4 or any(p not in fy0_q for p in prior) or not all(ok(lab) for lab in fy0_q)
             or len(reported) + len(remaining) != 4):
         return None, [f"{label}E: last year's quarters are incomplete, so the year is not anchored on the "
-                      f"{len(reported)} reported quarter(s)."]
+                      f"{len(reported)} reported quarter{'' if len(reported) == 1 else 's'}."]
     s = lambda labels, key="sales": sum(get(key, lab) for lab in labels)
     a = FY1Anchor(fy=fy1, reported=reported, prior=prior, remaining=remaining, ytd_sales=s(reported),
                   ytd_ebitda=s(reported, "ebitda"), prior_sales=s(prior), remaining_ly_sales=s(remaining),

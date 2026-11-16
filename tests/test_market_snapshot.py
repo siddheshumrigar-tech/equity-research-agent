@@ -139,7 +139,9 @@ def test_excel_shows_the_snapshot_price_and_date(built_tcs):
     wb = openpyxl.load_workbook(built_tcs.xlsx_path)
     ws = wb["Cover Page"]
     cover = {ws.cell(r, 2).value: ws.cell(r, 3).value for r in range(1, 40)}
-    assert cover["Current price (₹)"] == f"{s.price:,.2f}"
+    assert cover["Current price (₹)"] == "=" + "Drivers!$C$" + str(  # live link to the Drivers price input
+        next(r for r in range(1, 200) if wb["Drivers"].cell(r, 1).value == "Current share price (₹)"))
+    assert wb["Drivers"][cover["Current price (₹)"].split("!")[1].replace("$", "")].value == s.price
     assert cover["Price date"] == s.price_date
     assert cover["52-week high / low (₹)"] == f"{s.high_52:,.0f} / {s.low_52:,.0f}"
     dash = wb["Dashboard"]

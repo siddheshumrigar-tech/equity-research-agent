@@ -564,6 +564,19 @@ def build_dashboard(wb, ctx: Ctx):
     ws.conditional_formatting.add("X7", FormulaRule(formula=['OR(ISNUMBER(SEARCH("SELL",$X$7)),ISNUMBER(SEARCH("REDUCE",$X$7)))'],
                                                     font=Font(color="9C0006", bold=True), fill=_fill("FFC7CE")))
 
+    if "model_checks" in ctx.refs:  # master status of the Checks sheet, above the share box
+        lab = ws.cell(1, 23, "Model checks")
+        lab.font = Font(name="Calibri", size=11, bold=True)
+        st = ws.cell(1, 24, f"={ctx.refs['model_checks']}")
+        st.font = Font(name="Calibri", size=11, bold=True)
+        st.alignment = Alignment(horizontal="center", shrink_to_fit=True)
+        for col in (23, 24):
+            ws.cell(1, col).border = Border(top=box, bottom=box, left=box, right=box)
+        ws.conditional_formatting.add("X1", FormulaRule(formula=['$X$1="OK"'], font=Font(color="006100", bold=True),
+                                                        fill=_fill("C6EFCE")))
+        ws.conditional_formatting.add("X1", FormulaRule(formula=['LEFT($X$1,4)="FAIL"'],
+                                                        font=Font(color="9C0006", bold=True), fill=_fill("FFC7CE")))
+
     add_charts(ws, calc, lay, ctx)
 
     view = "consolidated" if fin.consolidated else "standalone"

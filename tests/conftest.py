@@ -161,3 +161,8 @@ def recalc_tcs(built_tcs):
 @pytest.fixture(scope="session")
 def recalc_reliance(built_reliance):
     return _recalc(built_reliance)
+
+
+@pytest.fixture(scope="session")
+def recalc_asian(built_asian):
+    return _recalc(built_asian)

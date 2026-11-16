@@ -6,6 +6,7 @@ from reportlab.platypus import Paragraph, Spacer
 from ..common import R, pair
 from ..layout import section_title
 from ..styles import CONTENT_W, HALF_W, RS, data_table, fmt_num, fmt_pct, fmt_rs, fmt_x
+from ...checks import flag_title
 from ...model_engine import forecast_revenue_cagr
 from ...valuation import METHOD_LABELS
 
@@ -216,7 +217,7 @@ def flags_block(r: R) -> list:
         if fl.severity == "low":
             continue
         resp = nar.flag_responses.get(fl.code) if nar else None
-        txt = f"<b>[{fl.severity.upper()}] {fl.code.replace('_', ' ').title()}.</b> {fl.message}"
+        txt = f"<b>[{fl.severity.upper()}] {flag_title(fl.code)}.</b> {fl.message}"
         if resp:
             txt += f" <b>Analyst response:</b> {r.N(resp)}"
         elif fl.severity == "high":

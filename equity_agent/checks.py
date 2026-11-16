@@ -15,6 +15,35 @@ from .market_data import trading_days_between
 
 HIGH, MEDIUM, LOW = "high", "medium", "low"
 
+# reader-facing title of every flag code (PDF, workbook, research pack)
+FLAG_TITLES = {
+    "TV_SHARE_HIGH": "Terminal value dominates the DCF",
+    "DCF_RELATIVE_DIVERGENCE": "DCF and multiples disagree",
+    "EXTREME_UPSIDE": "Target far from the price",
+    "NEGATIVE_FCFF": "Free cash flow turns negative",
+    "ROIC_CAPPED": "Returns capped in the DCF",
+    "BEAR_ABOVE_PRICE": "Bear case above the price",
+    "REVERSE_DCF_UNREACHABLE": "No growth rate reaches the price",
+    "DRIVER_CLAMPED": "Driver clamped to its allowed range",
+    "STALE_MARKET_INPUTS": "Market inputs out of date",
+    "YTD_GROWTH_GAP": "Year-to-date growth differs from the forecast",
+    "FY1E_BELOW_TTM": "First forecast year below trailing revenue",
+    "IMPLIED_REMAINING_DECLINE": "Forecast implies a decline in the remaining quarters",
+    "PRICE_DATE_LAG": "Price older than the report date",
+    "MULTI_SEGMENT_NO_SOTP": "Multi-segment company without a sum of the parts",
+    "BETA_DEFAULT": "Default beta used",
+    "PEERS_MISSING": "No peer multiples",
+}
+
+
+def flag_title(code: str) -> str:
+    return FLAG_TITLES.get(code, code.replace("_", " ").capitalize())
+
+
+def plural(n: int, word: str, many: Optional[str] = None) -> str:
+    """'1 quarter', '2 quarters'."""
+    return f"{n} {word if n == 1 else (many or word + 's')}"
+
 
 @dataclass
 class Flag:
@@ -23,8 +52,12 @@ class Flag:
     message: str
     metric: Optional[float] = None
 
+    @property
+    def title(self) -> str:
+        return flag_title(self.code)
+
     def to_dict(self) -> dict:
-        return asdict(self)
+        return dict(asdict(self), title=self.title)
 
 
 def relative_value(val) -> Optional[float]:
@@ -103,7 +136,8 @@ def run_checks(fin, drivers, val, md, cfg: Optional[dict] = None, valuation_date
         gap = ytd - g1
         if abs(gap) > c["ytd_gap_pp"]:
             flags.append(Flag("YTD_GROWTH_GAP", MEDIUM,
-                              f"Revenue grew {ytd:+.1%} in the {n_q} reported quarter(s) of FY{(fin.years[-1] + 1) % 100:02d} "
+                              f"Revenue grew {ytd:+.1%} in the {plural(n_q, 'reported quarter')} of "
+                              f"FY{(fin.years[-1] + 1) % 100:02d} "
                               f"vs {g1:+.1%} forecast for the year ({gap * 100:+.1f} pp).", gap))
     flags += _fy1_flags(fin, drivers, c)
     if snapshot is not None and snapshot.price_date:
@@ -142,9 +176,9 @@ def _fy1_flags(fin, drivers, c: dict) -> List[Flag]:
         implied = (fy1 - a.ytd_sales) / a.remaining_ly_sales - 1
         if implied < 0 and implied < a.ytd_growth - c["ytd_gap_pp"]:
             out.append(Flag("IMPLIED_REMAINING_DECLINE", HIGH,
-                            f"{fy} revenue implies {implied:+.1%} YoY in the {len(a.remaining)} quarter(s) not yet "
-                            f"reported, against {a.ytd_growth:+.1%} in the {a.n} reported; the forecast needs a reason "
-                            "for the slowdown.", implied))
+                            f"{fy} revenue implies {implied:+.1%} YoY in the {plural(len(a.remaining), 'quarter')} not "
+                            f"yet reported, against {a.ytd_growth:+.1%} in the {a.n} reported; the forecast needs a "
+                            "reason for the slowdown.", implied))
     return out
 
 
