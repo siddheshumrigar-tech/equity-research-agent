@@ -166,6 +166,7 @@ def _value_at_growth(res, growth):
     d2 = copy.deepcopy(res.drivers)
     for attr in ("base", "bull", "bear"):
         setattr(d2.items["sales_growth"], attr, growth)
+    d2.paths.pop("sales_growth", None)  # the reverse DCF solves one flat rate for all five years
     fc = run_forecast(f, d2, "base")
     bridge = v.cash + v.investments - v.borrowings - v.minority_interest
     cfg = load_market_config()

@@ -588,6 +588,7 @@ def reverse_dcf_growth(fin: CompanyFinancials, drivers: Drivers, scenario: str, 
         it = d2.items["sales_growth"]
         it.base = it.bull = it.bear = growth
         d2.overrides.pop("sales_growth", None)
+        d2.paths.pop("sales_growth", None)  # one flat rate for all five years
         fc = run_forecast(fin, d2, scenario, cfg.get("forecast_years", 5), cfg.get("cwip_years"))
         return dcf_per_share(dcf_inputs(fc, d2, cfg), wacc, g, share, bnet, fin.shares_cr, ronic_override)
 

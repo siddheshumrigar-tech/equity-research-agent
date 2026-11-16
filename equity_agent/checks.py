@@ -88,6 +88,7 @@ def run_checks(fin, drivers, val, md, cfg: Optional[dict] = None, valuation_date
             flags.append(Flag("YTD_GROWTH_GAP", MEDIUM,
                               f"Revenue grew {ytd:+.1%} in the {n_q} reported quarter(s) of FY{(fin.years[-1] + 1) % 100:02d} "
                               f"vs {g1:+.1%} forecast for the year ({gap * 100:+.1f} pp).", gap))
+    flags += _fy1_flags(fin, drivers, c)
     if snapshot is not None and snapshot.price_date:
         lag = trading_days_between(date.fromisoformat(snapshot.price_date), vdate)
         if lag > c.get("price_lag_days", 3):
@@ -100,6 +101,28 @@ def run_checks(fin, drivers, val, md, cfg: Optional[dict] = None, valuation_date
     if val.peer_ev_ebitda is None:
         flags.append(Flag("PEERS_MISSING", LOW, "No peer EV/EBITDA available; target uses the other methods.", None))
     return flags
+
+
+def _fy1_flags(fin, drivers, c: dict) -> List[Flag]:
+    """FY1E revenue (base case) against the trailing twelve months and against the quarters already reported."""
+    out: List[Flag] = []
+    fy = f"FY{(fin.years[-1] + 1) % 100:02d}E"
+    fy1 = fin.lines["sales"][-1] * (1 + drivers.value("sales_growth", "base", 0))
+    ttm = (fin.ttm or {}).get("sales")
+    if ttm and fy1 < ttm:
+        out.append(Flag("FY1E_BELOW_TTM", HIGH,
+                        f"{fy} revenue Rs {fy1:,.0f} Cr is below the trailing twelve months (Rs {ttm:,.0f} Cr, "
+                        f"{fy1 / ttm - 1:+.1%}); the forecast assumes revenue falls from today's run-rate.",
+                        fy1 / ttm - 1))
+    a = getattr(drivers, "fy1", None)
+    if a is not None and a.remaining_ly_sales > 0:
+        implied = (fy1 - a.ytd_sales) / a.remaining_ly_sales - 1
+        if implied < 0 and implied < a.ytd_growth - c["ytd_gap_pp"]:
+            out.append(Flag("IMPLIED_REMAINING_DECLINE", HIGH,
+                            f"{fy} revenue implies {implied:+.1%} YoY in the {len(a.remaining)} quarter(s) not yet "
+                            f"reported, against {a.ytd_growth:+.1%} in the {a.n} reported; the forecast needs a reason "
+                            "for the slowdown.", implied))
+    return out
 
 
 def high_flags(flags: List[Flag]) -> List[Flag]:

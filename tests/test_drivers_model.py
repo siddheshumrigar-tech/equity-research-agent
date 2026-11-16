@@ -136,7 +136,8 @@ def test_scenarios_change_forecast_only(fin_asian):
     bull = run_forecast(fin_asian, d, "bull")
     assert fin_asian.lines["sales"] == actual_before
     assert bull.lines["sales"][0] > base.lines["sales"][0]
-    assert bull.lines["sales"][0] == pytest.approx(fin_asian.lines["sales"][-1] * (1 + d.items["sales_growth"].bull))
+    assert bull.lines["sales"][0] == pytest.approx(fin_asian.lines["sales"][-1] * (1 + d.value("sales_growth", "bull", 0)))
+    assert bull.lines["sales"][1] == pytest.approx(bull.lines["sales"][0] * (1 + d.items["sales_growth"].bull))
 
 
 def test_cash_comes_from_cash_flow(fin_tata):

@@ -73,6 +73,14 @@ def fin_reliance(raw_reliance):
     return build_financials(raw_reliance)
 
 
+@pytest.fixture(scope="session")
+def fin_maruti(client):
+    """Financials only (no market or peer fixture): seasonal quarters for the FY1 anchor."""
+    from equity_agent.financials import build_financials
+
+    return build_financials(client.fetch_company("MARUTI"))
+
+
 def _analyse(symbol):
     from equity_agent.pipeline import analyse
 

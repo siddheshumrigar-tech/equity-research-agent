@@ -28,9 +28,14 @@ def auto_points(r: R) -> List[str]:
     pts = []
     if n > 3 and L["sales"][-4] > 0:
         c3 = (L["sales"][-1] / L["sales"][-4]) ** (1 / 3) - 1
+        if d.fy1 is not None:
+            carry = (f"the base case takes {res.forecast.year_labels[0]} growth of {d.value('sales_growth', 'base', 0):.1%}"
+                     f" from the {d.fy1.n} reported quarter{'s' if d.fy1.n != 1 else ''}, then "
+                     f"{d.value('sales_growth'):.1%}, the 3-year average.")
+        else:
+            carry = f"the base case carries {d.value('sales_growth'):.1%} growth, the 3-year average, into the forecast."
         pts.append(f"<b>Growth.</b> Revenue {RS}{L['sales'][-1]:,.0f} Cr in FY{f.years[-1] % 100:02d}, {c3:+.1%} a "
-                   f"year over three years; the base case carries {d.value('sales_growth'):.1%} growth, the 3-year "
-                   "average, into the forecast.")
+                   f"year over three years; " + carry)
     m_now = L["ebitda"][-1] / L["sales"][-1]
     pts.append(f"<b>Profitability.</b> EBITDA margin {m_now:.1%}; current ROIC {v.roic:.0%} against a WACC of "
                f"{v.wacc:.1%}, fading to a terminal return on new capital of {v.ronic:.0%}.")

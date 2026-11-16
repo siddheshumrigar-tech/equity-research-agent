@@ -40,7 +40,9 @@
     "TV_SHARE_HIGH": "Sample response.",
     "DCF_RELATIVE_DIVERGENCE": "Sample response: the DCF uses trailing growth; see the analyst inputs [1].",
     "EXTREME_UPSIDE": "Sample response.",
-    "NEGATIVE_FCFF": "Sample response."
+    "NEGATIVE_FCFF": "Sample response.",
+    "FY1E_BELOW_TTM": "Sample response: the sample analyst input for FY27 growth is below the reported run-rate [1].",
+    "IMPLIED_REMAINING_DECLINE": "Sample response: the sample analyst input implies a second-half slowdown [1]."
   },
   "sources": [
     {"id": 1, "type": "annual_report", "title": "SAMPLE Annual Report FY26", "url": "https://example.com/ar", "date": "2026-06-30"},

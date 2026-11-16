@@ -91,8 +91,61 @@ def quarterly_results(r: R, num: int) -> list:
                                           ("Net profit YoY", q12["net_profit_yoy"])], HALF_W, 150)
     left = r.ex.make("Year-on-year growth by quarter", r.img(p, HALF_W, 150), "Screener.in quarterly results")
 
-    # year to date vs the first forecast year
     fy1 = fc.year_labels[0]
+    widths = [HALF_W * 0.43, HALF_W * 0.19, HALF_W * 0.2, HALF_W * 0.18]
+    a = res.drivers.fy1
+    if a is not None:
+        parts, title = _fy1_build(r, a, fy1, widths), (f"{fy1}: year to date + remaining quarters = full year, and "
+                                                       "trailing twelve months")
+    else:
+        parts, title = _ytd_vs_forecast(r, fy1, widths), f"Year to date vs the {fy1} forecast, and trailing twelve months"
+    ttm = f.ttm or {}
+    if ttm.get("sales"):
+        rows = [[r.P(f"{RS} Cr", "thl"), r.P("Trailing 12m", "th"), r.P(f.year_labels[-1], "th"), r.P("Change", "th")]]
+        for key, lab in (("sales", "Revenue"), ("ebitda", "EBITDA"), ("net_profit", "Net profit")):
+            last, tv = f.lines[key][-1], ttm.get(key)
+            rows.append([r.P(lab, "tdl"), r.P(fmt_num(tv), "td"), r.P(fmt_num(last), "td"),
+                         r.P(fmt_pct(tv / last - 1, 1, True) if tv is not None and last else "n/a", "td")])
+        parts += [Spacer(1, 6), data_table(r.theme, rows, widths)]
+    right = r.ex.make(title, parts, "Screener.in quarterly results and TTM column, model estimates")
+    out.append(pair(left, right))
+    return out
+
+
+def _fy1_build(r: R, a, fy1: str, widths) -> list:
+    """YTD + remaining quarters = FY1E, for revenue and EBITDA (remaining = forecast - YTD, so it always adds up)."""
+    f, fc = r.res.fin, r.res.forecast
+    s1, e1 = fc.lines["sales"][0], fc.lines["ebitda"][0]
+    rem_s, rem_e = s1 - a.ytd_sales, e1 - a.ytd_ebitda
+    nr = len(a.remaining)
+    pg = lambda x: fmt_pct(x, 1, True)
+    rows = [[r.P(f"{RS} Cr", "thl"), r.P(f"Year to date ({a.n}Q)", "th"), r.P(f"Remaining ({nr}Q)", "th"),
+             r.P(fy1, "th")]]
+    spec = [("Revenue", (a.ytd_sales, rem_s, s1), fmt_num, True),
+            ("  YoY growth", (a.ytd_growth, rem_s / a.remaining_ly_sales - 1 if a.remaining_ly_sales else None,
+                              s1 / f.lines["sales"][-1] - 1 if f.lines["sales"][-1] else None), pg, False),
+            ("EBITDA", (a.ytd_ebitda, rem_e, e1), fmt_num, True),
+            ("  EBITDA margin", (a.ytd_margin, rem_e / rem_s if rem_s else None, e1 / s1 if s1 else None), fmt_pct,
+             False)]
+    tot = []
+    for k, (lab, vals, fmt, bold) in enumerate(spec, 1):
+        if bold:
+            tot.append(k)
+        rows.append([r.P(f"<b>{lab}</b>" if bold else lab, "tdl")] +
+                    [r.P(fmt(x) if x is not None else "n/a", "tdb" if bold else "td") for x in vals])
+    anchored = abs(s1 - a.sales) <= 1e-6 * max(1.0, abs(a.sales))
+    fy0 = f"FY{(a.fy - 1) % 100:02d}"
+    note = (f"Year to date = {', '.join(short_quarter(x) for x in a.reported)}. Remaining quarters = the same quarters "
+            f"of {fy0} ({', '.join(short_quarter(x) for x in a.remaining)}) x (1 + year-to-date growth), EBITDA on the "
+            "year-to-date margin." if anchored else
+            f"Year to date = {', '.join(short_quarter(x) for x in a.reported)}. {fy1} revenue is the analyst input; the "
+            "remaining quarters are what it implies.")
+    return [data_table(r.theme, rows, widths, total_rows=tot), Spacer(1, 2), r.P(note, "small")]
+
+
+def _ytd_vs_forecast(r: R, fy1: str, widths) -> list:
+    """Year-to-date growth against the FY1 forecast (used when FY1 is not anchored on reported quarters)."""
+    f, fc = r.res.fin, r.res.forecast
     rows = [[r.P("", "thl"), r.P("Year to date", "th"), r.P(f"{fy1} forecast", "th"), r.P("Gap (pp)", "th")]]
     fc_growth = {"sales": fc.lines["sales"][0] / f.lines["sales"][-1] - 1 if f.lines["sales"][-1] else None,
                  "net_profit": (fc.lines["net_profit"][0] / f.lines["net_profit"][-1] - 1
@@ -104,21 +157,7 @@ def quarterly_results(r: R, num: int) -> list:
         gap = (g - fc_growth[key]) * 100 if g is not None and fc_growth[key] is not None else None
         rows.append([r.P(lab, "tdl"), r.P(fmt_pct(g, 1, True), "td"), r.P(fmt_pct(fc_growth[key], 1, True), "td"),
                      r.P(f"{gap:+.1f}" if gap is not None else "n/a", "td")])
-    widths = [HALF_W * 0.43, HALF_W * 0.19, HALF_W * 0.2, HALF_W * 0.18]
-    parts = [data_table(r.theme, rows, widths)]
     note = (f"Year to date = the {nq} reported quarter{'s' if nq != 1 else ''} of {fy1[:-1]} vs the same quarters a "
             "year earlier. A gap above 5 pp is flagged in the model checks." if nq else
             f"No quarter of {fy1[:-1]} is reported yet.")
-    parts += [Spacer(1, 2), r.P(note, "small")]
-    ttm = f.ttm or {}
-    if ttm.get("sales"):
-        rows = [[r.P(f"{RS} Cr", "thl"), r.P("Trailing 12m", "th"), r.P(f.year_labels[-1], "th"), r.P("Change", "th")]]
-        for key, lab in (("sales", "Revenue"), ("ebitda", "EBITDA"), ("net_profit", "Net profit")):
-            last, tv = f.lines[key][-1], ttm.get(key)
-            rows.append([r.P(lab, "tdl"), r.P(fmt_num(tv), "td"), r.P(fmt_num(last), "td"),
-                         r.P(fmt_pct(tv / last - 1, 1, True) if tv is not None and last else "n/a", "td")])
-        parts += [Spacer(1, 6), data_table(r.theme, rows, widths)]
-    right = r.ex.make(f"Year to date vs the {fy1} forecast, and trailing twelve months", parts,
-                      "Screener.in quarterly results and TTM column, model estimates")
-    out.append(pair(left, right))
-    return out
+    return [data_table(r.theme, rows, widths), Spacer(1, 2), r.P(note, "small")]

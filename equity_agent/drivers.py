@@ -10,6 +10,9 @@ Per-year values: working-capital days glide from the last reported year to the
 driver value over ``wc_glide_years`` (so year 1 has no artificial jump), and a
 sourced analyst override (``analyst_inputs.json``) replaces the base value for a
 given forecast year while keeping the scenario offset.
+
+FY1 revenue growth and EBITDA margin come from the quarters already reported when there are any
+(``quarterly.fy1_anchor``); a scenario offset then applies only to the unreported part of the year.
 """
 from __future__ import annotations
 
@@ -18,6 +21,7 @@ from typing import Dict, List, Optional
 
 from .config import with_defaults
 from .financials import SERVICE_COGS_SHARE, CompanyFinancials
+from .quarterly import fy1_anchor
 
 SCENARIOS = ("base", "bull", "bear")
 GROWTH_OFFSET = 0.03
@@ -51,6 +55,20 @@ class Override:
 
 
 @dataclass
+class DriverPath:
+    """Per-year path of a driver: a first-year (FY1) value, then a straight line to the driver value.
+
+    In a bull / bear scenario the first-year value moves by ``scale`` x the scenario offset (the offset applies only
+    to the part of FY1 not yet reported); ``ref`` is the base value the offset is measured from. The path reaches the
+    driver value in forecast year index ``years``."""
+    start: float
+    scale: float
+    ref: float
+    years: int
+    basis: str
+
+
+@dataclass
 class Drivers:
     items: Dict[str, Driver]
     dep_basis: str  # "gross" (on opening gross block) or "net" (on opening net block)
@@ -60,6 +78,8 @@ class Drivers:
     glide_from: Dict[str, float] = field(default_factory=dict)  # last reported days, per GLIDE_KEYS
     glide_years: int = 2
     overrides: Dict[str, Dict[int, Override]] = field(default_factory=dict)
+    paths: Dict[str, DriverPath] = field(default_factory=dict)  # FY1 start + glide (revenue growth, EBITDA margin)
+    fy1: object = None  # quarterly.FY1Anchor when FY1 is anchored on reported quarters
 
     def value(self, key: str, scenario: str = "base", t: Optional[int] = None) -> float:
         """Driver value; with ``t`` (forecast year index) the per-year value incl. glide and overrides."""
@@ -70,6 +90,11 @@ class Drivers:
         ov = self.overrides.get(key, {}).get(t)
         if ov is not None:
             return ov.value + (v - item.base)
+        p = self.paths.get(key)
+        if p is not None:
+            s0 = p.start + (v - p.ref) * p.scale
+            w = 1.0 if p.years <= 0 else min(1.0, t / p.years)
+            return s0 + (v - s0) * w
         if key in self.glide_from:
             g0 = self.glide_from[key]
             w = min(1.0, (t + 1) / max(1, self.glide_years))
@@ -218,8 +243,23 @@ def build_drivers(fin: CompanyFinancials, cfg: Optional[dict] = None) -> Drivers
                                   share["base"], share["bull"], share["bear"],
                                   "Terminal return on new capital = WACC + share x (current ROIC - WACC)")
     glide_from = base_year_days(fin, dpo_basis)
+    anchor, q_notes = fy1_anchor(fin)
+    notes += q_notes
+    paths: Dict[str, DriverPath] = {}
+    if anchor is not None:
+        fy = f"FY{anchor.fy % 100:02d}E"
+        paths["sales_growth"] = DriverPath(
+            anchor.growth, anchor.growth_scale, items["sales_growth"].base, 1,
+            f"{fy} = year to date ({anchor.n}Q) + last year's remaining quarters x (1 + YTD growth)")
+        paths["ebitda_margin"] = DriverPath(
+            anchor.margin, anchor.margin_scale, items["ebitda_margin"].base, 1,
+            f"{fy} = year-to-date EBITDA + remaining revenue x YTD margin")
+        if anchor.margin > 1 - items["cogs_pct"].base:
+            notes.append(f"{fy} EBITDA margin from reported quarters ({anchor.margin:.1%}) is above the gross margin "
+                         "implied by the COGS driver; operating expenses are negative that year.")
     return Drivers(items=items, dep_basis=dep_basis, window_years=[fin.years[k] for k in idx], notes=notes,
-                   dpo_basis=dpo_basis, glide_from=glide_from, glide_years=int(cfg.get("wc_glide_years", 2)))
+                   dpo_basis=dpo_basis, glide_from=glide_from, glide_years=int(cfg.get("wc_glide_years", 2)),
+                   paths=paths, fy1=anchor)
 
 
 DRIVER_ORDER = [
