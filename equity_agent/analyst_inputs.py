@@ -79,6 +79,20 @@ def source_text(src: dict) -> str:
     return f"{src.get('title', '')} ({src.get('type', '')}, {src.get('date', '')}) {ref}".strip()
 
 
+def short_source(src: dict) -> str:
+    """'Title, YYYY-MM-DD' for tables; the full reference (type, URL or document) goes on the sources page."""
+    return ", ".join(x for x in (str(src.get("title", "")).strip(), str(src.get("date", "")).strip()) if x)
+
+
+_SOURCE_TEXT = re.compile(r"^(?P<title>.*?)\s*\((?P<type>[^()]*),\s*(?P<date>\d{4}-\d{2}-\d{2})\)")
+
+
+def short_source_text(text: str) -> str:
+    """``short_source`` for a string made by ``source_text`` (the text unchanged if it is not one)."""
+    m = _SOURCE_TEXT.match(str(text or ""))
+    return f"{m.group('title')}, {m.group('date')}" if m else str(text or "")
+
+
 DRIVER_UNITS = {"dso": "days", "dio": "days", "dpo": "days", "sales_to_capital": "x", "cwip_ratio": "x", "capex_mult": "x"}
 KPI_UNITS = {"cr": "₹ Cr", "pct": "%", "usd_mn": "US$ mn", "inr": "₹ per US$", "count": "number", "lakh": "₹ lakh",
              "units": "units"}
@@ -163,7 +177,9 @@ class AnalystInputs:
         return rows, total
 
     def entries(self) -> List[dict]:
-        """Flat list for the Excel 'Analyst Inputs' sheet and the PDF."""
+        """Flat list for the Excel 'Analyst Inputs' sheet, the research pack and the PDF. ``changes_model``:
+        False for items that change no number (segment shares for the overview, catalysts);
+        ``source_short``: title and date (the full reference, with the URL, is in ``source``)."""
         out = []
         for a in self.applied:
             out.append({"item": f"Driver: {a.driver} {a.year_label}", "value": a.value, "model": a.model_value,
@@ -189,7 +205,8 @@ class AnalystInputs:
         for s in self.segments:
             out.append({"item": f"Segment: {s.get('name')}", "value": s.get("revenue_share"), "model": None,
                         "unit": "% of revenue",
-                        "rationale": f"{s.get('period', '')} revenue share", "source": source_text(s["source"])})
+                        "rationale": f"{s.get('period', '')} revenue share", "source": source_text(s["source"]),
+                        "changes_model": False})
         rb = self.revenue_build or {}
         blocks = list(rb.get("segments") or [])
         if rb.get("company_kpis"):
@@ -205,7 +222,11 @@ class AnalystInputs:
                             "model": None, "unit": kpi_unit(k), "rationale": span, "source": source_text(e["source"])})
         for c in self.catalysts:
             out.append({"item": f"Catalyst {c.get('date')}", "value": c.get("event"), "model": None, "unit": "event",
-                        "rationale": c.get("impact", ""), "source": source_text(c["source"])})
+                        "rationale": c.get("impact", ""), "source": source_text(c["source"]),
+                        "changes_model": False})
+        for e in out:
+            e.setdefault("changes_model", True)
+            e["source_short"] = short_source_text(e["source"])
         return out
 
     _terminal_src: str = ""

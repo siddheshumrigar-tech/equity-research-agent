@@ -29,8 +29,8 @@ def performance(r: R, num: int) -> list:
                                                  ("Net margin", [p / x if x else None for p, x in zip(npf, s_all)])],
                         HALF_W, CH_H, split=f.n)
     out.append(pair(r.ex.make("Revenue and EBITDA margin (dark = reported, light = forecast)",
-                              r.img(p1, HALF_W, CH_H)),
-                    r.ex.make("Margin trends, reported | forecast", r.img(p2, HALF_W, CH_H))))
+                              r.img(p1, HALF_W, CH_H), key="rev_ebitda"),
+                    r.ex.make("Margin trends, reported | forecast", r.img(p2, HALF_W, CH_H), key="margins")))
     return out
 
 
@@ -73,7 +73,7 @@ def costs_and_working_capital(r: R, num: int) -> list:
                         legend_cols=2)
     out.append(pair(r.ex.make("Working-capital days (reported balances)", r.img(p2, HALF_W, CH_H),
                               "Screener.in; DIO on COGS; DPO on " +
-                              ("COGS" if res.drivers.dpo_basis == "cogs" else "total expenses")),
+                              ("COGS" if res.drivers.dpo_basis == "cogs" else "total expenses"), key="wc_days"),
                     r.ex.make("Cash conversion and capex intensity", r.img(p3, HALF_W, CH_H), "Screener.in")))
     return out
 

@@ -37,6 +37,23 @@ RATINGS = ("low", "moderate", "high")
 PESTLE = ("political", "economic", "social", "technological", "legal", "environmental")
 SWOT = ("strengths", "weaknesses", "opportunities", "threats")
 TEXT_SECTIONS = ("company_overview", "business_model", "management", "industry", "esg")
+# Canonical chart keys a thesis point may name in ``exhibit``. A chart already shown elsewhere in the report is not
+# redrawn: the thesis point (or the later section) prints "See Exhibit N" instead.
+THESIS_EXHIBITS = {
+    "rev_ebitda": "Revenue and EBITDA margin",
+    "margins": "EBITDA and net margin",
+    "fcf": "Cash generation: CFO and CFO - capex",
+    "roe": "ROE and ROCE vs the cost of capital",
+    "wc_days": "Working-capital days (reported)",
+    "peers_pe": "Trailing P/E vs peers",
+    "price": "12-month price vs the Nifty 50",
+    "quarterly_margin": "Quarterly revenue and EBITDA margin",
+    "revenue_build": "Revenue by segment (needs analyst_inputs.revenue_build)",
+    "segment_mix": "Segment share of revenue (analyst segments or the revenue build)",
+    "cc_growth": "Constant-currency vs reported revenue growth (IT services revenue build)",
+    "peer_scatter": "Peer valuation: EV/EBITDA against 3-year revenue growth",
+}
+MARKET_SHARE_TOLERANCE = 0.005  # shares may sum to at most 100% + this (rounding)
 
 
 @dataclass
@@ -191,6 +208,33 @@ def lint_numbers(path: str, text: str) -> List[str]:
     return warns
 
 
+def _market_share_errors(ms) -> List[str]:
+    """Rows of one market: a company, a share (0-1], one common metric; shares sum to 100% or less."""
+    if not ms:
+        return []
+    if not isinstance(ms, list):
+        return ["market_share must be a list of {company, share, metric, source_ids}."]
+    errs: List[str] = []
+    shares, metrics = [], set()
+    for i, x in enumerate(ms):
+        if not isinstance(x, dict) or not str(x.get("company", "")).strip() or not str(x.get("metric", "")).strip():
+            errs.append(f"market_share[{i}] needs 'company', 'share' and 'metric'.")
+            continue
+        s = x.get("share")
+        if not isinstance(s, (int, float)) or not 0 < s <= 1:
+            errs.append(f"market_share[{i}].share must be a fraction above 0 and at most 1 (0.12 = 12%).")
+            continue
+        shares.append(float(s))
+        metrics.add(str(x["metric"]).strip())
+    if len(metrics) > 1:
+        errs.append("market_share: use one metric for every row (the exhibit title states it); found "
+                    + "; ".join(sorted(metrics)) + ".")
+    if sum(shares) > 1 + MARKET_SHARE_TOLERANCE:
+        errs.append(f"market_share: shares sum to {sum(shares):.1%}, above 100% of one market. Shares must be of "
+                    "the whole market (not of the listed peers only).")
+    return errs
+
+
 def validate_narrative(data: dict, tokens: Dict[str, str], high_flag_codes: List[str],
                        symbol: Optional[str] = None) -> (List[str], List[str]):
     errs: List[str] = []
@@ -208,6 +252,10 @@ def validate_narrative(data: dict, tokens: Dict[str, str], high_flag_codes: List
     for i, p in enumerate(tp):
         if not isinstance(p, dict) or not str(p.get("title", "")).strip() or not str(p.get("text", "")).strip():
             errs.append(f"thesis_points[{i}] needs 'title' and 'text'.")
+        elif str(p.get("exhibit") or "").strip() and str(p["exhibit"]).strip() not in THESIS_EXHIBITS:
+            errs.append(f"thesis_points[{i}].exhibit '{p['exhibit']}' is not a chart key (use "
+                        f"{', '.join(THESIS_EXHIBITS)}).")
+    errs += _market_share_errors(data.get("market_share"))
     srcs = data.get("sources") or []
     ids = set()
     for i, s in enumerate(srcs):
@@ -282,7 +330,7 @@ SCHEMA_EXAMPLE = {
     "thesis_points": [
         {"title": "Short claim", "text": "Two to four sentences of evidence specific to this company [1]. Model "
                                          "numbers as tokens: revenue {{revenue_latest}} in {{latest_fy}}.",
-         "exhibit": "optional: rev_ebitda | margins | fcf | roe | wc_days | peers_pe | price"}],
+         "exhibit": "optional chart key: " + " | ".join(THESIS_EXHIBITS)}],
     "company_overview": "What the company does, segments, history [n].",
     "business_model": "How it makes money, pricing power, cost structure [n].",
     "management": "Leadership, track record, capital allocation, governance [n].",

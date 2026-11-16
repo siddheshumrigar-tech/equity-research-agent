@@ -278,6 +278,35 @@ class Charts:
         ax.set_axisbelow(True)
         return self._save(fig, name)
 
+    def scatter(self, name, points: Sequence[tuple], w, h, xlab: str, ylab: str, x_pct: bool = True,
+                y_unit: str = "x") -> Optional[str]:
+        """``points`` = [(label, x, y, kind)]; kind "subject" (brand colour), "peer" (grey) or "excluded" (hollow).
+        x as a fraction when ``x_pct``; y a multiple."""
+        pts = [(lab, x * (100 if x_pct else 1), y, kind) for lab, x, y, kind in points if x is not None and y is not None]
+        if len(pts) < 2:
+            return None
+        fig, ax = self._fig(w, h)
+        for lab, x, y, kind in pts:
+            if kind == "subject":
+                ax.scatter([x], [y], s=26, color=self.P, zorder=4)
+            elif kind == "excluded":
+                ax.scatter([x], [y], s=16, facecolors="none", edgecolors=self.G, lw=0.8, zorder=3)
+            else:
+                ax.scatter([x], [y], s=16, color=self.G, zorder=3)
+            ax.annotate(lab, (x, y), xytext=(3, 2), textcoords="offset points", fontsize=5.0,
+                        color=INK if kind == "subject" else MUTED, fontweight="bold" if kind == "subject" else "normal")
+        ax.set_xlabel(xlab, fontsize=5.6)
+        ax.set_ylabel(ylab, fontsize=5.6)
+        if x_pct:
+            ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:.0f}%"))
+        ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:.0f}{y_unit}"))
+        ax.grid(color=GRID, lw=0.4)
+        ax.set_axisbelow(True)
+        xs = [p[1] for p in pts]
+        span = (max(xs) - min(xs)) or 1
+        ax.set_xlim(min(xs) - 0.08 * span, max(xs) + 0.25 * span)  # room for the labels on the right
+        return self._save(fig, name)
+
     def peer_history(self, name, years: Sequence[str], panels: Sequence[tuple], w, h, subject: str = "Company") -> str:
         """One panel per ratio: each peer as a thin grey line, the peer median dashed, the company in brand colour.
 

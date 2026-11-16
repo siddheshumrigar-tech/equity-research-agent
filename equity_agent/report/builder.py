@@ -64,6 +64,7 @@ def write_report(path, res) -> str:
         doc.build(story)
         res.report_exhibits = list(r.ex.titles)
         res.report_layout = doc.page_layout()
+        res.report_exhibit_keys = dict(r.ex.keys)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     return str(path)

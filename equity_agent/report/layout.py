@@ -191,11 +191,26 @@ class Exhibits:
         self.theme = theme
         self.n = 0
         self.titles: List[str] = []
+        self.keys: dict = {}  # canonical chart key -> exhibit number (each chart is drawn once)
+
+    def number(self, key: Optional[str]) -> Optional[int]:
+        return self.keys.get(key) if key else None
+
+    def reference(self, key: str, what: str = ""):
+        """'See Exhibit N: title.' for a chart already drawn (``key`` must be registered)."""
+        n = self.keys[key]
+        return Paragraph(f"{what or 'See'} Exhibit {n}: {self.titles[n - 1]}.", self.theme.st["small"])
 
     def make(self, title: str, content, source: str = "Screener.in, model estimates", keep: bool = True,
-             width: Optional[float] = None):
+             width: Optional[float] = None, key: Optional[str] = None):
         """Title, content and source. ``keep``: kept on one page when under ``KEEP_MAX`` of the frame height; a
-        larger exhibit flows (its title stays with the first part, a table repeats its header)."""
+        larger exhibit flows (its title stays with the first part, a table repeats its header). ``key``: the
+        canonical chart key; a key already drawn returns a reference to that exhibit instead of a second copy."""
+        if key and key in self.keys:
+            ref = self.reference(key)
+            return ref if keep else [ref]
+        if key:
+            self.keys[key] = self.n + 1
         self.n += 1
         self.titles.append(title)
         st = self.theme.st

@@ -37,8 +37,13 @@ investor presentations, exchange filings), then industry and news sources. Then 
   forces (rating + evidence each), SWOT, PESTLE, ESG, risks (impact + mitigant),
   corporate actions, `flag_responses` for every high flag, and `sources`. Each thesis point
   may carry a one-sentence `summary` (used on page 1; otherwise `text` is used) and an
-  `exhibit` keyword (`rev_ebitda`, `margins`, `fcf`, `roe`, `wc_days`, `peers_pe`, `price`)
-  that puts a chart next to it. Sections you leave out are left out of the PDF.
+  `exhibit` chart key (`rev_ebitda`, `margins`, `fcf`, `roe`, `wc_days`, `peers_pe`, `price`,
+  `quarterly_margin`, `revenue_build`, `segment_mix`, `cc_growth`, `peer_scatter`; listed with
+  descriptions in the research pack under `narrative_rules.thesis_exhibits`) that puts a chart
+  next to it. An unknown key fails validation. A chart already shown elsewhere is not drawn
+  twice: the point prints "See Exhibit N" instead. `market_share` rows use one metric (it
+  becomes the exhibit title) and are shares of the whole market, summing to 100% or less.
+  Sections you leave out are left out of the PDF.
 * `output/<SYMBOL>_analyst_inputs.json` (optional): per-year driver overrides (e.g.
   management growth guidance), terminal growth / RONIC, a peer list, sum-of-the-parts
   segment values, segment revenue shares and catalysts.

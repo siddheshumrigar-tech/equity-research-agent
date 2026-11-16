@@ -17,7 +17,7 @@ from ..metrics import key_metrics
 from ..styles import CONTENT_W, HALF_W, MUTED, RS, c, data_table, fmt_pct, tint
 from ...analyst_inputs import source_text
 from ...ratios import annual
-from ...narrative import PESTLE, PORTER_FORCES, PORTER_LABELS, SWOT
+from ...narrative import PESTLE, PORTER_FORCES, PORTER_LABELS, SWOT, THESIS_EXHIBITS
 
 RATING_COL = {"low": "15803D", "moderate": "B45309", "high": "B91C1C"}
 SWOT_LABELS = {"strengths": "Strengths", "weaknesses": "Weaknesses", "opportunities": "Opportunities",
@@ -52,37 +52,143 @@ def _src_names(r: R, texts: List[str]) -> str:
 # --------------------------------------------------------------------------- #
 # investment thesis
 # --------------------------------------------------------------------------- #
-THESIS_EXHIBITS = ("rev_ebitda", "margins", "fcf", "roe", "wc_days", "peers_pe", "price")
+def _build(res):
+    """The analyst's revenue build, or None when there is none (top-down fallback)."""
+    rb = getattr(res.drivers, "revenue_build", None)
+    return rb if rb is not None and rb.provided else None
+
+
+def cc_vs_reported(res):
+    """(labels, constant-currency growth, reported growth) for an IT services revenue build, else None.
+
+    Constant-currency growth = segment cc growth weighted by each segment's previous-year revenue (segments without
+    a cc KPI left out); reported growth = consolidated rupee revenue growth (reported years: Screener.in; forecast:
+    the build's base case)."""
+    rb = _build(res)
+    if rb is None or rb.template != "it_services":
+        return None
+    segs = [s for s in rb.segments if "cc_growth" in s.history or "cc_growth" in s.forecast]
+    if not segs:
+        return None
+    sales = dict(zip(res.fin.years, res.fin.lines["sales"]))
+
+    def weighted(prev: dict, cc: dict):
+        tot = sum(prev.values())
+        return sum(prev[k] / tot * cc[k] for k in prev) if tot else None
+
+    labels, cc, rep = [], [], []
+    for y in rb.hist_years[1:]:
+        prev = {s.name: s.history["revenue_cr"].get(y - 1) for s in segs}
+        ccs = {s.name: s.history.get("cc_growth", {}).get(y) for s in segs}
+        if any(v is None for v in list(prev.values()) + list(ccs.values())) or not sales.get(y - 1):
+            continue
+        labels.append(f"FY{y % 100:02d}")
+        cc.append(weighted(prev, ccs))
+        rep.append(sales[y] / sales[y - 1] - 1)
+    for t, lab in enumerate(res.forecast.year_labels):
+        prev = {s.name: (s.history["revenue_cr"][rb.base_year] if t == 0 else s.revenue[t - 1]) for s in segs}
+        labels.append(lab)
+        cc.append(weighted(prev, {s.name: s.forecast["cc_growth"][t] for s in segs}))
+        rep.append(rb.growth[t])
+    return labels, cc, rep
+
+
+def _segment_shares(res):
+    """(labels, revenue shares, period) from the analyst segments, else the revenue build's base year; None if neither."""
+    ai = res.analyst
+    segs = [s for s in (ai.segments if ai is not None else []) if s.get("revenue_share")]
+    if segs:
+        return [s["name"] for s in segs], [s["revenue_share"] for s in segs], segs[0].get("period", "")
+    rb = _build(res)
+    if rb is None:
+        return None
+    vals = [s.history["revenue_cr"].get(rb.base_year) or 0 for s in rb.segments]
+    tot = sum(vals)
+    return ([s.name for s in rb.segments], [v / tot for v in vals], f"FY{rb.base_year % 100:02d}") if tot else None
 
 
 def _thesis_chart(r: R, key: str, w: float, h: float, name: str):
-    """(png path, exhibit title, source) for a thesis exhibit keyword; (None, ..) when the data is missing."""
+    """(png path, exhibit title, source) for a thesis exhibit key (``narrative.THESIS_EXHIBITS``); (None, ..) when
+    the data is missing. Titles match the section that draws the same chart, which then points back to it."""
     res = r.res
     m = key_metrics(res)
     labels, n = m["labels"], m["n_actual"]
     ch, v, f = r.charts, res.valuation, res.fin
     if key == "rev_ebitda":
         return (ch.bars_line(name, labels, m["sales"], m["ebitda_margin"], n, w, h, f"Revenue ({RS} Cr)", "EBITDA margin"),
-                "Revenue and EBITDA margin", "Screener.in, model estimates")
+                "Revenue and EBITDA margin (dark = reported, light = forecast)", "Screener.in, model estimates")
     if key == "margins":
         return (ch.lines(name, labels, [("EBITDA margin", m["ebitda_margin"]), ("Net margin", m["net_margin"])], w, h,
-                         split=n, legend_cols=2), "EBITDA and net margin", "Screener.in, model estimates")
+                         split=n, legend_cols=2), "Margin trends, reported | forecast", "Screener.in, model estimates")
+    if key == "quarterly_margin":
+        from .quarterly import last_quarters, short_quarter
+
+        q = last_quarters(f, 12)
+        if not q:
+            return None, "", ""
+        labs = [short_quarter(x) for x in q["labels"]]
+        marg = [e / s if s and e is not None else None for e, s in zip(q["ebitda"], q["sales"])]
+        return (ch.bars_line(name, labs, [s or 0 for s in q["sales"]], marg, len(labs), w, h,
+                             f"Quarterly revenue ({RS} Cr)", "EBITDA margin"),
+                f"Last {len(labs)} quarters: revenue and EBITDA margin", "Screener.in quarterly results")
+    if key == "revenue_build":
+        rb = _build(res)
+        if rb is None:
+            return None, "", ""
+        labs = [f"FY{y % 100:02d}" for y in rb.hist_years] + list(res.forecast.year_labels)
+        series = [(s.name, [s.history["revenue_cr"].get(y) or 0 for y in rb.hist_years] + list(s.revenue))
+                  for s in rb.segments]
+        return (ch.stacked(name, labs, series, w, h, pct=False), f"Revenue by segment ({RS} Cr), reported | forecast",
+                "analyst_inputs.json revenue build (sourced segment KPIs), model")
+    if key == "segment_mix":
+        sh = _segment_shares(res)
+        if sh is None:
+            return None, "", ""
+        labs, vals, period = sh
+        return (ch.donut(name, labs, vals, w, h, "Revenue"),
+                f"Segment share of revenue{' (' + period + ')' if period else ''} - analyst input",
+                "analyst_inputs.json")
+    if key == "cc_growth":
+        s = cc_vs_reported(res)
+        if s is None:
+            return None, "", ""
+        labs, cc, rep = s
+        n_hist = len(labs) - len(res.forecast.year_labels)
+        return (ch.lines(name, labs, [("Constant-currency growth", cc), (f"Reported growth ({RS})", rep)], w, h,
+                         split=n_hist, legend_cols=2),
+                "Constant-currency vs reported revenue growth",
+                "analyst_inputs.json revenue build (segment cc growth weighted by last year's revenue), Screener.in")
+    if key == "peer_scatter" and res.peers is not None:
+        from ...peers import subject_snapshot
+
+        pm = v.peer_multiple
+        short = lambda s: s.replace(" Ltd", "").replace(" Limited", "")[:26]
+        subj = subject_snapshot(f)
+        pts = [(short(subj.name), subj.sales_growth_3y, subj.ev_ebitda, "subject")]
+        for p in res.peers.peers:
+            if p.ev_ebitda is None or not 0 < p.ev_ebitda < 100:
+                continue
+            kind = "peer" if pm is None or p.symbol in pm.kept else "excluded"
+            pts.append((short(p.name), p.sales_growth_3y, p.ev_ebitda, kind))
+        path = ch.scatter(name, pts, w, h, "Revenue growth, 3-year CAGR", "EV/EBITDA")
+        return (path, "Peer valuation: EV/EBITDA vs 3-year revenue growth",
+                "Screener.in peer pages; hollow = left out of the trimmed peer median")
     if key == "fcf":
         fc = res.forecast
         cfo = list(f.lines["cfo"]) + list(fc.lines["cfo"])
         capex = list(f.lines["capex"]) + list(fc.lines["capex"])
         return (ch.grouped_bars(name, labels, [("Cash from operations", cfo),
                                                ("CFO - capex", [a - b for a, b in zip(cfo, capex)])], w, h, n_actual=n),
-                f"Cash generation ({RS} Cr)", "Screener.in cash flow, model estimates")
+                f"Cash generation ({RS} Cr)", "Screener.in cash flow, model estimates")  # drawn in the story first
     if key == "roe":
         return (ch.lines(name, labels, [("ROE", m["roe"]), ("ROCE (pre-tax)", m["roce"])], w, h, split=n, legend_cols=2,
-                         hlines=[(v.wacc, f"WACC {v.wacc:.1%}")]), "Returns vs the cost of capital",
+                         hlines=[(v.wacc, f"WACC {v.wacc:.1%}")]), "Return on equity and capital vs WACC",
                 "Screener.in, model")
     if key == "wc_days":
         rt = annual(res)
         dso, dio, dpo = (rt[k][:f.n] for k in ("dso", "dio", "dpo"))
         return (ch.lines(name, f.year_labels, [("Receivable days", dso), ("Inventory days", dio), ("Payable days", dpo)],
-                         w, h, pct=False, legend_cols=3), "Working-capital days (reported)", "Screener.in")
+                         w, h, pct=False, legend_cols=3), "Working-capital days (reported balances)", "Screener.in")
     if key == "peers_pe" and res.peers is not None:
         from ...peers import subject_snapshot
 
@@ -107,14 +213,16 @@ def thesis(r: R, num: int) -> list:
         body = _paras(r, tp["text"])
         key = str(tp.get("exhibit") or "").strip()
         p = None
-        if key in THESIS_EXHIBITS:
+        if r.ex.number(key):  # already drawn (story in charts): point to it instead of a second copy
+            body.append(r.ex.reference(key))
+        elif key in THESIS_EXHIBITS:
             wc, hc = HALF_W * 0.92, 140
             p, ex_title, src = _thesis_chart(r, key, wc, hc, f"thesis_{k}")
         if p and len(str(tp["text"])) <= 900:
-            chart = r.ex.make(ex_title, r.img(p, wc, hc), src)
+            chart = r.ex.make(ex_title, r.img(p, wc, hc), src, key=key)
             out.append(KeepTogether([title, pair(body, chart, w_left=0.52)]))
         elif p:  # long text: full width, chart below (a table cell cannot split across pages)
-            out += [title] + body + [r.ex.make(ex_title, r.img(p, wc, hc), src)]
+            out += [title] + body + [r.ex.make(ex_title, r.img(p, wc, hc), src, key=key)]
         else:
             out.append(KeepTogether([title] + body))
         out.append(Spacer(1, 3))
@@ -160,7 +268,8 @@ def company_overview(r: R, num: int) -> list:
         if p:
             side.append(r.ex.make(f"Segment share of {lab if lab == 'EBIT' else lab.lower()}"
                                   f"{' (' + period + ')' if period else ''} - analyst input",
-                                  r.img(p, HALF_W, 112), _segment_sources(segs)))
+                                  r.img(p, HALF_W, 112), _segment_sources(segs),
+                                  key="segment_mix" if key == "revenue_share" else "segment_ebit_mix"))
     if len(side) == 2:
         out.append(pair(side[0], side[1]))
     else:
@@ -209,22 +318,27 @@ def _market_share(r: R):
     ms = [x for x in (r.nar.get("market_share") or []) if isinstance(x, dict) and x.get("share") is not None]
     if not ms:
         return None
+    """One exhibit: the metric (common to every row, checked by the validator) in the title, each company's share
+    with its citation, the company in bold and the rest of the market as the last row."""
     f = r.res.fin
     first = f.name.split()[0].lower()
-    hi = next((i for i, x in enumerate(ms) if str(x.get("company", "")).lower().startswith(first)
-               or str(x.get("company", "")).upper() == f.symbol), -1)
-    rows = [[r.P("Company", "thl"), r.P("Share", "th"), r.P("Measure", "thl")]]
+    is_self = lambda x: (str(x.get("company", "")).lower().startswith(first)
+                         or str(x.get("company", "")).upper() == f.symbol)
+    metric = str(ms[0].get("metric", "")).strip()
+    rows = [[r.P("Company", "thl"), r.P("Share", "th"), r.P("Source", "thl")]]
     for x in ms:
-        rows.append([r.P(r.N(str(x["company"])), "tdl"), r.P(fmt_pct(x["share"], 1), "td"),
-                     r.P(r.N(str(x.get("metric", ""))) + _cites(r, x.get("source_ids")), "small")])
-    t = data_table(r.theme, rows, [HALF_W * 0.38, HALF_W * 0.16, HALF_W * 0.46])
-    h = 30 + 15 * len(ms)
-    p = r.charts.peer_bars("mkt_share", [str(x["company"])[:26] for x in ms], [x["share"] for x in ms], hi, None,
-                           HALF_W, h, unit="pct")
+        b = is_self(x)
+        name = r.N(str(x["company"]))
+        rows.append([r.P(f"<b>{name}</b>" if b else name, "tdl"), r.P(fmt_pct(x["share"], 1), "tdb" if b else "td"),
+                     r.P(_cites(r, x.get("source_ids")).strip() or "n/a", "small")])
+    rest = 1 - sum(float(x["share"]) for x in ms)
+    if rest > 0.0005:
+        rows.append([r.P("Rest of market", "tdl"), r.P(fmt_pct(rest, 1), "td"), r.P("1 - listed shares", "small")])
+    t = data_table(r.theme, rows, [CONTENT_W * 0.45, CONTENT_W * 0.15, CONTENT_W * 0.40])
     ids = sorted({int(i) for x in ms for i in (x.get("source_ids") or []) if str(i).isdigit()})
     titles = {s["id"]: s.get("title", "") for s in r.nar.sources}
     src = "; ".join(f"[{i}] {titles.get(i, '')}" for i in ids) or "Analyst narrative"
-    return pair(r.ex.make("Market share", t, src), r.ex.make("Market share by company", r.img(p, HALF_W, h), src))
+    return r.ex.make(f"Market share: {r.N(metric)}", t, src)
 
 
 def industry(r: R, num: int) -> list:
@@ -367,4 +481,4 @@ def corporate_actions(r: R, num: int) -> list:
 
 
 __all__ = ["thesis", "company_overview", "industry", "pestle_esg", "risks_catalysts", "corporate_actions",
-           "catalyst_date", "THESIS_EXHIBITS"]
+           "catalyst_date", "THESIS_EXHIBITS", "cc_vs_reported"]

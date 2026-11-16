@@ -11,7 +11,7 @@ import json
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 from .analyst_inputs import AnalystInputs, load_analyst_inputs
 from .brand import Palette, get_brand
@@ -51,6 +51,7 @@ class RunResult:
     warnings: List[str] = field(default_factory=list)
     report_exhibits: List[str] = field(default_factory=list)
     report_layout: List[dict] = field(default_factory=list)  # per PDF page: template, fill (0-1), last flowable
+    report_exhibit_keys: Dict[str, int] = field(default_factory=dict)  # canonical chart key -> exhibit number
 
     @property
     def is_final(self) -> bool:

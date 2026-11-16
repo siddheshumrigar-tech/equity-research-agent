@@ -22,7 +22,7 @@ def story_in_charts(r: R, num: int) -> list:
     p1 = ch.bars_line("story_rev", labels, m["sales"], m["sales_growth"], n, HALF_W, CH_H, f"Revenue ({RS} Cr)",
                       "Revenue growth (YoY)")
     e1 = r.ex.make("Revenue and year-on-year growth", r.img(p1, HALF_W, CH_H),
-                   "Screener.in, model estimates. Dark = reported, light = forecast.")
+                   "Screener.in, model estimates. Dark = reported, light = forecast.", key="rev_growth")
 
     # 2. quarterly revenue and EBITDA margin
     q = last_quarters(f, 12)
@@ -34,13 +34,13 @@ def story_in_charts(r: R, num: int) -> list:
     else:
         p2 = None
     e2 = r.ex.make(f"Last {len(q['labels']) if q else 0} quarters: revenue and EBITDA margin", r.img(p2, HALF_W, CH_H),
-                   "Screener.in quarterly results")
+                   "Screener.in quarterly results", key="quarterly_margin" if p2 else None)
 
     # 3. returns vs cost of capital
     p3 = ch.lines("story_returns", labels, [("ROE", m["roe"]), ("ROCE (pre-tax)", m["roce"])], HALF_W, CH_H, split=n,
                   legend_cols=2, hlines=[(v.wacc, f"WACC {v.wacc:.1%}")])
     e3 = r.ex.make("Return on equity and capital vs WACC", r.img(p3, HALF_W, CH_H),
-                   "Screener.in, model; averages of opening and closing balances")
+                   "Screener.in, model; averages of opening and closing balances", key="roe")
 
     # 4. cash generation
     cfo = list(f.lines["cfo"]) + list(fc.lines["cfo"])
@@ -48,7 +48,8 @@ def story_in_charts(r: R, num: int) -> list:
     fcf = [a - b for a, b in zip(cfo, capex)]
     p4 = ch.grouped_bars("story_cash", labels, [("Cash from operations", cfo), ("Free cash flow (CFO - capex)", fcf)],
                          HALF_W, CH_H, n_actual=n)
-    e4 = r.ex.make(f"Cash generation ({RS} Cr)", r.img(p4, HALF_W, CH_H), "Screener.in cash flow, model estimates")
+    e4 = r.ex.make(f"Cash generation ({RS} Cr)", r.img(p4, HALF_W, CH_H), "Screener.in cash flow, model estimates",
+                   key="fcf")
 
     # 5. valuation history
     if v.pe_history and v.pe_median:

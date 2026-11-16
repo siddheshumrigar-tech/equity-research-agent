@@ -11,7 +11,7 @@ from pathlib import Path
 
 from .analyst_inputs import SCHEMA_EXAMPLE as ANALYST_SCHEMA
 from .checks import high_flags
-from .narrative import SCHEMA_EXAMPLE as NARRATIVE_SCHEMA
+from .narrative import SCHEMA_EXAMPLE as NARRATIVE_SCHEMA, THESIS_EXHIBITS
 from .narrative import build_tokens
 
 WRITING_RULES = [
@@ -109,6 +109,11 @@ def build_research_pack(res) -> dict:
         "technicals": res.technicals.to_dict() if res.technicals else None,
         "tokens": build_tokens(res),
         "narrative_schema": NARRATIVE_SCHEMA,
+        "narrative_rules": {
+            "thesis_exhibits": THESIS_EXHIBITS,
+            "market_share": "One metric for every row (it becomes the exhibit title); shares of the whole market, "
+                            "summing to 100% or less (the rest is shown as 'Rest of market').",
+        },
         "analyst_inputs_schema": ANALYST_SCHEMA,
         "analyst_inputs_applied": res.analyst.entries() if res.analyst else [],
         "revenue_build": _revenue_build(res),

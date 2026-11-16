@@ -1,6 +1,9 @@
 """Assumptions, analyst inputs, data notes, sources and disclosures."""
 from __future__ import annotations
 
+from typing import List
+from xml.sax.saxutils import escape
+
 from reportlab.platypus import Paragraph, Spacer
 
 from ..common import R
@@ -38,18 +41,34 @@ def assumptions(r: R, num: int) -> list:
                          "anchors), analyst_inputs.json. Base / bull / bear of revenue growth and EBITDA margin are "
                          "the long-run anchors."))
     ai = res.analyst
-    if ai is not None and ai.entries():
-        rows = [[r.P("Analyst input", "thl"), r.P("Value", "th"), r.P("Model value", "th"), r.P("Rationale and source", "thl")]]
-        for e in ai.entries():
+    ents = [e for e in (ai.entries() if ai is not None else []) if e["changes_model"]]
+    if ents:
+        # only inputs that change a number (segment shares and catalysts are shown where they are used); short
+        # sources here, the full references with URLs on the Sources page
+        rows = [[r.P("Analyst input", "thl"), r.P("Value", "th"), r.P("Model value", "th"), r.P("Unit", "thl"),
+                 r.P("Rationale", "thl"), r.P("Source", "thl")]]
+        for e in ents:
             val = e["value"]
             vs = fmt_pct(val) if isinstance(val, float) and abs(val) < 5 else (f"{val:,.0f}" if isinstance(val, float) else str(val))
             mv = fmt_pct(e["model"]) if isinstance(e["model"], float) and abs(e["model"]) < 5 else (
                 f"{e['model']:,.1f}" if isinstance(e["model"], float) else "")
-            rows.append([r.P(e["item"], "tdl"), r.P(vs, "td"), r.P(mv, "td"),
-                         r.P(f"{e['rationale']} - {e['source']}", "small")])
-        out.append(r.ex.make("Analyst inputs applied (each with its source)",
-                             data_table(r.theme, rows, [w * 0.24, w * 0.12, w * 0.12, w * 0.52]), "analyst_inputs.json"))
+            rows.append([r.P(e["item"], "tdl"), r.P(vs, "td"), r.P(mv, "td"), r.P(e.get("unit", ""), "small"),
+                         r.P(e["rationale"], "small"), r.P(e["source_short"], "small")])
+        out.append(r.ex.make("Analyst inputs that change the model",
+                             data_table(r.theme, rows, [w * 0.22, w * 0.15, w * 0.09, w * 0.1, w * 0.24, w * 0.2]),
+                             "analyst_inputs.json; full references on the Sources page. Model value = the model's "
+                             "own figure before the input."))
     return out
+
+
+def analyst_sources(res) -> List[str]:
+    """Unique full references (title, type, date, URL or document) of every analyst input, in order of use."""
+    ai = res.analyst
+    seen: List[str] = []
+    for e in (ai.entries() if ai is not None else []):
+        if e["source"] and e["source"] not in seen:
+            seen.append(e["source"])
+    return seen
 
 
 def data_notes(r: R, num: int) -> list:
@@ -77,6 +96,11 @@ def data_notes(r: R, num: int) -> list:
             ref = s.get("url") or s.get("document") or ""
             out.append(Paragraph(f"[{s['id']}] {s.get('title', '')} ({s.get('type', '')}, {s.get('date', '')}). {ref}",
                                  st["small"]))
+    srcs = analyst_sources(res)
+    if srcs:
+        out.append(Paragraph("Analyst input sources (analyst_inputs.json)", st["h2"]))
+        for s in srcs:
+            out.append(Paragraph(escape(s), left))
     out.append(Paragraph("Methodology", st["h2"]))
     meth = [
         "Forecast: 3-statement model. FY1 revenue = year to date + last year's remaining quarters x (1 + year-to-date "
