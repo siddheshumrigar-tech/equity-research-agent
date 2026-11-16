@@ -11,10 +11,9 @@ locations, the decisions agreed with the user, the success criteria and the full
 * Repository: `d:\Antigravity 2.0\Equity Research Agent\equity-research-agent`. The workspace root is the parent folder,
   so use absolute paths.
 * v1 (16 tasks, 136 tests) is committed and pushed on `main`, HEAD `0f36110` ("fix: one ratio definition shared by the
-  PDF and the Excel model"). The working tree was clean before this handoff and the plan file were written; those two
-  files are the only uncommitted changes.
-* v2 has not started. **Next: Session 1 (Tasks 1-3).** Task 1 creates `feature/institutional-v2` from `main` and makes
-  its first commit with these two files.
+  PDF and the Excel model").
+* **Next: Session 2 (Tasks 4-5), Quarterly sheet and FY1 anchor, then driver paths to long-run anchors, on
+  `feature/institutional-v2` (HEAD `970b2eb` after Session 1).**
 * The user approved the plan and asked for every task to be done, taking the plan's recommended option at each
   decision. The aim is a report an institutional investment committee can use as decision support.
 
@@ -24,9 +23,9 @@ Update this table after every task (status, commit hash, one line on what change
 
 | # | Task | Status | Commit | Notes |
 |---|---|---|---|---|
-| 1 | Branch, TCS and RELIANCE fixtures, results snapshot | not started | | |
-| 2 | Exact tax, minority, attributable profit, exceptional and adjusted figures | not started | | |
-| 3 | One market snapshot (price, date, 52-week range) and consistent tokens | not started | | |
+| 1 | Branch, TCS and RELIANCE fixtures, results snapshot | done | `6b1cb26` | Branch off `0f36110` (plan commit `d39a52d`). Fixtures copied from `cache/` incl. RELIANCE `website.html` (brand colour). `tests/fixtures/baseline_snapshot.json` (offline, no analyst inputs): TCS 3,108 BUY, RELIANCE 794 SELL, TATATECH 501 SELL, ASIANPAINT 1,373 SELL. 146 tests. No git identity is configured; commits pass the repo's existing author with `git -c user.name=... -c user.email=...`. |
+| 2 | Exact tax, minority, attributable profit, exceptional and adjusted figures | done | `b8fe2ea` | `net_profit` stays PAT (before minorities); new lines `minority_share` (Screener sign), `profit_attributable`, `exceptional_items_at`, `adjusted_pat`, forecast `eps` / `eps_adj`. EPS, P/E history and NTM EPS, dividends and reserves use attributable profit; forecast minority interest accrues the minority share (balance sheet still balances). Tax driver = (adj. PBT - adj. PAT) / adj. PBT. Missing "Minority share" alone is normal (no minorities), no warning. Offline effect: RELIANCE minorities 15.6% of PAT, P/E value 1,690 -> 1,443, target 794 -> 731; TCS 3,108 -> 3,100; others within 1%. 153 tests. |
+| 3 | One market snapshot (price, date, 52-week range) and consistent tokens | done | `970b2eb` | `market_data.MarketSnapshot` on `RunResult.snapshot`; `apply_snapshot` re-prices `fin` (shares kept) so valuation, tables and Excel share one price. 52-week range: unadjusted yfinance daily highs / lows (new cache fields), else Screener High / Low, widened to contain the price; technicals take price, date and range from it. `PRICE_DATE_LAG` (MEDIUM, `checks.price_lag_days` = 3). Sidebar "Price date" row; Cover price date and 52-week rows; dashboard price label carries the date. WACC and Ke at 1 decimal in tokens and the WACC table; `roe` token was already the latest-FY ratio; `Valuation.pe_median` and summary `median_pe` removed; summary adds `price_date`, `price_source`, `high_52w`, `low_52w`. Fixture numbers unchanged (Screener price is the newer one); TCS 52-week now 3,350 / 1,976 everywhere (technical page showed 3,187 / 1,961). 162 tests. |
 | 4 | Quarterly sheet and FY1 anchored on reported quarters | not started | | |
 | 5 | Driver paths to long-run anchors; Drivers history as formulas | not started | | |
 | 6 | Capex = maintenance + growth, depreciation cap, CWIP ratio, fade reinvestment | not started | | |
@@ -56,7 +55,7 @@ updates the tracker, marks the session done here and stops. The next session is 
 
 | Session | Tasks | Size | Notes | Done |
 |---|---|---|---|---|
-| 1 | 1, 2, 3 | medium | Fixtures, exact tax / minority / EPS, one market snapshot | |
+| 1 | 1, 2, 3 | medium | Fixtures, exact tax / minority / EPS, one market snapshot | done |
 | 2 | 4, 5 | medium-large | Both reshape the forecast drivers (FY1 anchor, paths to anchors) | |
 | 3 | 6, 7 | large | Reinvestment and schedules; balance sheet must still balance | |
 | 4 | 8, 9 | medium | Valuation date, partial P/E reversion, trimmed peers | |
@@ -122,7 +121,14 @@ updates the tracker, marks the session done here and stops. The next session is 
 
 ## Open issues
 
-* None yet.
+* Fixture market caches (11-12 Nov) have no unadjusted daily close / high / low, so offline runs use Screener's High
+  / Low and dividend-adjusted closes for technicals (with a warning). Online runs refresh any cache without
+  `price_close_unadj`, including once under `--render`; Task 23 picks this up.
+* `PRICE_DATE_LAG` uses the valuation date (today), so fixture runs show it once today is more than 3 trading days
+  after 11-12 Nov 2026. Tests that assert flags pass a fixed date. Exchange holidays are not modelled.
+* Screener's quarterly table has no minority split: the PDF quarterly table shows exact tax (PBT - PAT) and PAT, and
+  EPS on attributable profit. Task 4 decides the Quarterly sheet.
+* Forecast minority interest now accrues the minority share with no minority dividends; Task 7 builds the schedule.
 
 ## v1 summary (for the before/after table)
 
