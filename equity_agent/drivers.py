@@ -61,6 +61,7 @@ class Override:
     """A sourced analyst value for one forecast year (index 0 = first forecast year)."""
     value: float
     source: str
+    kind: str = "analyst"  # "analyst" (driver override) or "build" (revenue build, linked to its Excel sheet)
 
 
 @dataclass
@@ -93,6 +94,7 @@ class Drivers:
     # "payments": new leases = % of revenue, principal repaid = % of opening liabilities; "revenue": lease liabilities
     # grow with revenue (principal repaid not reported)
     lease_basis: str = "payments"
+    revenue_build: object = None  # revenue_build.RevenueBuild (provided or the top-down fallback)
 
     def value(self, key: str, scenario: str = "base", t: Optional[int] = None) -> float:
         """Driver value; with ``t`` (forecast year index) the per-year value incl. glide and overrides."""

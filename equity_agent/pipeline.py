@@ -23,6 +23,7 @@ from .financials import CompanyFinancials, build_financials
 from .market_data import MarketData, MarketSnapshot, apply_snapshot, build_snapshot, fetch_market_data
 from .model_engine import Forecast, run_forecast
 from .peers import PeerSet, get_peers
+from .revenue_build import apply_build, build_revenue
 from .screener_client import ScreenerClient
 from .technicals import Technicals, compute_technicals
 from .valuation import Valuation, compute_valuation, load_market_config  # noqa: F401
@@ -81,6 +82,8 @@ def analyse(symbol: str, cache_dir: str | Path = "cache", offline: bool = False,
     labels = [f"FY{(fin.years[-1] + i) % 100:02d}E" for i in range(1, n_years + 1)]
     if analyst is not None:
         analyst.apply(drivers, labels)
+    rb = build_revenue(fin, analyst.revenue_build if analyst is not None else None, labels, fy1_anchor=drivers.fy1)
+    apply_build(drivers, rb)  # the build (when given) replaces the revenue-growth path
     forecast = run_forecast(fin, drivers, "base", n_years)
     md = fetch_market_data(fin.symbol, cfg, cache_dir=client.cache_dir, offline=offline, refresh=refresh,
                            ttl_seconds=ttl)
@@ -91,7 +94,7 @@ def analyse(symbol: str, cache_dir: str | Path = "cache", offline: bool = False,
                                high_52=snap.high_52, low_52=snap.low_52) if snap.closes else None)
     flags = run_checks(fin, drivers, val, md, cfg, peers=peers, snapshot=snap)
     palette = get_brand(fin.symbol, fin.logo_url, fin.website, client)
-    warnings = (list(fin.warnings) + list(drivers.notes) + list(md.warnings) + list(snap.warnings) + list(val.warnings)
+    warnings = (list(fin.warnings) + list(rb.warnings) + list(drivers.notes) + list(md.warnings) + list(snap.warnings) + list(val.warnings)
                 + peer_warn
                 + (list(peers.warnings) if peers else []))
     return RunResult(fin=fin, drivers=drivers, forecast=forecast, valuation=val, palette=palette, market=md, cfg=cfg,
@@ -196,6 +199,7 @@ def summary_dict(res: RunResult) -> dict:
                               "terminal_growth": round(sv.terminal_growth, 4)} for s, sv in v.scenarios.items()},
             "probability_weighted_value": _r(v.prob_weighted_value, 2),
         },
+        "revenue_build": res.drivers.revenue_build.to_dict() if res.drivers.revenue_build is not None else None,
         "flags": [fl.to_dict() for fl in res.flags],
         "high_flags_unanswered": [fl.code for fl in high_flags(res.flags)
                                   if not (res.narrative and fl.code in getattr(res.narrative, "flag_responses", {}))],

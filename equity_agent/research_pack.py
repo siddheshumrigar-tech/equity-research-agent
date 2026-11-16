@@ -43,6 +43,24 @@ def _round(x, d=4):
     return x
 
 
+def _revenue_build(res) -> dict:
+    """Which revenue-build template applies and the KPIs the host agent must source for it."""
+    from .revenue_build import BASE_YEAR_TOLERANCE, FY1_LINT, MIN_HISTORY, REGISTRY, template_info
+
+    rb = res.drivers.revenue_build
+    detected = rb.detected if rb is not None else "generic"
+    return {"provided": bool(rb and rb.provided), "template_used": rb.template if rb is not None else "generic",
+            "detected_template": detected, "required_kpis": template_info(detected)["kpis"],
+            "rules": [f"Give at least {MIN_HISTORY} reported years of history (including the last reported year) and "
+                      "a value for every forecast year; every KPI needs a source.",
+                      f"Segment revenue must add up to reported revenue in the last reported year within "
+                      f"{BASE_YEAR_TOLERANCE:.0%}; the gap is shown as a reconciling line.",
+                      f"The build replaces top-down growth in every year; a lint note appears when its FY1 revenue "
+                      f"differs from the quarter-based estimate by more than {FY1_LINT:.0%}."],
+            "templates": [template_info(k) for k in REGISTRY],
+            "status": rb.to_dict() if rb is not None else None}
+
+
 def build_research_pack(res) -> dict:
     from .pipeline import summary_dict
 
@@ -93,6 +111,7 @@ def build_research_pack(res) -> dict:
         "narrative_schema": NARRATIVE_SCHEMA,
         "analyst_inputs_schema": ANALYST_SCHEMA,
         "analyst_inputs_applied": res.analyst.entries() if res.analyst else [],
+        "revenue_build": _revenue_build(res),
     }
     return _round(pack)
 

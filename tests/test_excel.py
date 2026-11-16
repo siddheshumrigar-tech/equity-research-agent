@@ -8,7 +8,8 @@ import recalc
 from equity_agent.dashboard import CHART_ANCHORS
 from equity_agent.excel_writer import DCF_ROWS
 
-EXPECTED_SHEETS = ["Cover Page", "Dashboard", "Drivers", "Analyst Inputs", "Cost Breakdown", "Income Statement",
+EXPECTED_SHEETS = ["Cover Page", "Dashboard", "Drivers", "Analyst Inputs", "Cost Breakdown", "Revenue Build",
+                   "Income Statement",
                    "Quarterly", "PP&E Schedule", "Working Capital", "Cash Flow", "Balance Sheet", "Schedules",
                    "CAPM & WACC", "DCF Valuation",
                    "Valuation Summary", "Peers", "Scenarios", "Checks", "Dashboard_Calc"]

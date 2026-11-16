@@ -42,6 +42,14 @@ investor presentations, exchange filings), then industry and news sources. Then 
 * `output/<SYMBOL>_analyst_inputs.json` (optional): per-year driver overrides (e.g.
   management growth guidance), terminal growth / RONIC, a peer list, sum-of-the-parts
   segment values, segment revenue shares and catalysts.
+* `revenue_build` in the same file (recommended): a bottom-up revenue forecast on the
+  sector template named in the research pack (`revenue_build.detected_template`,
+  `required_kpis`). Consumer: per segment `revenue_cr` history plus `volume_growth` and
+  `price_mix_growth` history and forecasts; growth = (1 + volume)(1 + price/mix) - 1. Each
+  KPI needs a `source`, at least 3 reported years (including the last one) and a value for
+  every forecast year; segments must add up to reported revenue in the last reported year
+  within 2%. The build replaces top-down growth (do not also override `sales_growth`).
+  Without it the report says "Revenue build not provided; top-down growth used".
 
 Writing rules (enforced or linted by `--render`):
 

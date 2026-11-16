@@ -44,6 +44,8 @@ S_VAL, S_PEERS, S_SCEN, S_AI = "Valuation Summary", "Peers", "Scenarios", "Analy
 S_Q = "Quarterly"
 S_SCH = "Schedules"
 S_CHK = "Checks"
+S_RB = "Revenue Build"
+BUILD_FILL = "E2EFDA"  # Drivers cells that link to the revenue build
 
 F_NUM = '#,##0;(#,##0);0'
 F_NUM1 = '#,##0.0;(#,##0.0);0.0'
@@ -270,6 +272,24 @@ def build_layouts(ctx: Ctx):
     ctx.rows[S_BS] = _layout(BS_KEYS)
     ctx.rows[S_SCH] = _layout(SCH_KEYS)
     ctx.rows[S_CB] = _layout(_cb_keys(ctx.fin))
+    if rb_provided(ctx):
+        ctx.rows[S_RB] = _layout(_rb_keys(ctx.drivers.revenue_build))
+
+
+def rb_provided(ctx: Ctx) -> bool:
+    rb = ctx.drivers.revenue_build
+    return rb is not None and rb.provided
+
+
+def _rb_keys(rb) -> List:
+    keys: List = [("h_seg",)]
+    for j, s in enumerate(rb.segments):
+        keys += [(f"s{j}_head",), f"s{j}_rev", f"s{j}_growth"]
+        keys += [f"s{j}_{k.key}" for k in rb.tpl.kpis if k.key != "revenue_cr"]
+        keys += [f"s{j}_share", None]
+    keys += [("h_total",), "seg_total", "reported", "recon", "recon_pct", "cons", "cons_growth", None,
+             ("h_scen",), "offset", "scen_rev", "scen_growth", None, ("h_check",), "gap", "fy1_q"]
+    return keys
 
 
 # --------------------------------------------------------------------------- #
@@ -369,7 +389,9 @@ def write_drivers(wb, ctx: Ctx):
                 col = YEAR_COL0 + t
                 ov = ctx.drivers.overrides.get(key, {}).get(t)
                 p = ctx.drivers.paths.get(key)
-                if ov is not None:
+                if ov is not None and ov.kind == "build":  # base-case growth of the Revenue Build + scenario offset
+                    f = f"={q(S_RB)}!{ctx.col(n + t)}{ctx.r(S_RB, 'cons_growth')}+($F${r}-$C${r})"
+                elif ov is not None:
                     f = f"={ov.value}+($F${r}-$C${r})"
                 elif p is not None and t == 0:
                     v_ref, s_ref = (f"$C${arow[x]}" for x in path_cells[key])
@@ -387,7 +409,10 @@ def write_drivers(wb, ctx: Ctx):
                     f = f"=$F${r}"
                 c = ws.cell(r, col, f)
                 c.number_format = fmt
-                if ov is not None:
+                if ov is not None and ov.kind == "build":
+                    c.fill = _fill(BUILD_FILL)
+                    c.comment = Comment(f"{ov.source}: base-case growth + scenario offset", "equity-research-agent")
+                elif ov is not None:
                     c.fill = _fill(OVERRIDE_FILL)
                     c.font = Font(bold=True, color="C55A11")
                     c.comment = Comment(f"Analyst input: {ov.value}\nSource: {ov.source}", "equity-research-agent")
@@ -399,7 +424,10 @@ def write_drivers(wb, ctx: Ctx):
             basis += (f"; {p.basis}" + (f" ({S_Q} sheet), bull / bear offset on the unreported part only"
                                         if ctx.drivers.fy1 is not None else "")
                       + "; straight line to the anchor (rows below)")
-        if key in ctx.drivers.overrides:
+        ovs = ctx.drivers.overrides.get(key, {})
+        if any(o.kind == "build" for o in ovs.values()):
+            basis += f"; every forecast year from the {S_RB} sheet (green cells), which replaces the path"
+        elif ovs:
             basis += "; analyst override in orange cells"
         ws.cell(r, basis_col, basis).font = Font(size=9, color=GREY)
 
@@ -747,6 +775,122 @@ def _driver_inputs(ctx: Ctx) -> list:
 # --------------------------------------------------------------------------- #
 # Income statement
 # --------------------------------------------------------------------------- #
+def write_revenue_build(wb, ctx: Ctx):
+    """Segment revenue from sourced KPIs (template formula), reconciled to reported revenue in the base year; the
+    active-scenario revenue row feeds the Income Statement. Without a build: a note on the top-down fallback."""
+    from .revenue_build import BASE_YEAR_TOLERANCE, FALLBACK_WARNING, FY1_LINT, REGISTRY
+
+    ws = wb.create_sheet(S_RB)
+    pal, fin, n = ctx.palette, ctx.fin, ctx.n_act
+    rb = ctx.drivers.revenue_build
+    if not rb_provided(ctx):
+        detected = REGISTRY[rb.detected if rb is not None else "generic"]
+        _title(ws, f"{fin.name} - Revenue build", f"{FALLBACK_WARNING}: revenue growth follows the Drivers path.", pal)
+        ws.column_dimensions["A"].width = 110
+        lines = [f"Template for this company ({fin.sector} / {fin.industry}): {detected.label}. {detected.description}."]
+        if detected.builds:
+            lines.append(f"Formula: {detected.formula_text}. KPIs per segment (each sourced, >= 3 reported years plus "
+                         f"every forecast year): " + ", ".join(k.label for k in detected.kpis) + ".")
+        lines.append("Supply analyst_inputs.revenue_build to replace the top-down path (see the research pack).")
+        for j, text in enumerate(lines, 4):
+            ws.cell(j, 1, text)
+        ws.sheet_view.showGridLines = False
+        return
+    tpl, R, c = rb.tpl, ctx.rows[S_RB], ctx.col
+    _title(ws, f"{fin.name} - Revenue build ({tpl.label.lower()} template)",
+           f"Per segment: {tpl.formula_text}. Blue = reported inputs, orange = sourced forecast inputs. The active-"
+           "scenario revenue row feeds the Income Statement.", pal)
+    _period_header(ws, ctx)
+    col_of = {y: i for i, y in enumerate(fin.years)}
+    base_i = col_of[rb.base_year]
+    nf = len(ctx.forecast.years)
+    fc_cols = range(n, n + nf)
+    hist_cols = [col_of[y] for y in rb.hist_years]
+    width = ctx.n_all
+
+    def put(key, i, v, fmt=F_NUM, bold=False, fill=None):
+        cell = _put(ws, R[key], 2 + i, v, fmt, bold=bold)
+        if fill:
+            cell.fill = _fill(fill)
+        return cell
+
+    def label(key, text, bold=False, note=None):
+        a = ws.cell(R[key], 1, text)
+        a.font = Font(bold=bold)
+        if note:
+            a.comment = Comment(note, "equity-research-agent")
+
+    _section(ws, R["h_seg"], f"Segment build: {tpl.formula_text}", pal, width)
+    for j, s in enumerate(rb.segments):
+        k = lambda key: f"s{j}_{key}"
+        ws.cell(R[k("head")], 1, s.name).font = Font(bold=True, color=pal.dark)
+        rev, gr = R[k("rev")], R[k("growth")]
+        label(k("rev"), "  Revenue (₹ Cr)", True, f"Source: {s.sources['revenue_cr']}")
+        label(k("growth"), "  Revenue growth %")
+        hist = s.history["revenue_cr"]
+        for y, v in hist.items():
+            i = col_of[y]
+            put(k("rev"), i, v, bold=True)
+            if y - 1 in hist:
+                put(k("growth"), i, f"={c(i)}{rev}/{c(i - 1)}{rev}-1", F_PCT)
+        for kpi in tpl.kpis:
+            if kpi.key == "revenue_cr":
+                continue
+            label(k(kpi.key), f"  {kpi.label}" + (" %" if kpi.unit == "pct" else ""),
+                  note=f"Source: {s.sources[kpi.key]}")
+            fmt = F_PCT if kpi.unit == "pct" else F_NUM
+            for y, v in s.history[kpi.key].items():
+                put(k(kpi.key), col_of[y], v, fmt)
+            for t, v in enumerate(s.forecast.get(kpi.key, [])):
+                put(k(kpi.key), n + t, v, fmt, fill=OVERRIDE_FILL)
+        cells = lambda i: {kpi.key: f"{c(i)}{R[k(kpi.key)]}" for kpi in tpl.kpis if kpi.key != "revenue_cr"}
+        for i in fc_cols:
+            put(k("growth"), i, "=" + tpl.excel_growth(cells(i)), F_PCT)
+            put(k("rev"), i, f"={c(i - 1)}{rev}*(1+{c(i)}{gr})", bold=True)
+        label(k("share"), "  Share of segment total")
+        for i in hist_cols + list(fc_cols):
+            put(k("share"), i, f"={c(i)}{rev}/{c(i)}{R['seg_total']}", F_PCT)
+
+    _section(ws, R["h_total"], "Reconciliation to reported revenue", pal, width)
+    label("seg_total", "Segment total (₹ Cr)", True)
+    label("reported", "Reported revenue (Income Statement)")
+    label("recon", "Reconciling item (reported - segments; forecast at the base-year share)")
+    label("recon_pct", "  Reconciling item, % of segment total")
+    label("cons", "Revenue, base case (₹ Cr)", True)
+    label("cons_growth", "  Revenue growth, base case (Drivers, green cells)")
+    rr = f"${c(base_i)}${R['recon_pct']}"
+    for i in hist_cols + list(fc_cols):
+        put("seg_total", i, "=" + "+".join(f"{c(i)}{R[f's{j}_rev']}" for j in range(len(rb.segments))), bold=True)
+        put("cons", i, f"={c(i)}{R['seg_total']}+{c(i)}{R['recon']}", bold=True)
+        if i < n:
+            put("reported", i, f"={ctx.ref(S_IS, 'sales', i)}")
+            put("recon", i, f"={c(i)}{R['reported']}-{c(i)}{R['seg_total']}")
+            put("recon_pct", i, f"={c(i)}{R['recon']}/{c(i)}{R['seg_total']}", F_PCT)
+        else:
+            put("recon", i, f"={c(i)}{R['seg_total']}*{rr}")
+            put("cons_growth", i, f"={c(i)}{R['cons']}/{c(i - 1)}{R['cons']}-1", F_PCT)
+
+    _section(ws, R["h_scen"], "Active scenario (Drivers C4)", pal, width)
+    g_row = ctx.drow["sales_growth"]
+    label("offset", "Scenario growth offset (Drivers: active - base revenue growth)")
+    label("scen_rev", "Revenue, active scenario (to the Income Statement)", True)
+    label("scen_growth", "  Revenue growth, active scenario")
+    put("scen_rev", n - 1, f"={ctx.ref(S_IS, 'sales', n - 1)}", bold=True)
+    for i in fc_cols:
+        put("offset", i, f"=Drivers!$F${g_row}-Drivers!$C${g_row}", F_PCT)
+        put("scen_rev", i, f"={c(i - 1)}{R['scen_rev']}*(1+{c(i)}{R['cons_growth']}+{c(i)}{R['offset']})", bold=True)
+        put("scen_growth", i, f"={c(i)}{R['scen_rev']}/{c(i - 1)}{R['scen_rev']}-1", F_PCT)
+
+    _section(ws, R["h_check"], "Checks", pal, width)
+    label("gap", f"Base-year gap: reconciling item / reported revenue (limit {BASE_YEAR_TOLERANCE:.0%}, Checks sheet)")
+    put("gap", base_i, f"={c(base_i)}{R['recon']}/{c(base_i)}{R['reported']}", '0.00%')
+    if q_anchored(ctx):
+        label("fy1_q", f"{ctx.forecast.year_labels[0]} revenue: build vs reported quarters + remaining quarters "
+                       f"(lint above {FY1_LINT:.0%}; the build is used)")
+        put("fy1_q", n, f"={c(n)}{R['cons']}/{q_cell('fy1_sales')}-1", F_PCT)
+    ws.freeze_panes = "B5"
+
+
 def write_income_statement(wb, ctx: Ctx):
     ws = wb.create_sheet(S_IS)
     fin, L, n = ctx.fin, ctx.fin.lines, ctx.n_act
@@ -762,7 +906,11 @@ def write_income_statement(wb, ctx: Ctx):
         return f"{c(i - 1)}{R[key]}"
 
     w = lambda *a, **k: _write_row(ws, ctx, S_IS, *a, **k)
-    w("sales", "Revenue (Sales)", L["sales"], lambda i: f"={prev('sales', i)}*(1+{dy('sales_growth', i)})", bold=True)
+    if rb_provided(ctx):  # revenue build, active scenario (base-case build growth + scenario offset)
+        sales_f = lambda i: f"={q(S_RB)}!{c(i)}{ctx.r(S_RB, 'scen_rev')}"
+    else:
+        sales_f = lambda i: f"={prev('sales', i)}*(1+{dy('sales_growth', i)})"
+    w("sales", "Revenue (Sales)", L["sales"], sales_f, bold=True)
     w("growth", "  Revenue growth %", lambda i: None if i == 0 else f"=IFERROR({c(i)}{R['sales']}/{prev('sales', i)}-1,0)",
       lambda i: f"=IFERROR({c(i)}{R['sales']}/{prev('sales', i)}-1,0)", fmt=F_PCT)
     w("cogs", cost_of_revenue_label(fin), L["cogs"], lambda i: f"={c(i)}{R['sales']}*{dy('cogs_pct', i)}")
@@ -2348,6 +2496,14 @@ def write_checks(wb, ctx: Ctx):
         items.append(("q_fy0", f"Quarterly: four {fin.year_labels[-1]} quarters vs reported annual revenue (gap, %)",
                       f"={q_cell('fy0_check')}/{q_cell('fy0_sales')}", 0.01, "abs<=", '0.00%',
                       "The FY1 anchor adds last year's remaining quarters, so they must add up to the year"))
+    if rb_provided(ctx):
+        from .revenue_build import BASE_YEAR_TOLERANCE
+
+        bi = ctx.fin.years.index(ctx.drivers.revenue_build.base_year)
+        items.append(("rb_gap", f"Revenue build: segments vs reported revenue in {fin.year_labels[bi]} (reconciling "
+                                "item / reported revenue)",
+                      f"={q(S_RB)}!{c(bi)}{ctx.r(S_RB, 'gap')}", BASE_YEAR_TOLERANCE, "abs<=", '0.00%',
+                      "A smaller gap is carried as a reconciling line at its base-year share of the segments"))
     cogs = f"Drivers!$C${ctx.drow['cogs_pct']}"
     items += [
         ("a_growth", "Long-run revenue growth anchor between its floor (terminal growth) and cap",
@@ -2516,7 +2672,7 @@ def write_cover(wb, ctx: Ctx):
         r += 1
     r += 1
     ws.cell(r, 2, "Contents").font = Font(size=13, bold=True, color=pal.dark)
-    for name in (S_DASH, S_DRV, S_AI, S_CB, S_IS, S_Q, S_PPE, S_WC, S_CF, S_BS, S_SCH, S_WACC, S_DCF, S_VAL, S_PEERS,
+    for name in (S_DASH, S_DRV, S_AI, S_CB, S_RB, S_IS, S_Q, S_PPE, S_WC, S_CF, S_BS, S_SCH, S_WACC, S_DCF, S_VAL, S_PEERS,
                  S_SCEN, S_CHK):
         r += 1
         c = ws.cell(r, 2, f'=HYPERLINK("#\'{name}\'!A1","{name}")')
@@ -2570,6 +2726,7 @@ def build_workbook(fin: CompanyFinancials, drivers: Drivers, forecast: Forecast,
     write_drivers(wb, ctx)
     write_analyst_inputs(wb, ctx)
     write_cost_breakdown(wb, ctx)
+    write_revenue_build(wb, ctx)
     write_income_statement(wb, ctx)
     write_quarterly(wb, ctx)
     write_ppe(wb, ctx)

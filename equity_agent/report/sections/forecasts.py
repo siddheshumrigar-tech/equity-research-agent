@@ -8,10 +8,10 @@ from typing import List, Optional
 
 from reportlab.platypus import Spacer
 
-from ..common import R, pair
+from ..common import R, pair, row_cells
 from ..layout import section_title
 from ..metrics import key_metrics
-from ..styles import CONTENT_W, HALF_W, data_table, fmt_pct
+from ..styles import CONTENT_W, HALF_W, data_table, fmt_num, fmt_pct
 
 CH_H = 150
 
@@ -25,6 +25,60 @@ def _cagr(a: Optional[float], b: Optional[float], n: int) -> Optional[float]:
 def _avg(vals: List[Optional[float]]) -> Optional[float]:
     v = [x for x in vals if x is not None]
     return sum(v) / len(v) if v else None
+
+
+def revenue_build_block(r: R) -> list:
+    """Segment revenue build (when the analyst supplied one), else the top-down fallback note."""
+    from ...revenue_build import FALLBACK_WARNING, REGISTRY
+
+    res = r.res
+    rb = res.drivers.revenue_build
+    if rb is None or not rb.provided:
+        detected = REGISTRY[rb.detected if rb is not None else "generic"]
+        tail = (f" The {detected.label.lower()} template applies to this company ({detected.description.lower()})."
+                if detected.builds else "")
+        return [r.P(f"<b>{FALLBACK_WARNING}.</b> Revenue growth follows the model's path from FY1 to the long-run "
+                    f"anchor.{tail}", "small"), Spacer(1, 4)]
+    fin, fc = res.fin, res.forecast
+    hist = rb.hist_years[-3:]
+    heads = [f"FY{y % 100:02d}" for y in hist] + list(fc.year_labels)
+    tpl = rb.tpl
+    rows = [[r.P("₹ Cr", "thl")] + [r.P(h, "th") for h in heads]]
+
+    def growth_hist(series: dict, y: int):
+        a, b = series.get(y - 1), series.get(y)
+        return b / a - 1 if a and b is not None else None
+
+    for s in rb.segments:
+        rev = s.history["revenue_cr"]
+        rows.append(row_cells(r, s.name, [rev.get(y) for y in hist] + s.revenue, fmt_num, bold=True))
+        rows.append(row_cells(r, "  Revenue growth", [growth_hist(rev, y) for y in hist] + s.growth, fmt_pct))
+        for kpi in tpl.kpis:
+            if kpi.key == "revenue_cr":
+                continue
+            f = fmt_pct if kpi.unit == "pct" else fmt_num
+            rows.append(row_cells(r, f"  {kpi.label}", [s.history[kpi.key].get(y) for y in hist]
+                                  + s.forecast.get(kpi.key, []), f))
+    seg_total = [rb.segment_total(y) for y in hist] + [sum(s.revenue[t] for s in rb.segments)
+                                                       for t in range(len(fc.years))]
+    sales = dict(zip(fin.years, fin.lines["sales"]))
+    recon = [sales[y] - st for y, st in zip(hist, seg_total)] + [x - st for x, st in
+                                                                  zip(rb.revenue, seg_total[len(hist):])]
+    cons = [sales[y] for y in hist] + rb.revenue
+    rows.append(row_cells(r, "Segment total", seg_total, fmt_num, bold=True))
+    rows.append(row_cells(r, "Reconciling item", recon, fmt_num))
+    rows.append(row_cells(r, "Revenue, base case", cons, fmt_num, bold=True))
+    rows.append(row_cells(r, "  Revenue growth", [growth_hist(sales, y) for y in hist] + rb.growth, fmt_pct))
+    w = CONTENT_W
+    lw = w * 0.28
+    t = data_table(r.theme, rows, [lw] + [(w - lw) / len(heads)] * len(heads),
+                   estimate_cols=tuple(range(len(hist) + 1, len(heads) + 1)))
+    note = (f"analyst_inputs.json (segment KPIs, each sourced), Screener.in (reported revenue). {tpl.formula_text}. "
+            f"The reconciling item ({rb.base_gap:+.1%} of FY{rb.base_year % 100:02d} revenue) keeps its base-year share "
+            "of the segments. Bull / bear add the scenario growth offset to the base-case growth.")
+    if rb.lint:
+        note += " " + " ".join(rb.lint)
+    return [r.ex.make(f"Revenue build by segment ({tpl.label.lower()} template)", t, note)]
 
 
 def forecasts_vs_history(r: R, num: int) -> list:
@@ -80,6 +134,7 @@ def forecasts_vs_history(r: R, num: int) -> list:
     out.append(r.ex.make("Model forecast against the company's own record", t,
                          "Screener.in (reported), model estimates (base case). CAGRs from the last reported year; "
                          "averages of yearly ratios. No consensus estimates are used." + lr))
+    out += revenue_build_block(r)
     labels = m["labels"]
     p1 = r.charts.bars("fvh_growth", labels[1:], [x or 0 for x in m["sales_growth"][1:]], HALF_W, CH_H, n_actual=n - 1,
                        pct=True)

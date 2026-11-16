@@ -1,0 +1,185 @@
+{
+ "symbol": "ASIANPAINT",
+ "prepared_by": "Test fixture (sample data, not research)",
+ "as_of": "2026-11-16",
+ "revenue_build": {
+  "template": "consumer",
+  "rationale": "Sample segment split for tests; not sourced research.",
+  "segments": [
+   {
+    "name": "Decorative paints, India",
+    "kpis": {
+     "revenue_cr": {
+      "history": {
+       "FY24": 30300,
+       "FY25": 28700,
+       "FY26": 30100
+      },
+      "source": {
+       "type": "annual_report",
+       "title": "Sample data for tests (not research)",
+       "document": "AR FY26 segment note (sample)",
+       "date": "2026-11-01"
+      }
+     },
+     "volume_growth": {
+      "history": {
+       "FY24": 0.11,
+       "FY25": 0.03,
+       "FY26": 0.08
+      },
+      "forecast": {
+       "FY27": 0.07,
+       "FY28": 0.08,
+       "FY29": 0.08,
+       "FY30": 0.08,
+       "FY31": 0.07
+      },
+      "source": {
+       "type": "concall",
+       "title": "Sample data for tests (not research)",
+       "document": "Q2 FY27 call (sample)",
+       "date": "2026-11-01"
+      }
+     },
+     "price_mix_growth": {
+      "history": {
+       "FY24": -0.02,
+       "FY25": -0.08,
+       "FY26": -0.03
+      },
+      "forecast": {
+       "FY27": 0.01,
+       "FY28": 0.02,
+       "FY29": 0.02,
+       "FY30": 0.02,
+       "FY31": 0.02
+      },
+      "source": {
+       "type": "concall",
+       "title": "Sample data for tests (not research)",
+       "document": "Q2 FY27 call (sample)",
+       "date": "2026-11-01"
+      }
+     }
+    }
+   },
+   {
+    "name": "International",
+    "kpis": {
+     "revenue_cr": {
+      "history": {
+       "FY24": 3000,
+       "FY25": 3050,
+       "FY26": 3250
+      },
+      "source": {
+       "type": "annual_report",
+       "title": "Sample data for tests (not research)",
+       "document": "AR FY26 segment note (sample)",
+       "date": "2026-11-01"
+      }
+     },
+     "volume_growth": {
+      "history": {
+       "FY24": 0.02,
+       "FY25": 0.01,
+       "FY26": 0.04
+      },
+      "forecast": {
+       "FY27": 0.04,
+       "FY28": 0.05,
+       "FY29": 0.05,
+       "FY30": 0.05,
+       "FY31": 0.05
+      },
+      "source": {
+       "type": "concall",
+       "title": "Sample data for tests (not research)",
+       "document": "Q2 FY27 call (sample)",
+       "date": "2026-11-01"
+      }
+     },
+     "price_mix_growth": {
+      "history": {
+       "FY24": 0.03,
+       "FY25": 0.01,
+       "FY26": 0.025
+      },
+      "forecast": {
+       "FY27": 0.03,
+       "FY28": 0.03,
+       "FY29": 0.03,
+       "FY30": 0.03,
+       "FY31": 0.03
+      },
+      "source": {
+       "type": "concall",
+       "title": "Sample data for tests (not research)",
+       "document": "Q2 FY27 call (sample)",
+       "date": "2026-11-01"
+      }
+     }
+    }
+   },
+   {
+    "name": "Industrial coatings",
+    "kpis": {
+     "revenue_cr": {
+      "history": {
+       "FY24": 1950,
+       "FY25": 1950,
+       "FY26": 2050
+      },
+      "source": {
+       "type": "annual_report",
+       "title": "Sample data for tests (not research)",
+       "document": "AR FY26 segment note (sample)",
+       "date": "2026-11-01"
+      }
+     },
+     "volume_growth": {
+      "history": {
+       "FY24": 0.06,
+       "FY25": 0.0,
+       "FY26": 0.04
+      },
+      "forecast": {
+       "FY27": 0.06,
+       "FY28": 0.07,
+       "FY29": 0.07,
+       "FY30": 0.07,
+       "FY31": 0.06
+      },
+      "source": {
+       "type": "concall",
+       "title": "Sample data for tests (not research)",
+       "document": "Q2 FY27 call (sample)",
+       "date": "2026-11-01"
+      }
+     },
+     "price_mix_growth": {
+      "history": {
+       "FY24": 0.01,
+       "FY25": 0.0,
+       "FY26": 0.01
+      },
+      "forecast": {
+       "FY27": 0.01,
+       "FY28": 0.01,
+       "FY29": 0.01,
+       "FY30": 0.01,
+       "FY31": 0.01
+      },
+      "source": {
+       "type": "concall",
+       "title": "Sample data for tests (not research)",
+       "document": "Q2 FY27 call (sample)",
+       "date": "2026-11-01"
+      }
+     }
+    }
+   }
+  ]
+ }
+}

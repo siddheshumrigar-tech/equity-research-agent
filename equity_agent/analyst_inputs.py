@@ -30,8 +30,12 @@ Schema (all keys optional except ``symbol``)::
       "segments": [{"name": "Home care", "revenue_share": 0.33, "ebit_share": 0.29, "period": "FY26",
                     "source": {...}}],
       "catalysts": [{"date": "2027-01-15", "event": "Q3 FY27 results", "impact": "positive|negative|neutral",
-                     "source": {...}}]
+                     "source": {...}}],
+      "revenue_build": {"template": "consumer", "segments": [{"name": "...", "kpis": {...}}]}
     }
+
+``revenue_build`` (sector template, segment KPIs with >= 3 reported years and every forecast year, each KPI
+sourced) is described in ``revenue_build.py``; it replaces the top-down revenue-growth path.
 """
 from __future__ import annotations
 
@@ -102,6 +106,7 @@ class AnalystInputs:
     sotp_adjustment_note: str = ""
     segments: List[dict] = field(default_factory=list)
     catalysts: List[dict] = field(default_factory=list)
+    revenue_build: Optional[dict] = None  # raw block; revenue_build.build_revenue runs it against the financials
     applied: List[AppliedOverride] = field(default_factory=list)
     path: str = ""
 
@@ -157,6 +162,15 @@ class AnalystInputs:
         for s in self.segments:
             out.append({"item": f"Segment: {s.get('name')}", "value": s.get("revenue_share"), "model": None,
                         "rationale": f"{s.get('period', '')} revenue share", "source": source_text(s["source"])})
+        for s in (self.revenue_build or {}).get("segments") or []:
+            for k, e in s["kpis"].items():
+                fc = list((e.get("forecast") or {}).items())
+                hist = list((e.get("history") or {}).items())
+                pts = fc or hist
+                value = f"{_num(pts[0][1])} -> {_num(pts[-1][1])}" if len(pts) > 1 else _num(pts[0][1])
+                span = f"forecast {fc[0][0]}-{fc[-1][0]}" if fc else f"history {hist[0][0]}-{hist[-1][0]}"
+                out.append({"item": f"Revenue build: {s['name']}, {k.replace('_', ' ')}", "value": value,
+                            "model": None, "rationale": span, "source": source_text(e["source"])})
         for c in self.catalysts:
             out.append({"item": f"Catalyst {c.get('date')}", "value": c.get("event"), "model": None,
                         "rationale": c.get("impact", ""), "source": source_text(c["source"])})
@@ -164,6 +178,10 @@ class AnalystInputs:
 
     _terminal_src: str = ""
     _peer_src: str = ""
+
+
+def _num(v) -> str:
+    return f"{v:.1%}" if isinstance(v, (int, float)) and abs(v) < 5 else f"{v:,.0f}"
 
 
 def validate_analyst_inputs(data: dict, symbol: Optional[str] = None) -> List[str]:
@@ -231,6 +249,10 @@ def validate_analyst_inputs(data: dict, symbol: Optional[str] = None) -> List[st
         if not str(c.get("event", "")).strip():
             errs.append(f"{where}: event is required.")
         errs += source_errors(c.get("source"), where)
+    if data.get("revenue_build"):
+        from .revenue_build import validate_revenue_build
+
+        errs += validate_revenue_build(data["revenue_build"], source_errors, data.get("driver_overrides"))
     return errs
 
 
@@ -241,7 +263,7 @@ def parse_analyst_inputs(data: dict, symbol: Optional[str] = None, path: str = "
     ai = AnalystInputs(symbol=str(data.get("symbol", symbol or "")).upper(), prepared_by=data.get("prepared_by", ""),
                        as_of=data.get("as_of", ""), driver_overrides=list(data.get("driver_overrides", []) or []),
                        segments=list(data.get("segments", []) or []), catalysts=list(data.get("catalysts", []) or []),
-                       path=path)
+                       revenue_build=data.get("revenue_build") or None, path=path)
     term = data.get("terminal") or {}
     if term:
         ai.terminal_growth = term.get("growth")
@@ -292,4 +314,19 @@ SCHEMA_EXAMPLE: Dict = {
                   "source": {"type": "annual_report", "title": "...", "document": "AR FY26 p.12", "date": "YYYY-MM-DD"}}],
     "catalysts": [{"date": "YYYY-MM-DD", "event": "Q3 results", "impact": "neutral",
                    "source": {"type": "exchange_filing", "title": "...", "url": "https://...", "date": "YYYY-MM-DD"}}],
+    "revenue_build": {
+        "template": "consumer (one of revenue_build.templates; omit to use revenue_build.detected_template)",
+        "rationale": "segment disclosure",
+        "segments": [{"name": "Segment A", "kpis": {
+            "revenue_cr": {"history": {"FY24": 900, "FY25": 950, "FY26": 1000},
+                           "source": {"type": "annual_report", "title": "...", "document": "AR FY26 p.30",
+                                      "date": "YYYY-MM-DD"}},
+            "volume_growth": {"history": {"FY24": 0.06, "FY25": 0.04, "FY26": 0.05},
+                              "forecast": {"FY27": 0.06, "FY28": 0.06, "FY29": 0.06, "FY30": 0.06, "FY31": 0.06},
+                              "source": {"type": "concall", "title": "...", "url": "https://...",
+                                         "date": "YYYY-MM-DD"}},
+            "price_mix_growth": {"history": {"FY24": 0.02, "FY25": 0.01, "FY26": 0.0},
+                                 "forecast": {"FY27": 0.02, "FY28": 0.02, "FY29": 0.02, "FY30": 0.02, "FY31": 0.02},
+                                 "source": {"type": "concall", "title": "...", "url": "https://...",
+                                            "date": "YYYY-MM-DD"}}}}]},
 }
