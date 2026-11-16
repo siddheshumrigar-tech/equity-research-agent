@@ -82,7 +82,7 @@ def test_forecast_balance_sheet_balances_with_minorities(fin_reliance):
     F = fc.lines
     assert all(abs(x) < 1e-6 for x in F["balance_check"])
     mi0 = fin_reliance.lines["minority_interest"][-1]
-    assert F["minority_interest"][0] == pytest.approx(mi0 - F["minority_share"][0])
+    assert F["minority_interest"][0] == pytest.approx(mi0 - F["minority_share"][0] - F["minority_dividends"][0])
 
 
 def test_loans_flat_and_outside_nwc(fin_asian):

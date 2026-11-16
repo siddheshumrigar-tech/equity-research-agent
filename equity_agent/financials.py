@@ -74,6 +74,11 @@ class CompanyFinancials:
     shareholding: Dict[str, List[Optional[float]]] = field(default_factory=dict)  # % by holder class, by quarter
     shareholding_labels: List[str] = field(default_factory=list)
     cost_basis: str = "goods"  # "goods" (material + manufacturing) or "services" (+ employee cost)
+    # latest reported balance sheet (half-year when Screener has one): label, borrowings, lease_liabilities,
+    # minority_interest, cash, investments; the current EV and the peers use this date
+    latest_bs: Dict[str, object] = field(default_factory=dict)
+    shares_basis: str = "market cap / price"
+    market_cap_reported: Optional[float] = None  # Screener's market cap (rounded) before shares x price
 
     # -- helpers ------------------------------------------------------------ #
     def line(self, key: str) -> List[float]:
@@ -92,7 +97,8 @@ class CompanyFinancials:
 
     @property
     def shares_cr(self) -> float:
-        """Shares outstanding in crore = market cap (₹ Cr) / price (₹)."""
+        """Shares outstanding in crore = market cap (₹ Cr) / price (₹). ``build_financials`` sets the market cap to
+        shares x price with shares = attributable profit / reported EPS of the latest year (``shares_basis``)."""
         return self.market_cap / self.price
 
     def to_dict(self) -> dict:
@@ -413,6 +419,21 @@ def build_financials(raw: RawCompany) -> CompanyFinancials:
         warnings.append("Gross block / accumulated depreciation not fully reported; PP&E schedule uses net block only.")
         gross_block = acc_dep = None
 
+    # ---- latest reported balance sheet (half-year when reported): current EV, aligned with the peers ---------- #
+    last = bs.headers[-1]
+    if last in labels:
+        k = labels.index(last)
+        latest_bs = {key: L[key][k] for key in ("borrowings", "lease_liabilities", "minority_interest", "cash",
+                                                "investments")}
+    else:
+        j = [bs_index[last]]
+        one = lambda items, name: (_sched_series(items, name, [last]) or [0.0])[0] if items else 0.0
+        latest_bs = {"borrowings": _row(bs, "Borrowings", j, required=False)[0],
+                     "lease_liabilities": one(borr, "Lease Liabilities"),
+                     "minority_interest": one(ol, "Non controlling int"), "cash": one(oa, "Cash Equivalents"),
+                     "investments": _row(bs, "Investments", j, required=False)[0]}
+    latest_bs["label"] = last
+
     # ---- cash flow --------------------------------------------------------- #
     def cf_row(label: str, required: bool = True) -> List[float]:
         if cf is None or label not in cf.rows:
@@ -505,10 +526,35 @@ def build_financials(raw: RawCompany) -> CompanyFinancials:
         years=years, period_labels=labels, lines=L, expense_items=expense_items, eps=eps,
         gross_block=gross_block, acc_dep=acc_dep, reported_ratios=rep, ttm=ttm,
         quarters=quarters, quarter_labels=q_labels, warnings=warnings, shareholding=shp, shareholding_labels=shp_labels,
-        cost_basis=cost_basis,
+        cost_basis=cost_basis, latest_bs=latest_bs,
     )
+    _set_share_count(fin)
     validate(fin, reported_oli=reported_oli, reported_oai=reported_oai)
     return fin
+
+
+SHARE_COUNT_TOLERANCE = 0.05
+
+
+def _set_share_count(fin: CompanyFinancials) -> None:
+    """Shares = attributable profit / reported EPS of the latest year; market cap = shares x price.
+
+    Kept at Screener's market cap / price when there is no positive EPS or the two counts differ by more than 5%
+    (a split, bonus issue or buyback after the year end)."""
+    fin.market_cap_reported = fin.market_cap
+    eps, attr = (fin.eps[-1] if fin.eps else None), fin.lines["profit_attributable"][-1]
+    label = fin.year_labels[-1].rstrip("A")
+    if not (eps and eps > 0 and attr > 0 and fin.price):
+        fin.warnings.append(f"No positive {label} EPS: shares = market cap / price.")
+        return
+    implied, screener = attr / eps, fin.market_cap / fin.price
+    if abs(implied / screener - 1) > SHARE_COUNT_TOLERANCE:
+        fin.warnings.append(f"Shares from {label} attributable profit / EPS ({implied:,.2f} Cr) differ from market "
+                            f"cap / price ({screener:,.2f} Cr) by more than {SHARE_COUNT_TOLERANCE:.0%} (split, bonus "
+                            "or buyback since the year end?); market cap / price used.")
+        return
+    fin.shares_basis = f"attributable profit / reported EPS ({label})"
+    fin.market_cap = implied * fin.price
 
 
 # --------------------------------------------------------------------------- #
@@ -554,8 +600,8 @@ def validate(fin: CompanyFinancials, reported_oli=None, reported_oai=None) -> Li
         implied = fin.latest("equity_capital") / fin.face_value
         if abs(implied / fin.shares_cr - 1) > 0.05:
             fin.warnings.append(
-                f"Share count check: market cap / price = {fin.shares_cr:,.2f} Cr shares vs equity capital / face value "
-                f"= {implied:,.2f} Cr; valuation uses market cap / price.")
+                f"Share count check: {fin.shares_basis} = {fin.shares_cr:,.2f} Cr shares vs equity capital / face "
+                f"value = {implied:,.2f} Cr; valuation uses {fin.shares_basis}.")
     if hard:
         raise DataValidationError(f"{fin.symbol}: Screener data failed validation: " + "; ".join(hard))
     return fin.warnings

@@ -227,12 +227,16 @@ PPE_KEYS = ["opening_net", "capex", "cwip_increase", "lease_additions", "depreci
             "lease_dep", "non_lease_dep", "capex_maint", "delta_sales", "capex_growth", None, ("h_ratios",),
             "capex_pct", "dep_rate_hist", "retire_rate_hist", "s2c_hist", "cwip_ratio_hist"]
 SCH_KEYS = [("h_lease",), "lease_open", "lease_add", "lease_repaid", "lease_close", "lease_repay_rate",
-            "lease_add_pct"]
+            "lease_add_pct", None,
+            ("h_debt",), "debt_open", "debt_net", "debt_close", "total_borrowings", "interest", "interest_rate", None,
+            ("h_mi",), "mi_open", "mi_share", "mi_div", "mi_other", "mi_close", None,
+            ("h_shares",), "shares", None,
+            ("h_ev",), "ev_date", "ev_mcap", "ev_debt", "ev_mi", "ev_cash", "ev_inv", "ev", "ev_ebitda_ttm", "ev_ebitda"]
 WC_KEYS = ["receivables", "inventory", "trade_payables", "other_ca", "other_liab", "nwc", "delta_nwc", None,
            "loans_advances", None, "dso", "dio", "dpo", "ccc"]
 CF_KEYS = ["net_profit", "depreciation", "wc_other", "cfo", None, "capex", "other_investing", "cfi", None,
-           "dividends", "lease_repaid", "other_financing", "cff", None, "net_cash_flow", "opening_cash", "closing_cash",
-           None, "fcf"]
+           "dividends", "minority_dividends", "lease_repaid", "other_financing", "cff", None, "net_cash_flow",
+           "opening_cash", "closing_cash", None, "fcf"]
 BS_KEYS = [("h_le",), "equity_capital", "reserves", "total_equity", "minority_interest", "lt_borrowings",
            "st_borrowings", "lease_liabilities", "other_borrowings", "borrowings", "trade_payables", "other_liab",
            "total_liabilities", None, ("h_a",), "fixed_assets", "cwip", "investments", "receivables", "inventory", "cash",
@@ -400,8 +404,19 @@ def write_drivers(wb, ctx: Ctx):
         ws.cell(r, basis_col, note).font = Font(size=9, color=GREY)
         assert ctx.drv[key] == f"Drivers!$C${r}", f"{key} cell moved"
         r += 1
-    ws.cell(r, 1, "Shares outstanding (Cr) = market cap / price")
-    c = ws.cell(r, 3, f"={ctx.drv['mcap']}/{ctx.drv['price']}")
+    if fin.shares_basis.startswith("attributable"):
+        # shares from the Schedules sheet (attributable profit / reported EPS); market cap = shares x price
+        ws.cell(r, 1, f"Shares outstanding (Cr) = {fin.shares_basis} (Schedules)")
+        c = ws.cell(r, 3, f"={q(S_SCH)}!{ctx.col(n - 1)}{ctx.r(S_SCH, 'shares')}")
+        r_mcap = int(ctx.drv["mcap"].rsplit("$", 1)[1])
+        ws.cell(r_mcap, 1, "Market capitalisation (₹ Cr) = shares x price")
+        m = ws.cell(r_mcap, 3, f"={ctx.drv['shares']}*{ctx.drv['price']}")
+        m.font = Font(color=BLACK)
+        ws.cell(r_mcap, basis_col, f"Screener.in market cap {fin.market_cap_reported:,.0f} Cr (rounded)").font = \
+            Font(size=9, color=GREY)
+    else:
+        ws.cell(r, 1, "Shares outstanding (Cr) = market cap / price")
+        c = ws.cell(r, 3, f"={ctx.drv['mcap']}/{ctx.drv['price']}")
     c.number_format = '#,##0.00'
     r = _write_anchors(ws, ctx, arow, basis_col) + 2
     if ctx.drivers.notes:
@@ -1064,6 +1079,72 @@ def write_schedules(wb, ctx: Ctx):
     w("lease_repay_rate", "Principal repaid % of opening lease liabilities", both(rr), rr, fmt=F_PCT)
     ap = lambda i: f'=IF({sales(i)}>0,{x("lease_add", i)}/{sales(i)},"n/a")'
     w("lease_add_pct", "New leases % of revenue", both(ap), ap, fmt=F_PCT)
+
+    # debt other than leases: held flat unless a net new borrowing is typed in (blue cells)
+    bs = lambda key, i: f"{q(S_BS)}!{c(i)}{bs_r[key]}"
+    _section(ws, R["h_debt"], "Borrowings (excl. leases): held flat; type net new borrowing in the blue cells",
+             ctx.palette, ctx.n_all)
+    w("debt_open", "Opening borrowings excl. leases", both(lambda i: f"={x('debt_close', i - 1)}"),
+      lambda i: f"={x('debt_close', i - 1)}")
+    w("debt_net", "Net new borrowing (forecast input; 0 = held flat)",
+      both(lambda i: f"={x('debt_close', i)}-{x('debt_open', i)}"), lambda i: 0)
+    dc = lambda i: f"={bs('lt_borrowings', i)}+{bs('st_borrowings', i)}+{bs('other_borrowings', i)}"
+    w("debt_close", "Closing borrowings excl. leases (long-term + short-term + other)", dc, dc, bold=True,
+      top_border=True)
+    tb = lambda i: f"={bs('borrowings', i)}"
+    w("total_borrowings", "Total borrowings incl. leases (Balance Sheet)", tb, tb, bold=True)
+    it = lambda i: f"={q(S_IS)}!{c(i)}{is_r['interest']}"
+    w("interest", "Interest (Income Statement; forecast = rate x opening total borrowings)", it, it)
+    ir = lambda i: f'=IF({x("total_borrowings", i - 1)}>0,{x("interest", i)}/{x("total_borrowings", i - 1)},"n/a")'
+    w("interest_rate", "Interest / opening total borrowings", both(ir), ir, fmt=F_PCT)
+
+    # minority interest: opening + share of profit - dividends to minorities
+    _section(ws, R["h_mi"], "Minority interest: opening + share of profit - dividends to minorities", ctx.palette,
+             ctx.n_all)
+    w("mi_open", "Opening minority interest", both(lambda i: f"={x('mi_close', i - 1)}"),
+      lambda i: f"={x('mi_close', i - 1)}")
+    share = lambda i: f"=-{q(S_IS)}!{c(i)}{is_r['minority_share']}"
+    w("mi_share", "Add: minority share of profit", share, share)
+    w("mi_div", "Less: dividends to minorities (forecast: share of profit x dividend payout)", None,
+      lambda i: f"=MAX(0,{x('mi_share', i)})*{dy('dividend_payout', i)}")
+    w("mi_other", "Other changes (actuals: balancing - dividends, stake sales, acquisitions)",
+      both(lambda i: f"={x('mi_close', i)}-{x('mi_open', i)}-{x('mi_share', i)}"), lambda i: 0)
+    w("mi_close", "Closing minority interest (Balance Sheet)", lambda i: f"={bs('minority_interest', i)}",
+      lambda i: f"={x('mi_open', i)}+{x('mi_share', i)}-{x('mi_div', i)}+{x('mi_other', i)}", bold=True,
+      top_border=True)
+
+    # share count
+    D = ctx.drv
+    _section(ws, R["h_shares"], "Share count", ctx.palette, ctx.n_all)
+    eps = lambda i: f"{q(S_IS)}!{c(i)}{is_r['eps']}"
+    w("shares", "Shares (Cr) = attributable profit / reported EPS (forecast: held at the valuation count)",
+      lambda i: f'=IF({eps(i)}>0,{q(S_IS)}!{c(i)}{is_r["profit_attributable"]}/{eps(i)},"n/a")',
+      lambda i: f"={D['shares']}", fmt='#,##0.00')
+
+    # current enterprise value: one definition, latest reported balance sheet (the peers use the same date)
+    b = fin.latest_bs or {k: L[k][-1] for k in ("borrowings", "minority_interest", "cash", "investments")}
+    label = b.get("label", fin.period_labels[-1])
+    on_annual = label == fin.period_labels[-1]
+    _section(ws, R["h_ev"], f"Current enterprise value on the latest reported balance sheet ({label}), column B",
+             ctx.palette, ctx.n_all)
+    last = ctx.n_act - 1
+    comp = lambda key: f"={bs(key, last)}" if on_annual else b[key]
+    ttm = ctx.fin.ttm.get("ebitda")
+    rows = [("ev_date", "Balance-sheet date", label, None),
+            ("ev_mcap", "Market capitalisation (Drivers)", f"={D['mcap']}", F_NUM),
+            ("ev_debt", "Add: borrowings incl. leases", comp("borrowings"), F_NUM),
+            ("ev_mi", "Add: minority interest", comp("minority_interest"), F_NUM),
+            ("ev_cash", "Less: cash & equivalents", comp("cash"), F_NUM),
+            ("ev_inv", "Less: investments", comp("investments"), F_NUM),
+            ("ev", "Enterprise value = market cap + borrowings + minority interest - cash - investments",
+             f"=B{R['ev_mcap']}+B{R['ev_debt']}+B{R['ev_mi']}-B{R['ev_cash']}-B{R['ev_inv']}", F_NUM),
+            ("ev_ebitda_ttm", "EBITDA, trailing twelve months" if ttm else "EBITDA, latest year (no TTM reported)",
+             ttm if ttm else f"={q(S_IS)}!{c(last)}{is_r['ebitda']}", F_NUM),
+            ("ev_ebitda", "EV / EBITDA (x)", f'=IF(B{R["ev_ebitda_ttm"]}>0,B{R["ev"]}/B{R["ev_ebitda_ttm"]},"n/a")',
+             F_X1)]
+    for key, lab, v, fmt in rows:
+        ws.cell(R[key], 1, lab).font = Font(bold=key in ("ev", "ev_ebitda"))
+        _put(ws, R[key], 2, v, fmt, bold=key in ("ev", "ev_ebitda"))
     ws.sheet_view.showGridLines = False
 
 
@@ -1145,15 +1226,16 @@ def write_cash_flow(wb, ctx: Ctx):
       bold=True, top_border=True)
     w("dividends", "Dividends paid", [-v for v in L["dividends_paid"]], lambda i: f"=-{q(S_IS)}!{c(i)}{is_r['dividends']}")
     sch_r = ctx.rows[S_SCH]
+    w("minority_dividends", "Dividends paid to minorities (forecast; actuals in other financing)", None,
+      lambda i: f"=-{q(S_SCH)}!{c(i)}{sch_r['mi_div']}")
     lease = lambda i: f"=-{q(S_SCH)}!{c(i)}{sch_r['lease_repaid']}"
     w("lease_repaid", "Lease principal repaid", lease, lease)
-    debt = lambda i: "+".join(f"{q(S_BS)}!{c(i)}{bs_r[k]}" for k in ("lt_borrowings", "st_borrowings",
-                                                                     "other_borrowings"))
-    w("other_financing", "Borrowings & other financing (forecast: change in borrowings excl. leases)",
+    w("other_financing", "Borrowings & other financing (forecast: net new borrowing excl. leases)",
       lambda i: f"={c(i)}{R['cff']}-{c(i)}{R['dividends']}-{c(i)}{R['lease_repaid']}",
-      lambda i: f"=({debt(i)})-({debt(i - 1)})")
+      lambda i: f"={q(S_SCH)}!{c(i)}{sch_r['debt_net']}")
     w("cff", "Cash from financing activities", L["cff"],
-      lambda i: f"={c(i)}{R['dividends']}+{c(i)}{R['lease_repaid']}+{c(i)}{R['other_financing']}",
+      lambda i: (f"={c(i)}{R['dividends']}+{c(i)}{R['minority_dividends']}+{c(i)}{R['lease_repaid']}"
+                 f"+{c(i)}{R['other_financing']}"),
       bold=True, top_border=True)
     ncf = lambda i: f"={c(i)}{R['cfo']}+{c(i)}{R['cfi']}+{c(i)}{R['cff']}"
     w("net_cash_flow", "Net cash flow", L["net_cash_flow"], ncf, bold=True)
@@ -1187,9 +1269,10 @@ def write_balance_sheet(wb, ctx: Ctx):
                  f"-{q(S_IS)}!{c(i)}{is_r['dividends']}"))
     te = lambda i: f"={c(i)}{R['equity_capital']}+{c(i)}{R['reserves']}"
     w("total_equity", "Total shareholders' equity", te, te, bold=True)
-    w("minority_interest", "Minority interest (forecast: + minority share of profit)", L["minority_interest"],
-      lambda i: f"={c(i - 1)}{R['minority_interest']}-{q(S_IS)}!{c(i)}{is_r['minority_share']}")
-    w("lt_borrowings", "Long-term borrowings", L["lt_borrowings"], flat("lt_borrowings"), indent=1)
+    sch = lambda key, i: f"{q(S_SCH)}!{c(i)}{ctx.r(S_SCH, key)}"
+    w("minority_interest", "Minority interest (Schedules)", L["minority_interest"], lambda i: f"={sch('mi_close', i)}")
+    w("lt_borrowings", "Long-term borrowings (forecast: + net new borrowing, Schedules)", L["lt_borrowings"],
+      lambda i: f"={c(i - 1)}{R['lt_borrowings']}+{sch('debt_net', i)}", indent=1)
     w("st_borrowings", "Short-term borrowings", L["st_borrowings"], flat("st_borrowings"), indent=1)
     w("lease_liabilities", "Lease liabilities (Schedules)", L["lease_liabilities"],
       lambda i: f"={q(S_SCH)}!{c(i)}{ctx.r(S_SCH, 'lease_close')}", indent=1)
@@ -1442,8 +1525,8 @@ def write_dcf(wb, ctx: Ctx):
          f"=C{R['dcf_value']}*(1+C{R['ke']}-C{R['div_yield']})", F_RS),
         ("tv_nopat_mult", "Implied terminal multiple of NOPAT (x)",
          f"=C{R['tv']}/({lastf}{R['nopat']}*(1+C{R['g']}))", F_X1),
-        ("exit_mult", "Cross-check: current EV / EBITDA (x)",
-         f"=IFERROR(({D['mcap']}+C{R['debt']}+C{R['minority']}-C{R['cash']}-C{R['inv']})/{q(S_IS)}!${last}${is_r['ebitda']},\"n/a\")", F_X1),
+        ("exit_mult", "Cross-check: current EV / EBITDA (x) (Schedules)",
+         f"={q(S_SCH)}!$B${ctx.r(S_SCH, 'ev_ebitda')}", F_X1),
         ("exit_value", "Cross-check: exit-multiple value per share (₹)",
          f"=IFERROR((C{R['sum_pv_explicit']}+{lastx}{R['ebitda']}*C{R['exit_mult']}/(1+C{R['wacc']})^{nf}+C{R['cash']}"
          f"+C{R['inv']}-C{R['debt']}-C{R['minority']})/C{R['shares']},\"n/a\")", F_RS),

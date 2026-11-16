@@ -9,6 +9,8 @@ Series cover every reported year followed by every forecast year.
 * Working-capital days use year-end balances: DSO = receivables / revenue x 365; DIO = inventory / cost of
   revenue x 365; DPO = trade payables / payables base x 365, where the base is cost of revenue, or total expenses
   when ``drivers.dpo_basis`` is "expenses"; cash conversion cycle = DSO + DIO - DPO.
+* Enterprise value = market cap + borrowings (incl. lease liabilities) + minority interest - cash - investments, on
+  the latest reported balance sheet, for the company and every peer (``enterprise_value``).
 
 The Excel model writes these as live formulas. ``tests/test_parity.py`` checks that the recalculated workbook
 equals these series in every year.
@@ -26,6 +28,13 @@ def _div(a: Optional[float], b: Optional[float]) -> Optional[float]:
 
 def _pos_div(a: Optional[float], b: Optional[float]) -> Optional[float]:
     return a / b if a is not None and b is not None and b > 0 else None
+
+
+def enterprise_value(market_cap: float, borrowings: float, minority_interest: float, cash: float,
+                     investments: float) -> float:
+    """The one EV definition (company, current EV, peers): market cap + borrowings incl. leases + minority interest
+    - cash - investments, on the latest reported balance sheet."""
+    return market_cap + borrowings + minority_interest - cash - investments
 
 
 def on_average(num: Series, bal: Series) -> Series:

@@ -42,6 +42,7 @@ from .drivers import Drivers, build_drivers
 from .financials import CompanyFinancials
 from .market_data import MarketData
 from .model_engine import Forecast, run_forecast
+from .ratios import enterprise_value
 
 _MONTH = {m: i for i, m in enumerate(["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"], 1)}
 WACC_STEPS = [-0.01, -0.005, 0.0, 0.005, 0.01]
@@ -273,6 +274,17 @@ def _bridge(fin: CompanyFinancials) -> dict:
             "borrowings": L["borrowings"][-1], "minority_interest": L["minority_interest"][-1]}
 
 
+def ttm_ebitda(fin: CompanyFinancials) -> float:
+    return fin.ttm.get("ebitda") if fin.ttm.get("ebitda") else fin.latest("ebitda")
+
+
+def current_enterprise_value(fin: CompanyFinancials) -> float:
+    """Market cap + borrowings incl. leases + minority interest - cash - investments on the latest reported balance
+    sheet (the date the peers use too)."""
+    b = fin.latest_bs or {k: fin.latest(k) for k in ("borrowings", "minority_interest", "cash", "investments")}
+    return enterprise_value(fin.market_cap, b["borrowings"], b["minority_interest"], b["cash"], b["investments"])
+
+
 def bridge_net(fin: CompanyFinancials) -> float:
     b = _bridge(fin)
     return b["cash"] + b["investments"] - b["borrowings"] - b["minority_interest"]
@@ -497,8 +509,8 @@ def compute_valuation(fin: CompanyFinancials, drivers: Drivers, forecast: Foreca
     eps_ntm, ebitda_ntm, pe_value, ev_value = _relative_values(forecast, wgt, shares, pe_mean, peer_mult, bnet)
     pe_low = (pe_mean - pe_sd) * eps_ntm if pe_value is not None and pe_sd is not None else None
     pe_high = (pe_mean + pe_sd) * eps_ntm if pe_value is not None and pe_sd is not None else None
-    ebitda_ttm = fin.ttm.get("ebitda") if fin.ttm.get("ebitda") else fin.latest("ebitda")
-    cur_ev = e + br["borrowings"] - br["cash"] - br["investments"]
+    ebitda_ttm = ttm_ebitda(fin)
+    cur_ev = current_enterprise_value(fin)
     cur_ev_ebitda = cur_ev / ebitda_ttm if ebitda_ttm and ebitda_ttm > 0 else None
 
     # target
@@ -523,13 +535,11 @@ def compute_valuation(fin: CompanyFinancials, drivers: Drivers, forecast: Foreca
     etr = upside + dy
     rating = rating_for(etr, cfg)
 
-    # exit-multiple cross-check: current EV/EBITDA (incl. minority) on final explicit EBITDA, discounted at t = 5
+    # exit-multiple cross-check: current EV / EBITDA on final explicit EBITDA, discounted at t = 5
     exit_multiple = exit_value = None
-    ebitda_now = fin.latest("ebitda")
     n_exp = len(forecast.years)
-    if ebitda_now > 0:
-        mkt_ev = e + br["borrowings"] + br["minority_interest"] - br["cash"] - br["investments"]
-        exit_multiple = mkt_ev / ebitda_now
+    if cur_ev_ebitda is not None:
+        exit_multiple = cur_ev_ebitda
         exit_ev = r.sum_pv_explicit + forecast.lines["ebitda"][-1] * exit_multiple / (1 + wacc) ** n_exp
         exit_value = (exit_ev + bnet) / shares
 

@@ -21,7 +21,9 @@ def test_tata_years_and_reported_values(fin_tata):
     assert L["trade_payables"][-1] == 581
     assert L["lease_liabilities"][-1] == 272
     assert f.gross_block[-1] == 2858 and f.acc_dep[-1] == 803
-    assert f.price == 676 and f.market_cap == 27470
+    assert f.price == 676 and f.market_cap_reported == 27470
+    # market cap = shares (attributable profit / reported EPS) x price
+    assert f.market_cap == pytest.approx(f.lines["profit_attributable"][-1] / f.eps[-1] * 676)
     assert f.warnings == []
 
 

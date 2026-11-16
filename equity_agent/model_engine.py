@@ -14,7 +14,10 @@ Treatment notes:
   leave the gross block and accumulated depreciation together.
 * Leases: new leases (right-of-use additions, non-cash) enter the net block and lease liabilities; the principal
   repaid is a financing cash outflow. FCFF deducts capex and new leases (lease liabilities are debt in the bridge).
-* Minority interest & associates take the historical share of profit after tax.
+* Minority interest & associates take the historical share of profit after tax; minority interest rolls forward as
+  opening + that share - dividends to minorities (share x the group dividend payout).
+* Borrowings other than leases are held flat (no new borrowing or repayment); interest = rate x opening borrowings
+  incl. lease liabilities.
 """
 from __future__ import annotations
 
@@ -71,7 +74,8 @@ def run_forecast(fin: CompanyFinancials, drivers: Drivers, scenario: str = "base
     years = [fin.years[-1] + i for i in range(1, n_years + 1)]
     keys = ["sales", "cogs", "gross_profit", "opex", "ebitda", "other_income", "depreciation", "ebit", "interest",
             "pbt", "exceptional_items", "tax", "net_profit", "minority_share", "profit_attributable",
-            "exceptional_items_at", "adjusted_pat", "eps", "eps_adj", "dividends", "lease_repaid", "lease_additions",
+            "exceptional_items_at", "adjusted_pat", "eps", "eps_adj", "dividends", "minority_dividends", "lease_repaid",
+            "lease_additions",
             "lease_depreciation", "non_lease_depreciation", "capex_maintenance", "capex_growth", "capex", "capitalised",
             "retirements", "gross_block", "acc_dep", "fixed_assets", "cwip", "investments", "receivables", "inventory",
             "trade_payables", "other_ca", "loans_advances", "other_liab", "minority_interest", "borrowings",
@@ -134,7 +138,9 @@ def run_forecast(fin: CompanyFinancials, drivers: Drivers, scenario: str = "base
             cur[k] = prev[k]
         cur["borrowings"] = (cur["lt_borrowings"] + cur["st_borrowings"] + cur["lease_liabilities"]
                              + cur["other_borrowings"])
-        cur["minority_interest"] = prev["minority_interest"] - cur["minority_share"]  # minorities retain their share
+        # minorities: + their share of profit - dividends paid to them (the group payout ratio as a proxy)
+        cur["minority_dividends"] = max(-cur["minority_share"], 0.0) * dv("dividend_payout", t)
+        cur["minority_interest"] = prev["minority_interest"] - cur["minority_share"] - cur["minority_dividends"]
         cur["dso"], cur["dio"], cur["dpo"] = dv("dso", t), dv("dio", t), dv("dpo", t)
         cur["receivables"] = cur["sales"] * cur["dso"] / 365
         cur["inventory"] = cur["cogs"] * cur["dio"] / 365
@@ -148,7 +154,7 @@ def run_forecast(fin: CompanyFinancials, drivers: Drivers, scenario: str = "base
         cur["total_equity"] = cur["equity_capital"] + cur["reserves"]
         cur["cfo"] = cur["net_profit"] + cur["depreciation"] - cur["delta_nwc"]
         cur["cfi"] = -cur["capex"]
-        cur["cff"] = -cur["dividends"] - cur["lease_repaid"]
+        cur["cff"] = -cur["dividends"] - cur["minority_dividends"] - cur["lease_repaid"]
         cur["net_cash_flow"] = cur["cfo"] + cur["cfi"] + cur["cff"]
         cur["cash"] = prev["cash"] + cur["net_cash_flow"]
         cur["total_assets"] = (cur["fixed_assets"] + cur["cwip"] + cur["investments"] + cur["receivables"]

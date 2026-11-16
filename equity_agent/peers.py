@@ -28,6 +28,7 @@ from typing import Dict, List, Optional
 from bs4 import BeautifulSoup
 
 from .errors import EquityAgentError
+from .ratios import enterprise_value
 from .screener_client import BASE_URL, ScreenerClient, is_bank_layout, parse_company_page, parse_number, parse_schedule
 
 METRICS = ("pe", "ev_ebitda", "pb", "roe", "roce", "sales_growth_3y", "ebitda_margin", "net_margin", "div_yield")
@@ -63,6 +64,12 @@ class Peer:
     # {metric: {"FY26": value}}, fiscal years labelled by the calendar year they end in; year_end = month ("Mar")
     history: Dict[str, Dict[str, Optional[float]]] = field(default_factory=dict)
     year_end: str = ""
+    # EV components on the latest reported balance sheet (``bs_date``); minority None = not available
+    bs_date: str = ""
+    borrowings: Optional[float] = None
+    cash: Optional[float] = None
+    investments: Optional[float] = None
+    minority_interest: Optional[float] = None
 
 
 @dataclass
@@ -231,7 +238,12 @@ def subject_history(fin, n: int = HISTORY_YEARS):
                          L["total_equity"], L["borrowings"], n)
 
 
-def snapshot_from_page(parsed: dict, symbol: str, consolidated: bool, cash: Optional[float]) -> Peer:
+def _at(vals: List[Optional[float]], k: int) -> Optional[float]:
+    return vals[k] if vals and -len(vals) <= k < len(vals) else None
+
+
+def snapshot_from_page(parsed: dict, symbol: str, consolidated: bool, cash: Optional[float],
+                       minority: Optional[float] = None) -> Peer:
     top = {k.lower(): v for k, v in parsed["top_ratios"].items()}
     p = Peer(symbol=symbol, name=parsed["name"], consolidated=consolidated)
     p.price = parse_number(top.get("current price"))
@@ -260,12 +272,17 @@ def snapshot_from_page(parsed: dict, symbol: str, consolidated: bool, cash: Opti
     if s_now:
         p.ebitda_margin = e_now / s_now if e_now is not None else None
         p.net_margin = n_now / s_now if n_now is not None else None
-    debt = _last(bs.rows.get("Borrowings", [])) if bs is not None else None
-    inv = _last(bs.rows.get("Investments", [])) if bs is not None else None
+    # latest balance-sheet column (half-year when reported): the date the subject's current EV uses too
+    p.bs_date = bs.headers[-1] if bs is not None and bs.headers else ""
+    debt = _at(bs.rows.get("Borrowings", []), -1) if bs is not None else None
+    inv = _at(bs.rows.get("Investments", []), -1) if bs is not None else None
+    p.borrowings, p.cash, p.investments, p.minority_interest = debt or 0.0, cash, inv or 0.0, minority
     if cash is None:
         p.notes.append("Cash not reported; EV excludes cash.")
+    if minority is None:
+        p.notes.append("Minority interest not available (Other Liabilities schedule not fetched); EV excludes it.")
     if p.market_cap is not None:
-        p.ev = p.market_cap + (debt or 0.0) - (cash or 0.0) - (inv or 0.0)
+        p.ev = enterprise_value(p.market_cap, p.borrowings, minority or 0.0, cash or 0.0, p.investments)
         if e_now and e_now > 0:
             p.ev_ebitda = p.ev / e_now
     p.history, p.year_end = history_from_tables(pl, bs)
@@ -294,7 +311,11 @@ def subject_snapshot(fin) -> Peer:
              pe=fin.pe, div_yield=fin.dividend_yield, sales=s,
              basis="TTM" if t.get("sales") else fin.year_labels[-1])
     p.pb = fin.price / fin.book_value if fin.book_value else None
-    p.ev = fin.market_cap + L["borrowings"][-1] - L["cash"][-1] - L["investments"][-1]
+    b = fin.latest_bs or {k: L[k][-1] for k in ("borrowings", "minority_interest", "cash", "investments")}
+    p.bs_date = b.get("label", fin.period_labels[-1])
+    p.borrowings, p.cash, p.investments, p.minority_interest = (b["borrowings"], b["cash"], b["investments"],
+                                                                b["minority_interest"])
+    p.ev = enterprise_value(fin.market_cap, p.borrowings, p.minority_interest, p.cash, p.investments)
     p.ev_ebitda = p.ev / e if e and e > 0 else None
     p.ebitda_margin = e / s if s else None
     p.net_margin = n / s if s else None
@@ -350,21 +371,30 @@ def fetch_peer_snapshot(client: ScreenerClient, sym: str, consolidated: bool) ->
         parsed = parse_company_page(html, sym)
     if is_bank_layout(parsed["tables"]):
         return None
-    cash = None
     bs = parsed["tables"].get("balance-sheet")
-    parent = bs.schedules.get("Other Assets") if bs is not None else None
-    if parent:
+
+    def latest_item(parent_name: str, item: str, absent: Optional[float]) -> Optional[float]:
+        """Value of a balance-sheet schedule item in the latest column; ``absent`` when the schedule loads but
+        has no such item (e.g. no minorities), None when the schedule is not available."""
+        parent = bs.schedules.get(parent_name) if bs is not None else None
+        if not parent:
+            return None
         try:
-            items = parse_schedule(client.fetch_schedule(sym, consolidated, parsed["company_id"], parent, "balance-sheet"))
-            ce = items.get("Cash Equivalents")
-            if ce is not None:
-                last_head = bs.headers[-1]
-                cash = (ce.amounts or {}).get(last_head) if ce.amounts else None
-                if cash is None:
-                    cash = ce.values.get(last_head)
+            items = parse_schedule(client.fetch_schedule(sym, consolidated, parsed["company_id"], parent,
+                                                         "balance-sheet"))
         except EquityAgentError:
-            cash = None
-    return snapshot_from_page(parsed, sym, consolidated, cash)
+            return None
+        it = items.get(item)
+        if it is None:
+            return absent
+        last_head = bs.headers[-1]
+        v = (it.amounts or {}).get(last_head) if it.amounts else None
+        v = it.values.get(last_head) if v is None else v
+        return absent if v is None else v
+
+    cash = latest_item("Other Assets", "Cash Equivalents", None)
+    minority = latest_item("Other Liabilities", "Non controlling int", 0.0)
+    return snapshot_from_page(parsed, sym, consolidated, cash, minority)
 
 
 def get_peers(client: ScreenerClient, raw, cfg: dict, symbols: Optional[List[str]] = None,
