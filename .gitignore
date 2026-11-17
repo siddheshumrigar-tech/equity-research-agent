@@ -1,18 +1,33 @@
-# Byte-compiled / optimized / DLL files
+# Generated output packages
+*.pdf
+*.xlsx
+/output/
+/reports/
+/tmp/
+
+# Runtime caches (Screener.in / yfinance responses)
+/cache/
+
+# Python bytecode & environments
 __pycache__/
 *.py[cod]
 *$py.class
-
-# Environments
-.env
-.venv
+*.so
+.Python
 env/
 venv/
-ENV/
+.venv/
+.pytest_cache/
 
-# Output and cache
-cache/
-output/
-dist/
-build/
-*.egg-info/
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Private credentials
+.env
+.env.*
+*.key
+*.pem
+credentials.json

@@ -1,0 +1,135 @@
+"""``<SYMBOL>_research_pack.json``: everything the host agent needs to write the narrative.
+
+Contains the model numbers, the credibility flags it must answer, peers, quarterly
+results, shareholding, technicals, the tokens it can use in text, and the schemas and
+writing rules for ``narrative.json`` and ``analyst_inputs.json``.
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from .analyst_inputs import SCHEMA_EXAMPLE as ANALYST_SCHEMA
+from .checks import high_flags
+from .narrative import SCHEMA_EXAMPLE as NARRATIVE_SCHEMA, THESIS_EXHIBITS
+from .narrative import build_tokens
+
+WRITING_RULES = [
+    "Write about THIS company. Every claim needs company-specific evidence; generic statements that would fit any "
+    "company in the sector (e.g. 'faces intense competition', 'benefits from India's growth') are not acceptable on "
+    "their own.",
+    "Cite every fact with a marker like [3] that refers to sources[].id. Use primary sources first: annual report, "
+    "earnings-call transcript, investor presentation, exchange filings; then reputable industry and news sources. "
+    "Give each source a url or document reference and a date.",
+    "Never type a model number yourself. Use tokens such as {{target_price}}, {{wacc}}, {{revenue_latest}}; the list "
+    "is in 'tokens'. Numbers from your sources (market share, volumes, guidance) must carry a citation marker.",
+    "Answer every entry in 'flags_to_answer' in flag_responses: explain why the call stands, or change the inputs in "
+    "analyst_inputs.json (with sources) and run --render again.",
+    "Change numbers only through analyst_inputs.json, and only with a source (management guidance, disclosed segment "
+    "data, regulatory changes). Each override is shown to the reader as an analyst input next to the historical value.",
+    "Frameworks are optional, but one you include must be complete: all 5 Porter forces (rating low / moderate / "
+    "high and evidence), all 6 PESTLE factors, at least 3 points in every SWOT quadrant, and ESG as separate "
+    "environmental, social and governance texts. An incomplete framework stops the render (exit 6).",
+    "Risks: prefer a 'shock' {driver, delta, years} (a model driver key from 'drivers', the change in its unit, e.g. "
+    "-0.02 = 2 pp lower revenue growth, and the forecast years affected); the model re-runs and computes the impact "
+    "on the target. A plain impact_on_tp_pct (a fraction, -0.10 = 10% below the target) is shown as an analyst "
+    "estimate. Give one or the other, plus any mitigant. A risk larger than the bear case raises the lint "
+    "RISK_IMPACT_EXCEEDS_BEAR.",
+    "Leave out the 'review' block: only a human analyst who reviewed the report adds {reviewed_by, role, date}. "
+    "Without it the disclosures say the report was not reviewed by a human analyst.",
+    "Keep sentences short and specific. No hype words; state the mechanism and the number.",
+]
+
+
+def _round(x, d=4):
+    if isinstance(x, float):
+        return round(x, d)
+    if isinstance(x, list):
+        return [_round(v, d) for v in x]
+    if isinstance(x, dict):
+        return {k: _round(v, d) for k, v in x.items()}
+    return x
+
+
+def _revenue_build(res) -> dict:
+    """Which revenue-build template applies and the KPIs the host agent must source for it."""
+    from .revenue_build import BASE_YEAR_TOLERANCE, FY1_LINT, MIN_HISTORY, REGISTRY, template_info
+
+    rb = res.drivers.revenue_build
+    detected = rb.detected if rb is not None else "generic"
+    return {"provided": bool(rb and rb.provided), "template_used": rb.template if rb is not None else "generic",
+            "detected_template": detected, "required_kpis": template_info(detected)["kpis"],
+            "rules": [f"Give at least {MIN_HISTORY} reported years of history (including the last reported year) and "
+                      "a value for every forecast year; every KPI needs a source.",
+                      f"Segment revenue must add up to reported revenue in the last reported year within "
+                      f"{BASE_YEAR_TOLERANCE:.0%}; the gap is shown as a reconciling line.",
+                      f"The build replaces top-down growth in every year; a lint note appears when its FY1 revenue "
+                      f"differs from the quarter-based estimate by more than {FY1_LINT:.0%}."],
+            "templates": [template_info(k) for k in REGISTRY],
+            "status": rb.to_dict() if rb is not None else None}
+
+
+def build_research_pack(res) -> dict:
+    from .pipeline import summary_dict
+
+    f, v, fc = res.fin, res.valuation, res.forecast
+    L = f.lines
+    hist_keys = ("sales", "ebitda", "net_profit", "cfo", "capex", "fcf", "borrowings", "cash", "total_equity",
+                 "receivables", "inventory", "trade_payables")
+    fc_keys = ("sales", "ebitda", "net_profit", "fcff", "capex", "nwc")
+    summ = summary_dict(res)
+    pack = {
+        "how_to_use": [
+            f"1. Read this file. 2. Research {f.name} and write {f.symbol}_narrative.json (schema below) in the output "
+            f"folder. 3. Optionally write {f.symbol}_analyst_inputs.json with sourced overrides. 4. Run: python "
+            f"generate_equity_report.py --ticker {f.symbol} --render",
+        ],
+        "writing_rules": WRITING_RULES,
+        "company": {"symbol": f.symbol, "name": f.name, "sector": f.sector, "industry": f.industry,
+                    "website": f.website, "bse_code": f.bse_code, "consolidated": f.consolidated,
+                    "screener_url": f.source_url},
+        "summary": summ,
+        "flags_to_answer": [fl.to_dict() for fl in high_flags(res.flags)],
+        "all_flags": [fl.to_dict() for fl in res.flags],
+        "history": {"years": f.year_labels, **{k: L[k] for k in hist_keys}},
+        "expense_items": [{"name": it.name, "kind": it.kind, "latest_cr": it.values[-1]} for it in f.expense_items],
+        "forecast": {"years": fc.year_labels, **{k: fc.lines[k] for k in fc_keys}},
+        "drivers": [{"key": d.key, "label": d.label, "historical": d.historical, "base": d.base, "bull": d.bull,
+                     "bear": d.bear, "basis": d.basis, "clamped": d.clamped,
+                     "base_per_year": ([res.drivers.value(d.key, "base", t) for t in range(len(fc.years))]
+                                       if d.key != "ronic_share" else None)} for d in res.drivers],
+        "valuation_detail": {
+            "wacc": v.wacc, "ke": v.ke, "beta": v.beta, "beta_raw": v.beta_raw, "g": v.terminal_growth,
+            "roic": v.roic, "ronic": v.ronic, "tv_share": v.tv_share, "dcf_value": v.dcf_value,
+            "dcf_value_12m": v.dcf_value_12m, "pe_history": v.pe_history, "pe_mean": v.pe_mean, "pe_sd": v.pe_sd,
+            "pe_median": v.pe_median, "pe_current": v.pe_current, "pe_target": v.pe_base,
+            "pe_excluded_years": v.pe_band.excluded if v.pe_band else [],
+            "peers_excluded": dict(v.peer_multiple.excluded) if v.peer_multiple is not None else {},
+            "multi_segment_no_sotp": v.multi_segment_open,
+            "pe_value": v.pe_value, "peer_ev_ebitda": v.peer_ev_ebitda, "ev_ebitda_value": v.ev_ebitda_value,
+            "weights": v.weights, "target": v.target_price, "rating": v.rating,
+            "reverse_dcf_growth": v.reverse_dcf_growth,
+            "scenarios": {s: sv.__dict__ for s, sv in v.scenarios.items()},
+        },
+        "quarters": {"labels": f.quarter_labels, **f.quarters},
+        "shareholding": {"labels": f.shareholding_labels, **f.shareholding},
+        "peers": res.peers.to_dict() if res.peers else None,
+        "technicals": res.technicals.to_dict() if res.technicals else None,
+        "tokens": build_tokens(res),
+        "narrative_schema": NARRATIVE_SCHEMA,
+        "narrative_rules": {
+            "thesis_exhibits": THESIS_EXHIBITS,
+            "market_share": "One metric for every row (it becomes the exhibit title); shares of the whole market, "
+                            "summing to 100% or less (the rest is shown as 'Rest of market').",
+        },
+        "analyst_inputs_schema": ANALYST_SCHEMA,
+        "analyst_inputs_applied": res.analyst.entries() if res.analyst else [],
+        "revenue_build": _revenue_build(res),
+    }
+    return _round(pack)
+
+
+def write_research_pack(res, out: Path) -> Path:
+    path = Path(out) / f"{res.fin.symbol}_research_pack.json"
+    path.write_text(json.dumps(build_research_pack(res), indent=1, ensure_ascii=False, default=str), encoding="utf-8")
+    return path

@@ -1,0 +1,300 @@
+{
+ "symbol": "RELIANCE",
+ "prepared_by": "Test fixture (sample data, not research)",
+ "as_of": "2026-11-16",
+ "revenue_build": {
+  "template": "multi_segment",
+  "rationale": "Sample segment split for tests; not sourced research.",
+  "segments": [
+   {
+    "name": "Oil to chemicals",
+    "kpis": {
+     "revenue_cr": {
+      "history": {
+       "FY24": 500000,
+       "FY25": 540000,
+       "FY26": 580000
+      },
+      "source": {
+       "type": "annual_report",
+       "title": "Sample data for tests (not research)",
+       "document": "AR FY26 segment note (sample)",
+       "date": "2026-11-01"
+      }
+     },
+     "revenue_growth": {
+      "history": {
+       "FY24": -0.03,
+       "FY25": 0.08,
+       "FY26": 0.074
+      },
+      "forecast": {
+       "FY27": 0.05,
+       "FY28": 0.05,
+       "FY29": 0.04,
+       "FY30": 0.04,
+       "FY31": 0.04
+      },
+      "source": {
+       "type": "investor_presentation",
+       "title": "Sample data for tests (not research)",
+       "document": "Q2 FY27 investor presentation (sample)",
+       "date": "2026-11-01"
+      }
+     },
+     "ebitda_margin": {
+      "history": {
+       "FY24": 0.1,
+       "FY25": 0.09,
+       "FY26": 0.095
+      },
+      "forecast": {
+       "FY27": 0.095,
+       "FY28": 0.095,
+       "FY29": 0.095,
+       "FY30": 0.095,
+       "FY31": 0.095
+      },
+      "source": {
+       "type": "investor_presentation",
+       "title": "Sample data for tests (not research)",
+       "document": "Q2 FY27 investor presentation (sample)",
+       "date": "2026-11-01"
+      }
+     }
+    }
+   },
+   {
+    "name": "Oil and gas",
+    "kpis": {
+     "revenue_cr": {
+      "history": {
+       "FY24": 24000,
+       "FY25": 24500,
+       "FY26": 23000
+      },
+      "source": {
+       "type": "annual_report",
+       "title": "Sample data for tests (not research)",
+       "document": "AR FY26 segment note (sample)",
+       "date": "2026-11-01"
+      }
+     },
+     "revenue_growth": {
+      "history": {
+       "FY24": 0.3,
+       "FY25": 0.02,
+       "FY26": -0.06
+      },
+      "forecast": {
+       "FY27": -0.02,
+       "FY28": 0.0,
+       "FY29": 0.0,
+       "FY30": -0.02,
+       "FY31": -0.02
+      },
+      "source": {
+       "type": "investor_presentation",
+       "title": "Sample data for tests (not research)",
+       "document": "Q2 FY27 investor presentation (sample)",
+       "date": "2026-11-01"
+      }
+     },
+     "ebitda_margin": {
+      "history": {
+       "FY24": 0.8,
+       "FY25": 0.79,
+       "FY26": 0.78
+      },
+      "forecast": {
+       "FY27": 0.77,
+       "FY28": 0.76,
+       "FY29": 0.75,
+       "FY30": 0.75,
+       "FY31": 0.75
+      },
+      "source": {
+       "type": "investor_presentation",
+       "title": "Sample data for tests (not research)",
+       "document": "Q2 FY27 investor presentation (sample)",
+       "date": "2026-11-01"
+      }
+     }
+    }
+   },
+   {
+    "name": "Retail",
+    "kpis": {
+     "revenue_cr": {
+      "history": {
+       "FY24": 255000,
+       "FY25": 275000,
+       "FY26": 310000
+      },
+      "source": {
+       "type": "annual_report",
+       "title": "Sample data for tests (not research)",
+       "document": "AR FY26 segment note (sample)",
+       "date": "2026-11-01"
+      }
+     },
+     "revenue_growth": {
+      "history": {
+       "FY24": 0.18,
+       "FY25": 0.08,
+       "FY26": 0.127
+      },
+      "forecast": {
+       "FY27": 0.15,
+       "FY28": 0.14,
+       "FY29": 0.13,
+       "FY30": 0.12,
+       "FY31": 0.12
+      },
+      "source": {
+       "type": "investor_presentation",
+       "title": "Sample data for tests (not research)",
+       "document": "Q2 FY27 investor presentation (sample)",
+       "date": "2026-11-01"
+      }
+     },
+     "ebitda_margin": {
+      "history": {
+       "FY24": 0.08,
+       "FY25": 0.083,
+       "FY26": 0.085
+      },
+      "forecast": {
+       "FY27": 0.086,
+       "FY28": 0.087,
+       "FY29": 0.088,
+       "FY30": 0.089,
+       "FY31": 0.09
+      },
+      "source": {
+       "type": "investor_presentation",
+       "title": "Sample data for tests (not research)",
+       "document": "Q2 FY27 investor presentation (sample)",
+       "date": "2026-11-01"
+      }
+     }
+    }
+   },
+   {
+    "name": "Digital services",
+    "kpis": {
+     "revenue_cr": {
+      "history": {
+       "FY24": 112000,
+       "FY25": 120000,
+       "FY26": 135000
+      },
+      "source": {
+       "type": "annual_report",
+       "title": "Sample data for tests (not research)",
+       "document": "AR FY26 segment note (sample)",
+       "date": "2026-11-01"
+      }
+     },
+     "revenue_growth": {
+      "history": {
+       "FY24": 0.12,
+       "FY25": 0.07,
+       "FY26": 0.125
+      },
+      "forecast": {
+       "FY27": 0.13,
+       "FY28": 0.12,
+       "FY29": 0.11,
+       "FY30": 0.1,
+       "FY31": 0.1
+      },
+      "source": {
+       "type": "investor_presentation",
+       "title": "Sample data for tests (not research)",
+       "document": "Q2 FY27 investor presentation (sample)",
+       "date": "2026-11-01"
+      }
+     },
+     "ebitda_margin": {
+      "history": {
+       "FY24": 0.52,
+       "FY25": 0.53,
+       "FY26": 0.55
+      },
+      "forecast": {
+       "FY27": 0.555,
+       "FY28": 0.56,
+       "FY29": 0.56,
+       "FY30": 0.56,
+       "FY31": 0.56
+      },
+      "source": {
+       "type": "investor_presentation",
+       "title": "Sample data for tests (not research)",
+       "document": "Q2 FY27 investor presentation (sample)",
+       "date": "2026-11-01"
+      }
+     }
+    }
+   }
+  ]
+ },
+ "sotp": {
+  "segments": [
+   {
+    "segment": "Oil to chemicals",
+    "build_segment": "Oil to chemicals",
+    "method": "EV/EBITDA on NTM segment EBITDA",
+    "multiple": 7.5,
+    "stake": 1.0,
+    "source": {
+     "type": "other",
+     "title": "Sample data for tests (not research)",
+     "document": "Oil to chemicals multiple and stake (sample)",
+     "date": "2026-11-01"
+    }
+   },
+   {
+    "segment": "Oil and gas",
+    "build_segment": "Oil and gas",
+    "method": "EV/EBITDA on NTM segment EBITDA",
+    "multiple": 5.0,
+    "stake": 1.0,
+    "source": {
+     "type": "other",
+     "title": "Sample data for tests (not research)",
+     "document": "Oil and gas multiple and stake (sample)",
+     "date": "2026-11-01"
+    }
+   },
+   {
+    "segment": "Retail",
+    "build_segment": "Retail",
+    "method": "EV/EBITDA on NTM segment EBITDA",
+    "multiple": 25.0,
+    "stake": 0.83,
+    "source": {
+     "type": "other",
+     "title": "Sample data for tests (not research)",
+     "document": "Retail multiple and stake (sample)",
+     "date": "2026-11-01"
+    }
+   },
+   {
+    "segment": "Digital services",
+    "build_segment": "Digital services",
+    "method": "EV/EBITDA on NTM segment EBITDA",
+    "multiple": 15.0,
+    "stake": 0.67,
+    "source": {
+     "type": "other",
+     "title": "Sample data for tests (not research)",
+     "document": "Digital services multiple and stake (sample)",
+     "date": "2026-11-01"
+    }
+   }
+  ],
+  "other_adjustment_cr": 0
+ }
+}
