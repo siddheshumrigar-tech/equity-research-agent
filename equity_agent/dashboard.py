@@ -42,9 +42,12 @@ LINE_DARK = "404040"
 CHART_BG = "F2F2F2"
 
 # Tesla column widths; F..S hold the seven 2-column KPI cards; T..X the share box (header T, labels U:V,
-# values W:X).
-COL_WIDTHS = {"A": 1.5, "B": 11.2, "C": 11.2, "D": 1.5, "E": 12.8, "T": 16, "U": 13, "V": 10, "W": 13,
+# values W:X). E is wide enough for the year and the up / down spin button on its right edge.
+COL_WIDTHS = {"A": 1.5, "B": 11.2, "C": 11.2, "D": 1.5, "E": 16.5, "T": 16, "U": 13, "V": 10, "W": 13,
               "X": 15, "Y": 11.2, "Z": 11.2}
+YEAR_CELL = "E6"
+SPINNER_W_PX = 20  # spin button width; it covers the right edge of E6:E7
+SPINNER_SHAPE_ID = 99 * 1024 + 1  # VML idmap block 99, away from the comment drawings (block 1)
 CARD_COL_WIDTH = 10.5
 CARDS = [  # (title, calc row key, number format, is_ratio, good_when_up)
     ("Revenue", "rev", '#,##0', False, True),
@@ -645,6 +648,9 @@ def build_dashboard(wb, ctx: Ctx):
     dv.prompt = "Pick a fiscal year (A = reported, E = forecast)"
     ws.add_data_validation(dv)
     dv.add("E6")
+    # up / down spin button next to the year; openpyxl cannot write form controls, so write_model adds it to the
+    # saved file (add_year_spinner)
+    wb.year_spinner = {"sheet": S_DASH, "min": ctx.years[0], "max": ctx.years[-1], "val": fin.years[-1]}
 
     # KPI cards F1:S7
     card_fill = _fill(pal.card_bg)
@@ -739,3 +745,143 @@ def build_dashboard(wb, ctx: Ctx):
                           f"approximations. Not investment advice.")
     note.font = Font(size=8, italic=True, color="7F7F7F")
     return lay
+
+
+# --------------------------------------------------------------------------- #
+# year spin button (form control, added to the saved file)
+# --------------------------------------------------------------------------- #
+_NS_R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+_REL_VML = _NS_R + "/vmlDrawing"
+_REL_CTRL = _NS_R + "/ctrlProp"
+_CT_CTRL = "application/vnd.ms-excel.controlproperties+xml"
+_CT_VML = "application/vnd.openxmlformats-officedocument.vmlDrawing"
+_EMU_PX = 9525
+
+
+def _col_px(width: float) -> int:
+    """Excel's pixel width of a column (Calibri 11, maximum digit width 7 px)."""
+    return int(width * 7 + 0.5)
+
+
+def _spinner_box():
+    """(left, top, right, bottom) of the spin button: VML anchor terms (0-based column / row, pixel offset) plus
+    the sheet position in points for the VML style."""
+    e_px = _col_px(COL_WIDTHS["E"])
+    left_off, right_off = e_px - SPINNER_W_PX - 2, e_px - 2
+    top_off, bottom_off = 1, 19  # rows 6 and 7 are 15.6 pt (about 21 px) each
+    x_pt = sum(_col_px(COL_WIDTHS[c]) for c in "ABCD") * 0.75 + left_off * 0.75
+    y_pt = 15.6 * 3 + 18 * 2 + top_off * 0.75  # rows 1-5
+    h_px = 21 + bottom_off - top_off
+    return {"col": 4, "left": left_off, "right": right_off, "row1": 5, "top": top_off, "row2": 6, "bottom": bottom_off,
+            "x_pt": x_pt, "y_pt": y_pt, "w_pt": SPINNER_W_PX * 0.75, "h_pt": h_px * 0.75}
+
+
+def _spinner_vml(spec: dict, link: str) -> str:
+    b = _spinner_box()
+    sid = SPINNER_SHAPE_ID
+    return (
+        '<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" '
+        'xmlns:x="urn:schemas-microsoft-com:office:excel">'
+        f'<o:shapelayout v:ext="edit"><o:idmap v:ext="edit" data="{sid // 1024}"/></o:shapelayout>'
+        '<v:shapetype id="_x0000_t201" coordsize="21600,21600" o:spt="201" path="m,l,21600r21600,l21600,xe">'
+        '<v:stroke joinstyle="miter"/><v:path shadowok="f" o:extrusionok="f" strokeok="f" fillok="f" '
+        'o:connecttype="rect"/><o:lock v:ext="edit" shapetype="t"/></v:shapetype>'
+        f'<v:shape id="_x0000_s{sid}" type="#_x0000_t201" style="position:absolute;margin-left:{b["x_pt"]:.2f}pt;'
+        f'margin-top:{b["y_pt"]:.2f}pt;width:{b["w_pt"]:.2f}pt;height:{b["h_pt"]:.2f}pt;z-index:1" filled="f" '
+        'fillcolor="window [65]" stroked="f" strokecolor="windowText [64]" o:insetmode="auto">'
+        '<o:lock v:ext="edit" rotation="t"/>'
+        '<x:ClientData ObjectType="Spin">'
+        f'<x:Anchor>{b["col"]}, {b["left"]}, {b["row1"]}, {b["top"]}, {b["col"]}, {b["right"]}, {b["row2"]}, '
+        f'{b["bottom"]}</x:Anchor>'
+        '<x:PrintObject>False</x:PrintObject><x:AutoFill>False</x:AutoFill>'
+        f'<x:Val>{spec["val"]}</x:Val><x:Min>{spec["min"]}</x:Min><x:Max>{spec["max"]}</x:Max>'
+        f'<x:Inc>1</x:Inc><x:Page>1</x:Page><x:FmlaLink>{link}</x:FmlaLink>'
+        '</x:ClientData></v:shape></xml>')
+
+
+def _spinner_ctrl_prop(spec: dict, link: str) -> str:
+    return ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+            '<formControlPr xmlns="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" objectType="Spin" '
+            f'fmlaLink="{link}" max="{spec["max"]}" min="{spec["min"]}" page="1" val="{spec["val"]}"/>')
+
+
+def _spinner_controls(ctrl_rid: str) -> str:
+    b = _spinner_box()
+
+    def marker(tag, row, off_px):
+        return (f'<{tag}><xdr:col>{b["col"]}</xdr:col><xdr:colOff>{b["left" if tag == "from" else "right"] * _EMU_PX}'
+                f'</xdr:colOff><xdr:row>{row}</xdr:row><xdr:rowOff>{off_px * _EMU_PX}</xdr:rowOff></{tag}>')
+
+    return ('<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" '
+            'xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" '
+            'xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" '
+            f'xmlns:r="{_NS_R}"><mc:Choice Requires="x14"><controls>'
+            '<mc:AlternateContent><mc:Choice Requires="x14">'
+            f'<control shapeId="{SPINNER_SHAPE_ID}" r:id="{ctrl_rid}" name="Year Spinner">'
+            '<controlPr defaultSize="0" print="0" autoPict="0" altText="Financial year up / down">'
+            '<anchor moveWithCells="1">'
+            f'{marker("from", b["row1"], b["top"])}{marker("to", b["row2"], b["bottom"])}'
+            '</anchor></controlPr></control></mc:Choice></mc:AlternateContent>'
+            '</controls></mc:Choice></mc:AlternateContent>')
+
+
+def add_year_spinner(path, spec: dict) -> None:
+    """Add an up / down spin button (Excel form control, no macros) linked to Dashboard!E6 to the saved workbook at
+    ``path``. ``spec``: sheet title, min / max year and the starting value. Excel reads the VML shape and the
+    control properties; viewers without form controls (LibreOffice, openpyxl) ignore them and keep the dropdown."""
+    import os
+    import re
+    import zipfile
+    from pathlib import Path
+
+    from .recalc import _sheet_files
+
+    path = Path(path)
+    col, row = re.match(r"([A-Z]+)(\d+)$", YEAR_CELL).groups()
+    link = f"${col}${row}"
+    with zipfile.ZipFile(path) as zin:
+        sheet_part = _sheet_files(zin)[spec["sheet"]]
+        folder, name = sheet_part.rsplit("/", 1)
+        rels_part = f"{folder}/_rels/{name}.rels"
+        names = set(zin.namelist())
+        n = 1
+        while f"xl/ctrlProps/ctrlProp{n}.xml" in names or f"xl/drawings/vmlControls{n}.vml" in names:
+            n += 1
+        ctrl_part, vml_part = f"xl/ctrlProps/ctrlProp{n}.xml", f"xl/drawings/vmlControls{n}.vml"
+        vml_rid, ctrl_rid = "rIdYearSpinVml", "rIdYearSpinCtrl"
+
+        sheet = zin.read(sheet_part).decode("utf-8")
+        if "<legacyDrawing" in sheet:  # a sheet has one VML part; the Dashboard has no comments
+            raise RuntimeError(f"{spec['sheet']} already has a VML drawing; spin button not added")
+        extra = f'<legacyDrawing xmlns:r="{_NS_R}" r:id="{vml_rid}"/>' + _spinner_controls(ctrl_rid)
+        m = re.search(r"<drawing\b[^>]*/>", sheet)
+        if m:
+            sheet = sheet[:m.end()] + extra + sheet[m.end():]
+        else:
+            m = re.search(r"<(?:tableParts|extLst)\b|</worksheet>", sheet)
+            sheet = sheet[:m.start()] + extra + sheet[m.start():]
+
+        new_rels = (f'<Relationship Type="{_REL_VML}" Target="/{vml_part}" Id="{vml_rid}"/>'
+                    f'<Relationship Type="{_REL_CTRL}" Target="/{ctrl_part}" Id="{ctrl_rid}"/>')
+        if rels_part in names:
+            rels = zin.read(rels_part).decode("utf-8").replace("</Relationships>", new_rels + "</Relationships>")
+        else:
+            rels = (f'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{new_rels}'
+                    '</Relationships>')
+
+        ct = zin.read("[Content_Types].xml").decode("utf-8")
+        if 'Extension="vml"' not in ct:
+            ct = ct.replace("<Default ", f'<Default Extension="vml" ContentType="{_CT_VML}"/><Default ', 1)
+        ct = ct.replace("</Types>", f'<Override PartName="/{ctrl_part}" ContentType="{_CT_CTRL}"/></Types>')
+
+        replace = {sheet_part: sheet, rels_part: rels, "[Content_Types].xml": ct}
+        tmp = path.with_name(path.name + ".spinner")
+        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zout:
+            for item in zin.infolist():
+                data = replace.pop(item.filename, None)
+                zout.writestr(item, data.encode("utf-8") if data is not None else zin.read(item.filename))
+            for part, data in replace.items():  # a rels part the sheet did not have yet
+                zout.writestr(part, data.encode("utf-8"))
+            zout.writestr(vml_part, _spinner_vml(spec, link).encode("utf-8"))
+            zout.writestr(ctrl_part, _spinner_ctrl_prop(spec, link).encode("utf-8"))
+    os.replace(tmp, path)

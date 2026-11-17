@@ -3260,8 +3260,12 @@ def write_model(path, *args, cache_values: Optional[bool] = None, **kwargs) -> s
 
     from . import recalc
 
+    from .dashboard import add_year_spinner
     wb = build_workbook(*args, **kwargs)
     wb.save(path)
+    spinner = getattr(wb, "year_spinner", None)
+    if spinner:
+        add_year_spinner(path, spinner)  # form control next to Dashboard!E6 (openpyxl cannot write one)
     if cache_values is None:
         cache_values = os.environ.get("EQUITY_AGENT_CACHE_VALUES", "1") != "0"
     if cache_values and recalc.soffice_path() is not None:

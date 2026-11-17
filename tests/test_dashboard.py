@@ -203,3 +203,25 @@ def test_selected_year_shows_a_or_e_and_moves_highlights(built_tcs, res_tcs, tmp
     assert g(f"{col}{lay_tcs.hist + 3}") == 0
     assert g(f"B{lay_tcs.fcf + 3}") == y - 2000
     assert g(f"C{lay_tcs.fcf + 3}") == pytest.approx(g(f"{col}{lay_tcs.fcf + 2}"))
+
+
+# ------------------------------------------------------------------ year spin button
+def test_year_spin_button_linked_to_e6(built_tcs, res_tcs):
+    """An up / down form control (no macros) sits on the right edge of E6:E7 and steps Dashboard!E6 through the
+    selectable years."""
+    with zipfile.ZipFile(built_tcs.xlsx_path) as z:
+        idx = openpyxl.load_workbook(z.filename, read_only=True).sheetnames.index("Dashboard") + 1
+        sheet = z.read(f"xl/worksheets/sheet{idx}.xml").decode()
+        rels = z.read(f"xl/worksheets/_rels/sheet{idx}.xml.rels").decode()
+        ct = z.read("[Content_Types].xml").decode()
+        vml_part = re.search(r'Target="/([^"]*vmlControls\d+\.vml)"', rels).group(1)
+        ctrl_part = re.search(r'Target="/([^"]*ctrlProp\d+\.xml)"', rels).group(1)
+        vml, ctrl = z.read(vml_part).decode(), z.read(ctrl_part).decode()
+    years = res_tcs.fin.years
+    assert "<legacyDrawing" in sheet and 'name="Year Spinner"' in sheet
+    assert sheet.index("<drawing") < sheet.index("<legacyDrawing") < sheet.index("<controls>")
+    assert f'PartName="/{ctrl_part}"' in ct and 'Extension="vml"' in ct
+    assert 'objectType="Spin"' in ctrl and 'fmlaLink="$E$6"' in ctrl
+    assert f'min="{years[0]}"' in ctrl and f'max="{years[-1] + 5}"' in ctrl and f'val="{years[-1]}"' in ctrl
+    assert 'ObjectType="Spin"' in vml and "<x:FmlaLink>$E$6</x:FmlaLink>" in vml
+    assert re.search(r"<x:Anchor>4, \d+, 5, \d+, 4, \d+, 6, \d+</x:Anchor>", vml)  # inside E6:E7
