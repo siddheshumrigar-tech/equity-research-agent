@@ -151,6 +151,20 @@ def test_print_setup(wb):
     assert dash.page_setup.fitToWidth == 1 and dash.page_setup.fitToHeight == 1
 
 
+def test_print_area_covers_charts_and_images(wb):
+    """Excel prints only the print area, so charts that reach past the last used column must widen it."""
+    from openpyxl.utils import range_boundaries
+    for ws in wb.worksheets:
+        drawings = list(ws._charts) + list(ws._images)
+        if not drawings:
+            continue
+        _, _, max_col, max_row = range_boundaries(ws.print_area.split(",")[0].split("!")[-1].replace("$", ""))
+        for d in drawings:
+            a = d.anchor
+            end = getattr(a, "to", None) or a._from
+            assert end.col + 1 <= max_col and end.row + 1 <= max_row, (ws.title, end.col, end.row, ws.print_area)
+
+
 def test_units_in_headers(wb):
     skip = {"Cover Page", "Dashboard", "Dashboard_Calc", "Analyst Inputs"}
     for ws in wb.worksheets:
@@ -185,38 +199,82 @@ def test_number_formats_avoid_negative_zero(wb):
                 if f and f != "General" and isinstance(c.value, (int, float, str)) and not xw.is_date_format(f):
                     seen.add(f)
                     assert xw.safe_format(f) == f, (ws.title, c.coordinate, f)
-    assert any(f.startswith("[>=") for f in seen)
+    assert any(f.startswith("[<=-") for f in seen)
 
 
 def test_safe_format_unit():
-    assert xw.safe_format("0.0%") == '[>=0.0005]0.0%;[>-0.0005]"0.0%";-0.0%'
-    assert xw.safe_format("#,##0;(#,##0);0") == '[>=0.5]#,##0;[>-0.5]"0";(#,##0)'
-    assert xw.safe_format('0.00"x"') == '[>=0.005]0.00"x";[>-0.005]"0.00x";-0.00"x"'
-    assert xw.safe_format("+0.0%;-0.0%;0.0%") == '[>=0.0005]+0.0%;[>-0.0005]"0.0%";-0.0%'
+    # Excel adds a minus sign to a negative value in any section whose condition is not strictly negative (the
+    # else section included), so small negatives go in a [<0] section and the rest of the negatives in [<=-h]
+    assert xw.safe_format("0.0%") == '[<=-0.0005]-0.0%;[<0]"0.0%";0.0%'
+    assert xw.safe_format("#,##0;(#,##0);0") == '[<=-0.5](#,##0);[<0]"0";#,##0'
+    assert xw.safe_format('0.00"x"') == '[<=-0.005]-0.00"x";[<0]"0.00x";0.00"x"'
+    assert xw.safe_format("+0.0%;-0.0%;0.0%") == '[<=-0.0005]-0.0%;[<0]"0.0%";+0.0%'
     assert xw.safe_format("dd-mmm-yyyy") == "dd-mmm-yyyy"
     assert xw.safe_format(xw.safe_format("0.0%")) == xw.safe_format("0.0%")
 
 
-@pytest.mark.skipif(erecalc.soffice_path() is None, reason="LibreOffice not installed")
-def test_safe_formats_render_without_negative_zero(tmp_path):
-    import subprocess
-    fmts = ["0.0%", "#,##0;(#,##0);0", "#,##0.0;(#,##0.0);0.0", "#,##0.00", '"₹ "#,##0.00', '0.00"x"', "0%", "0.00"]
-    vals = [-0.0003, -0.00004, 0.0003, -2.5, 3.25]
+RENDER_FMTS = ["0.0%", "#,##0;(#,##0);0", "#,##0.0;(#,##0.0);0.0", "#,##0.00", '"₹ "#,##0.00', '0.00"x"', "0%", "0.00",
+               "+0.0%;-0.0%;0.0%"]
+RENDER_VALS = [-0.0003, -0.00004, 0.0003, -2.5, 3.25, 0]
+# What Excel shows for each value (rows) in each format (columns)
+EXCEL_TEXT = [
+    ["0.0%", "0", "0.0", "0.00", "₹ 0.00", "0.00x", "0%", "0.00", "0.0%"],
+    ["0.0%", "0", "0.0", "0.00", "₹ 0.00", "0.00x", "0%", "0.00", "0.0%"],
+    ["0.0%", "0", "0.0", "0.00", "₹ 0.00", "0.00x", "0%", "0.00", "+0.0%"],
+    ["-250.0%", "(3)", "(2.5)", "-2.50", "-₹ 2.50", "-2.50x", "-250%", "-2.50", "-250.0%"],
+    ["325.0%", "3", "3.3", "3.25", "₹ 3.25", "3.25x", "325%", "3.25", "+325.0%"],
+    ["0.0%", "0", "0.0", "0.00", "₹ 0.00", "0.00x", "0%", "0.00", "+0.0%"],
+]
+
+
+def _render_book(path):
     book = openpyxl.Workbook()
     ws = book.active
-    for j, f in enumerate(fmts):
-        for i, v in enumerate(vals):
+    for j, f in enumerate(RENDER_FMTS):
+        for i, v in enumerate(RENDER_VALS):
             ws.cell(i + 1, j + 1, f"={v}*1").number_format = xw.safe_format(f)
+    book.save(path)
+
+
+def _excel():
+    try:
+        import win32com.client
+        return win32com.client.DispatchEx("Excel.Application")
+    except Exception:  # no pywin32 or no Excel
+        return None
+
+
+@pytest.mark.skipif(erecalc.soffice_path() is None, reason="LibreOffice not installed")
+def test_safe_formats_render_without_negative_zero_libreoffice(tmp_path):
+    """LibreOffice shows no negative zero either (it adds its own minus sign in the first section, so its
+    negatives read "--2.50"; the workbook is formatted for Excel)."""
+    import subprocess
     p = tmp_path / "f.xlsx"
-    book.save(p)
+    _render_book(p)
     subprocess.run([erecalc.soffice_path(), "--headless", "--convert-to",
                     "csv:Text - txt - csv (StarCalc):44,34,76,1,,0,false,true,true", "--outdir", str(tmp_path), str(p)],
                    check=True, capture_output=True, timeout=180)
-    rows = [r.split(",") for r in (tmp_path / "f.csv").read_text(encoding="utf-8").splitlines()]
     text = (tmp_path / "f.csv").read_text(encoding="utf-8")
     assert not re.search(r"(^|[,\"(])-0(\.0+)?(%|x)?($|[,\"])", text, re.M), text
     assert "(0)" not in text and "(0.0)" not in text
-    assert rows[3][0] == "-250.0%"
+
+
+def test_safe_formats_render_in_excel(tmp_path):
+    xl = _excel()
+    if xl is None:
+        pytest.skip("Microsoft Excel not available")
+    p = tmp_path / "f.xlsx"
+    _render_book(p)
+    try:
+        xl.Visible, xl.DisplayAlerts = False, False
+        book = xl.Workbooks.Open(str(p), 0, True)
+        ws = book.Worksheets(1)
+        ws.Columns.AutoFit()
+        shown = [[ws.Cells(i + 1, j + 1).Text for j in range(len(RENDER_FMTS))] for i in range(len(RENDER_VALS))]
+        book.Close(False)
+    finally:
+        xl.Quit()
+    assert shown == EXCEL_TEXT
 
 
 def test_analyst_inputs_sheet_has_unit_column(wb):

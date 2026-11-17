@@ -76,10 +76,11 @@ def _other_slice_label() -> str:
 
 
 def slice_format(name: str) -> str:
-    """Number format of a "where revenue goes" share: the slice name and the share, nothing for a zero share
-    (conditional sections, so the hygiene pass leaves it as is)."""
+    """Number format of a "where revenue goes" share: the slice name and the share, nothing for a share that rounds
+    to zero (conditional sections, so the hygiene pass leaves it as is; the negative section's condition is strictly
+    negative, so Excel adds no second minus sign)."""
     name = name.replace('"', "'")
-    return f'[>=0.005]"{name} "0%;[>-0.005]"";-0%'
+    return f'[>=0.005]"{name} "0%;[<=-0.005]"{name} "-0%;""'
 
 
 def share_box_cell(key: str) -> str:

@@ -16,16 +16,19 @@
   </tr>
 </table>
 
-<sub>Real-data snapshots from a live run on 12 November 2026. Figures change with each run.</sub>
+<sub>Real-data snapshots from a live run on 17 November 2026. Figures change with each run.</sub>
 
 Give it an NSE symbol and it returns, built from **reported Screener.in data**:
 
 1. **An Excel financial model** with a Tesla-style executive Dashboard in the company's own brand colour, a
-   3-statement model (reported actuals + 5-year forecast formulas), a 3-stage DCF, valuation summary, peers and
-   scenarios. Every valuation item is a live formula.
-2. **A broker-style PDF research report** (front page with rating, target and data sidebar, story in charts,
-   quarterly results, financial analysis, multi-year peer comparison, valuation with scenarios, technical view,
-   financial statements, sources and disclosures) that uses the same numbers.
+   3-statement model (reported actuals + 5-year forecast formulas) anchored on the reported quarters, a revenue
+   build by segment, lease / debt / minority / share-count schedules, a 3-stage DCF from the valuation date,
+   valuation summary with football field and target sensitivity, peers, scenarios, ratios and a Checks sheet. Every
+   valuation and forecast item is a live formula, and the file is saved with calculated values.
+2. **A broker-style PDF research report** (front page with rating, target and data sidebar, contents and bookmarks,
+   story in charts, quarterly results, financial analysis, multi-year peer comparison, valuation with scenarios,
+   change in estimates and target-price history, technical view, financial statements, sources and disclosures)
+   that uses the same numbers.
 3. **A `summary.json`** and a **`research_pack.json`** for the AI agent (Claude, Hermes, Codex, Cursor) that ran it.
 
 The tool makes no LLM calls. The host agent researches the company and writes the qualitative sections
@@ -59,18 +62,25 @@ flowchart LR
 **Step 1: draft run.** The engine downloads the company's Screener.in page and yfinance prices, then:
 
 * checks the reported data. A run that fails validation stops with exit code 4 instead of filling gaps.
-* sets forecast drivers from the last three reported years and applies any sourced analyst inputs.
-* forecasts five years in base, bull and bear cases.
-* values the company with a 3-stage DCF, P/E against its own five-year history and EV/EBITDA against Screener peers. The weights are 50/25/25, unless a sourced sum-of-the-parts replaces the blend.
-* runs credibility checks, for example a terminal value above 75% of enterprise value or a target more than 40% away from the share price.
+* takes one market snapshot (price, price date, 52-week range) used everywhere.
+* sets the first forecast year from the reported quarters, then glides growth and margin to long-run anchors (company
+  history and trimmed peer growth). A sourced revenue build by segment (IT services, autos, consumer, multi-segment
+  templates) replaces top-down growth when the host agent supplies the KPIs.
+* forecasts five years in base, bull and bear cases (full stress: growth, margin, capex, WACC, terminal growth,
+  multiples).
+* values the company with a 3-stage DCF from the valuation date, P/E against its own five-year history (partial
+  reversion to the median) and EV/EBITDA against the trimmed peer median. The weights are 50/25/25, unless a sourced
+  sum-of-the-parts replaces the blend (required for multi-segment companies).
+* runs credibility checks, for example a terminal value above 75% of enterprise value, a target more than 40% away
+  from the share price or a bear case above the price.
 * writes a watermarked draft PDF, the Excel model, `summary.json` and `research_pack.json`.
 
 **Between the steps: research.** The host agent reads `research_pack.json`, which holds the model numbers, the flags it must answer, peers, quarterly results, shareholding and technicals. It researches from primary sources first (annual report, earnings-call transcripts, investor presentations, exchange filings). Then it writes:
 
-* `<SYMBOL>_narrative.json`: thesis, company overview, industry, Porter's five forces, SWOT, PESTLE, ESG, risks, corporate actions and the sources list. Every fact carries a citation.
-* `<SYMBOL>_analyst_inputs.json` (optional): sourced changes to forecast drivers, terminal growth, the peer list, sum-of-the-parts segments and catalysts.
+* `<SYMBOL>_narrative.json`: thesis, company overview, industry, Porter's five forces, SWOT, PESTLE, ESG, risks (each with a model shock or an estimated impact on the target), corporate actions and the sources list. Every fact carries a citation. Frameworks that are present must be complete.
+* `<SYMBOL>_analyst_inputs.json` (optional): sourced changes to forecast drivers, terminal growth, the peer list, a revenue build by segment, sum-of-the-parts segments and catalysts.
 
-**Step 2: final render.** `--render` reuses the cached data, so the numbers match the draft. It validates the narrative, applies the analyst inputs and writes the final files. The host agent then reads `summary.json` and passes the rating, target, flags and warnings on to the user.
+**Step 2: final render.** `--render` reuses the cached data, so the numbers match the draft. It validates the narrative, applies the analyst inputs and writes the final files. Each final render also appends a line to `output/history/<SYMBOL>.jsonl`, which the next report uses for the change in estimates and the target-price history. The host agent then reads `summary.json` and passes the rating, target, flags and warnings on to the user.
 
 ### Guardrails
 
@@ -78,26 +88,33 @@ flowchart LR
 * **Changes need sources.** Each analyst input must cite a source. Entries without one are rejected.
 * **Flags need answers.** Every high-severity flag needs a written response in the narrative, or the host agent must fix the inputs and render again.
 * **Analyst inputs are labelled.** The Excel and PDF outputs mark them as analyst inputs, so readers can tell them apart from reported figures.
+* **Review status is stated.** Every report says whether a human analyst reviewed it (a `review` block in the narrative); until then the PDF lists the narrative checks for the reviewer.
 * **Scope.** Banks and NBFCs are rejected with exit code 3 because they use a different statement format.
 
 ### Example output
 
-The TCS summary from the 12 November 2026 run, trimmed:
+The TCS summary from the 17 November 2026 run, trimmed:
 
 ```json
 {
   "symbol": "TCS",
   "report_stage": "final",
-  "price": 2472.0,
+  "price": 2407.0,
+  "price_date": "2026-11-17",
   "valuation": {
-    "target_price": 3106.84,
-    "upside": 0.2568,
-    "expected_total_return": 0.2827,
+    "dcf_value_12m": 2893.38,
+    "pe_value": 3381.82,
+    "ev_ebitda_value": 2776.58,
+    "target_price": 2986.29,
+    "upside": 0.2407,
+    "expected_total_return": 0.2673,
     "rating": "BUY",
     "target_method": "blend",
-    "weights": {"dcf": 0.5, "pe": 0.25, "ev_ebitda": 0.25}
+    "weights": {"dcf": 0.5, "pe": 0.25, "ev_ebitda": 0.25},
+    "scenarios": {"bear": {"target": 1942.21}, "base": {"target": 2986.29}, "bull": {"target": 4197.26}}
   },
-  "high_flags_unanswered": []
+  "high_flags_unanswered": [],
+  "reviewed_by_human": false
 }
 ```
 
@@ -133,40 +150,61 @@ Banks and NBFCs use a different statement format and are rejected for now (exit 
 
 ![TCS Excel dashboard, FY26](docs/assets/screenshots/tcs_excel_dashboard.png)
 
-<sub>Dashboard tab of the TCS model from the 12 November 2026 run, exported from Excel. Every figure is a live formula
+<sub>Dashboard tab of the TCS model from the 17 November 2026 run, exported from Excel. Every figure is a live formula
 and matches the PDF report.</sub>
 
 | Tab | What it holds |
 |---|---|
-| Cover Page | Summary, data sources, contents, data warnings |
-| Dashboard | Banner with logo, **Financial Year** selector (E6), 7 KPI cards (Revenue, COGS, OPEX, Gross Profit, Net Profit, ROA, ROE) with change vs prior year, share-info box (sector, market cap, price, fair value, STATUS) and 8 charts: Revenue Growth, Expense Breakup, Where Revenue Goes, Margins, P&L Waterfall, Trade Cycle, Liquidity Ratios, Free Cash Flow |
-| Drivers | Forecast drivers = 3-year historical averages, Base / Bull / Bear, scenario switch in C4, per-year columns G:K (analyst overrides shaded orange with a source comment), valuation inputs |
-| Analyst Inputs | Every applied analyst input with its value, the model value it replaced, rationale and source |
+| Cover Page | Summary with live links (price, target, upside, rating, model checks, flag status), data sources, contents, data warnings |
+| Dashboard | Banner with logo, **Financial Year** selector (E6), 7 KPI cards (Revenue, COGS, OPEX, Gross Profit, Net Profit, ROA, ROE) with change vs prior year, share box (industry, market cap, price with date, 12-month target, upside, rating, model checks) and 8 charts: Revenue Growth, Expense Breakup, Where Revenue Goes, Margins, P&L Waterfall, Trade Cycle, Liquidity Ratios, Free Cash Flow (CFO - capex) |
+| Drivers | Historical drivers as formulas over the statements, long-run anchors (company and trimmed peer figures), Base / Bull / Bear offsets, scenario switch in C4, per-year straight-line paths (analyst overrides shaded orange with a source comment), valuation and scenario inputs |
+| Analyst Inputs | Every applied analyst input with its value, unit, the model value it replaced, rationale and source |
 | Cost Breakdown | Screener expense schedule with COGS / operating-expense classification |
-| Income Statement, PP&E Schedule, Working Capital, Cash Flow, Balance Sheet | Reported actuals (blue) and forecast formulas (black). Cash comes from the cash-flow statement, so the balance check is real (no plug) |
-| CAPM & WACC, DCF Valuation | Cost of capital, 3-stage FCFF DCF (5 explicit + 5 fade years + value-driver terminal value), equity bridge, roll-forward, formula-driven WACC x g sensitivity |
-| Valuation Summary | DCF, P/E vs own history, EV/EBITDA vs peers, weights, target, expected total return, rating |
-| Peers | Snapshot on one set of definitions with live medians, and 5 fiscal years of revenue growth, EBITDA and net margin, ROE and ROCE for the company and each peer, with the live peer median, the company's gap and years above the median |
-| Scenarios | Bull / base / bear values and the probability-weighted value, with a check cell |
+| Revenue Build | Segment KPIs by sector template, reconciliation to reported revenue, base-case growth and the active-scenario revenue (or a note when the fallback is used) |
+| Income Statement, Quarterly | Reported actuals (blue) and forecast formulas (black); the last 12 quarters with YoY / QoQ, TTM and the FY1 estimate from year to date + remaining quarters |
+| PP&E Schedule, Working Capital, Cash Flow, Balance Sheet | Capex = maintenance + growth (sales-to-capital), depreciation capped at the opening net block, CWIP ratio; cash comes from the cash-flow statement, so the balance check is real (no plug) |
+| Schedules, Ratios | Leases, debt, minority interest, share count and current EV; DuPont, ROIC, ROCE, per-share figures and multiples by year |
+| CAPM & WACC, DCF Valuation | Cost of capital, 3-stage FCFF DCF from the valuation date (stub first year, 5 explicit + 5 fade years, value-driver terminal value), equity bridge on the latest reported balance sheet, roll-forward, WACC x g sensitivity |
+| Valuation Summary | DCF, P/E with partial reversion, EV/EBITDA vs the trimmed peer median, sum-of-the-parts, weights, target, expected total return, rating; target grids (WACC x g, P/E x EPS), football field and implied multiples |
+| Peers | Snapshot on one set of definitions with the trim (balance-sheet date, 0-100x, Tukey fences) and live medians, and 5 fiscal years of growth, margins, ROE and ROCE for the company and each peer |
+| Scenarios | Bull / base / bear values and the probability-weighted value, reverse DCF, with snapshot checks |
+| Checks | Integrity checks (balance sheet, cash flow, net block, WACC - g, weights, scenario order, quarters vs annual, anchors) behind the MODEL CHECKS cell, plus the credibility items and flags |
 | Dashboard_Calc (hidden) | INDEX/MATCH lookups by the selected year that feed the Dashboard |
 
 Change E6 on the Dashboard to see any year (reported or forecast). Change Drivers!C4 to switch scenario; only the
-forecast years change. The workbook recalculates when opened.
+forecast years change. Input cells are blue on yellow (orange for sourced analyst inputs); every sheet is protected
+without a password. The workbook is saved with calculated values (LibreOffice recalculates it at build when
+installed) and recalculates when opened.
 
 ## Method
 
-* **Forecast drivers** from the last 3 reported years: revenue CAGR, COGS %, EBITDA margin, other income %, interest
-  rate on borrowings, depreciation % of opening gross block, tax rate, minority share of profit, capex %,
-  receivable/inventory/payable days (gliding from the last reported year), dividend payout. Bull/Bear: growth +/-3 pp,
-  EBITDA margin +/-1.5 pp, capex x0.9 / x1.1. Sourced analyst inputs replace individual years.
-* **Valuation**: Ke = Rf + Blume beta x ERP; WACC on market-cap and borrowing weights. 3-stage DCF: FCFF for 5
-  explicit years, 5 fade years (growth to g, ROIC to the terminal return on new capital, default
-  WACC + 50% of (ROIC - WACC)), value-driver terminal value, mid-year discounting, rolled forward 12 months.
-  P/E vs the company's own 5-year history (traded prices, each year's share count) and EV/EBITDA vs the Screener peer
-  median, both on next-twelve-months earnings. Target = 50% DCF + 25% P/E + 25% EV/EBITDA (renormalised when a method
-  is missing); a sourced sum-of-the-parts replaces the blend. Rating on 12-month expected total return (upside +
-  dividend yield): BUY >= +15%, ADD >= +5%, REDUCE >= -5%, else SELL. Also: bull / base / bear through forecast, DCF
-  and multiples, a probability-weighted value, a reverse DCF, an exit-multiple cross-check and two sensitivity grids.
+* **Reported figures**: tax = PBT - net profit; minority share from Screener "Minority share"; EPS, P/E history,
+  dividends and reserves on profit attributable to shareholders; P/E on Screener "Profit for PE" (excluding
+  exceptional items). Shares = attributable profit / reported EPS; EV = market cap + borrowings incl. leases +
+  minority - cash - investments on the latest reported balance sheet.
+* **Forecast drivers**: FY1 = reported year to date + last year's remaining quarters x (1 + YTD growth), EBITDA on
+  the YTD margin. Years 2-5 glide in a straight line to long-run anchors: growth = average of the 10-year company CAGR
+  and the Tukey-trimmed peer-median 5-year growth, bounded between terminal growth and 20%; margin = 10-year median
+  EBITDA margin. Capex = non-lease depreciation x (1 + growth) + new revenue / 5-year sales-to-capital; depreciation
+  capped at the opening net block, with retirements; CWIP as a ratio to capex; leases, minority interest and share
+  count forecast in schedules. Working-capital days glide from the last reported year. Bull / bear: growth +/-3 pp,
+  EBITDA margin +/-1.5 pp, capex x0.9 / x1.1, WACC -/+1 pp, terminal growth +0.5 / -1 pp (below the risk-free rate),
+  P/E and peer multiples at their bull / bear values. Sourced analyst inputs replace individual years.
+* **Revenue build** (optional, sourced by the host agent): 5 sector templates (IT services: US$ revenue from
+  constant-currency growth and USD/INR, headcount cross-check; autos: units x revenue per unit; consumer: volume and
+  price / mix; multi-segment: segment revenue and EBITDA margin with a linked sum-of-the-parts; generic fallback).
+  At least 3 reported years per KPI; the base year must match reported revenue within 2%. Without it the model uses
+  top-down growth and says so in the PDF and `summary.json`.
+* **Valuation**: Ke = Rf + Blume beta x ERP; WACC on market-cap and borrowing weights. 3-stage DCF discounted from
+  the valuation date (stub first year): FCFF for 5 explicit years, 5 fade years (growth to g, reinvestment to
+  g / RONIC, RONIC capped at 40%), value-driver terminal value, rolled forward 12 months. P/E: base multiple = current
+  + 50% of the gap to the 5-year median (years above 2x the median dropped), bear = min(current, base - 1 SD),
+  bull = max(current, base + 1 SD), on NTM EPS. EV/EBITDA: Tukey-trimmed (1.5 x IQR) peer median on NTM EBITDA (25th /
+  75th percentile in the bear / bull case). Target = 50% DCF + 25% P/E + 25% EV/EBITDA (renormalised when a method is
+  missing); a sourced sum-of-the-parts replaces the blend, and multi-segment companies without one get no EV/EBITDA
+  weight and a high flag. Rating on 12-month expected total return (upside + dividend yield): BUY >= +15%,
+  ADD >= +5%, REDUCE >= -5%, else SELL. Also: a probability-weighted value, a reverse DCF, an exit-multiple
+  cross-check, target sensitivity grids, a football field and the multiples implied by the target.
 * **One definition per ratio** (`equity_agent/ratios.py`), used by the PDF, the Excel formulas, the peer tables and
   the narrative tokens; `tests/test_parity.py` recalculates the workbook and checks every year.
   ROE = net profit / average equity, ROA = net profit / average total assets, ROCE = (PBT + interest) / average
@@ -175,14 +213,18 @@ forecast years change. The workbook recalculates when opened.
 * **Cost of revenue** follows each company's cost mix. Material and manufacturing items are COGS. When they average
   under 30% of total expenses over the last three years (IT, engineering and other service businesses), employee
   cost is counted in COGS as well, so gross margin and inventory days stay meaningful.
+* **Free cash flow** is CFO - capex in every chart and table; FCFF appears only in the DCF.
 * **Credibility checks** flag a terminal value above 75% of EV, DCF and multiples more than 2x apart, a target more
-  than 40% from the price, negative FCFF, an unreachable reverse DCF, clamped drivers, stale market inputs and
-  year-to-date growth far from the forecast. The host agent must answer every high-severity flag in the narrative.
+  than 40% from the price, negative FCFF, capped returns, a bear case above the price, an unreachable reverse DCF,
+  clamped drivers, stale market inputs or price, year-to-date growth far from the forecast, an FY1 below trailing
+  revenue or implying a decline in the remaining quarters, and a multi-segment company without a sum of the parts.
+  The host agent must answer every high-severity flag in the narrative.
 * **Technicals**: 50/200-day moving averages, RSI(14) with Wilder smoothing, support / resistance from swing closes,
   returns vs the Nifty 50, all computed from daily closes.
 * **Approximations** (labelled in the outputs): Screener does not split current and non-current items, so liquidity
   ratios use receivables + inventory + cash + other assets over payables + short-term borrowings + other liabilities.
-  Tax in actual years = PBT x reported tax %; the gap to reported net profit is shown as a separate line.
+  Multi-segment companies are a configured list (`config/market.json`, `multi_segment.symbols`), because Screener
+  has no segment data.
 
 ## Command-line options
 
@@ -210,26 +252,34 @@ docker build -t equity-agent .
 docker run --rm -v "$PWD/output:/app/output" equity-agent --ticker ASIANPAINT
 ```
 
+The image includes LibreOffice Calc, so the workbook is saved with calculated values.
+
 ## Tests
 
 ```bash
 python -m pytest
 ```
 
-Tests run offline against saved Screener responses in `tests/fixtures/` (refresh them with
-`python scripts/capture_fixture.py TATATECH ASIANPAINT HDFCBANK`). Workbook formulas are recalculated with
-LibreOffice when installed, otherwise with the `formulas` package, and compared to the Python engine.
+Tests run offline against saved Screener responses in `tests/fixtures/` (TATATECH, ASIANPAINT, TCS, RELIANCE,
+MARUTI; refresh them with `python scripts/capture_fixture.py TATATECH ASIANPAINT HDFCBANK`). Workbook formulas are
+recalculated with LibreOffice when installed, otherwise with the `formulas` package, and compared to the Python
+engine. Number formats are checked in Excel when it is installed (Windows, pywin32). Set `EQUITY_AGENT_CACHE_VALUES=0`
+to skip saving calculated values and `EQUITY_AGENT_NO_HISTORY=1` to switch the estimate history off.
+`python scripts/snapshot_results.py` records the headline results for the fixtures
+(`tests/fixtures/baseline_snapshot.json` is v1, `v2_snapshot.json` this version).
 
 ## Project layout
 
 ```
 generate_equity_report.py   CLI
-equity_agent/               screener_client, financials, drivers, model_engine, market_data, valuation,
-                            checks, peers, technicals, analyst_inputs, narrative, research_pack,
-                            brand, excel_writer, dashboard, pdf_report, pipeline
+equity_agent/               screener_client, financials, quarterly, drivers, revenue_build, model_engine,
+                            market_data, ratios, valuation, checks, peers, technicals, analyst_inputs,
+                            narrative, research_pack, history, brand, excel_writer, dashboard, recalc,
+                            pdf_report, pipeline
 equity_agent/report/        PDF package: styles, layout, charts, metrics, builder, sections/
 config/market.json          market inputs with sources
 legacy/                     previous single-file generator (kept for the banking code)
+scripts/                    capture_fixture, snapshot_results, baseline_report
 tests/                      offline tests + fixtures
 ```
 

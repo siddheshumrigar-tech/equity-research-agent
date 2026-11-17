@@ -135,13 +135,17 @@ Read `output/<SYMBOL>_summary.json`:
 
 ## 6. Method in one paragraph
 
-Drivers are 3-year historical averages (working-capital days glide from the last year);
-bull / bear move growth, margin and capex. Valuation: 3-stage FCFF DCF (5 explicit years,
-5 fade years toward a terminal return on new capital, value-driver terminal value) rolled
-forward 12 months, P/E vs the company's own 5-year history and EV/EBITDA vs the Screener
-peer median, both on next-twelve-months earnings; weights 50 / 25 / 25 (config). Rating on
-expected total return: BUY >= 15%, ADD >= 5%, REDUCE >= -5%, else SELL. Credibility checks
-flag a terminal value above 75% of EV, DCF vs multiples more than 2x apart, |upside| above
-40%, negative FCFF, an unreachable reverse DCF, clamped drivers, stale market inputs and
-quarterly growth far from the forecast. Market inputs live in `config/market.json`; update
+FY1 comes from the reported quarters (year to date + last year's remaining quarters at the
+YTD growth); years 2-5 glide to long-run growth and margin anchors (company history and
+trimmed peer growth); a sourced revenue build replaces top-down growth. Capex is maintenance
++ growth at the 5-year sales-to-capital ratio. Bull / bear move growth, margin, capex, WACC,
+terminal growth and the multiples. Valuation: 3-stage FCFF DCF from the valuation date (5
+explicit years, 5 fade years toward g / RONIC, value-driver terminal value) rolled forward 12
+months; P/E at current + 50% of the gap to the 5-year median on NTM EPS; EV/EBITDA at the
+Tukey-trimmed peer median; weights 50 / 25 / 25 (config), or a sourced sum-of-the-parts
+(required for the multi-segment list). Rating on expected total return: BUY >= 15%,
+ADD >= 5%, REDUCE >= -5%, else SELL. Credibility checks flag, among others, a terminal value
+above 75% of EV, DCF vs multiples more than 2x apart, |upside| above 40%, negative FCFF, a bear
+case above the price, an FY1 below trailing revenue and a multi-segment company without a
+sum of the parts; answer every high flag. Market inputs live in `config/market.json`; update
 them when they go stale. The report is not investment advice.

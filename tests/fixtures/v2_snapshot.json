@@ -1,0 +1,68 @@
+{
+  "generated_at": "2026-11-17T22:52:40",
+  "commit": "c623ae3",
+  "note": "Offline fixtures, no analyst inputs. After record (v2) for the before/after table in baseline.md; not a test.",
+  "results": {
+    "TATATECH": {
+      "price": 676.0,
+      "target_price": 678.73,
+      "upside": 0.004,
+      "rating": "REDUCE",
+      "dcf_value": 385.46,
+      "dcf_value_12m": 429.79,
+      "pe_value": 978.06,
+      "ev_ebitda_value": 877.26,
+      "tv_share_of_ev": 0.7243,
+      "flags": [
+        "DCF_RELATIVE_DIVERGENCE"
+      ]
+    },
+    "ASIANPAINT": {
+      "price": 2550.0,
+      "target_price": 1698.23,
+      "upside": -0.334,
+      "rating": "SELL",
+      "dcf_value": 775.94,
+      "dcf_value_12m": 860.67,
+      "pe_value": 3112.26,
+      "ev_ebitda_value": 1959.33,
+      "tv_share_of_ev": 0.642,
+      "flags": [
+        "DCF_RELATIVE_DIVERGENCE"
+      ]
+    },
+    "TCS": {
+      "price": 2472.0,
+      "target_price": 3419.42,
+      "upside": 0.3833,
+      "rating": "BUY",
+      "dcf_value": 3193.81,
+      "dcf_value_12m": 3476.96,
+      "pe_value": 3678.75,
+      "ev_ebitda_value": 3045.0,
+      "tv_share_of_ev": 0.6034,
+      "flags": [
+        "ROIC_CAPPED",
+        "PRICE_DATE_LAG"
+      ]
+    },
+    "RELIANCE": {
+      "price": 1335.0,
+      "target_price": 1149.56,
+      "upside": -0.1389,
+      "rating": "SELL",
+      "dcf_value": 572.4,
+      "dcf_value_12m": 645.13,
+      "pe_value": 2158.4,
+      "ev_ebitda_value": 866.67,
+      "tv_share_of_ev": 1.4374,
+      "flags": [
+        "TV_SHARE_HIGH",
+        "DCF_RELATIVE_DIVERGENCE",
+        "NEGATIVE_FCFF",
+        "PRICE_DATE_LAG",
+        "MULTI_SEGMENT_NO_SOTP"
+      ]
+    }
+  }
+}

@@ -155,7 +155,7 @@ def test_where_revenue_goes(recalc_tcs, lay_tcs, wb_tcs):
     for k in range(n):  # labels "<name> <share>" from the number format; a zero point prints nothing
         name = D._other_slice_label() if k == n - 1 else names[k]
         for col in "CD":
-            assert calc[f"{col}{p + k}"].number_format == f'[>=0.005]"{name} "0%;[>-0.005]"";-0%'
+            assert calc[f"{col}{p + k}"].number_format == f'[>=0.005]"{name} "0%;[<=-0.005]"{name} "-0%;""'
 
 
 def test_expense_items_under_one_percent_grouped(res_tcs, recalc_tcs, lay_tcs):
