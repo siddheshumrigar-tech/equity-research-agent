@@ -215,6 +215,11 @@ def summary_dict(res: RunResult) -> dict:
         "flags": [fl.to_dict() for fl in res.flags],
         "high_flags_unanswered": [fl.code for fl in high_flags(res.flags)
                                   if not (res.narrative and fl.code in getattr(res.narrative, "flag_responses", {}))],
+        "narrative_lint": list(res.narrative.lint) if res.narrative is not None else None,
+        "narrative_review": getattr(res.narrative, "review", None) if res.narrative is not None else None,
+        "reviewed_by_human": bool(res.narrative is not None and getattr(res.narrative, "review", None)),
+        "risk_impacts": ([(imp.to_dict() if imp is not None else None)
+                          for imp in getattr(res.narrative, "risk_impacts", [])] if res.narrative is not None else None),
         "shareholding_latest": {"quarter": f.shareholding_labels[-1] if f.shareholding_labels else None, **shp},
         "price_performance": ({"absolute": {k: _r(x) for k, x in t.returns.items()},
                                "relative_to_nifty": {k: _r(x) for k, x in t.relative.items()}} if t else None),

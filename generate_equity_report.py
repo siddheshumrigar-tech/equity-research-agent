@@ -107,7 +107,6 @@ def main(argv=None) -> int:
 
             nar_path = Path(args.narrative) if args.narrative else out / f"{symbol}_narrative.json"
             res.narrative = load_narrative(nar_path, res, [f.code for f in high_flags(res.flags)])
-            res.warnings += [f"Narrative lint: {w}" for w in res.narrative.lint]
         write_outputs(res, out, make_pdf=not args.no_pdf)
     except EquityAgentError as exc:
         _write_error(out, symbol, exc.__class__.__name__, str(exc), exc.exit_code)

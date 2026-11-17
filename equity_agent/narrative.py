@@ -12,6 +12,12 @@ exchange filings, industry sources) and writes the narrative. Rules enforced her
 * ``flag_responses`` must answer every high-severity model flag
 * ``headline`` and at least three ``thesis_points`` are required; all other sections are
   optional and are left out of the PDF when missing
+* a framework that is present must be complete: 6 PESTLE factors, 5 Porter forces, >= 3 points per SWOT
+  quadrant, ESG as separate environmental / social / governance texts
+* a risk's ``shock`` ``{driver, delta, years}`` re-runs the model to compute its effect on the target; a plain
+  ``impact_on_tp_pct`` is range-checked and shown as an analyst estimate
+* ``review`` ``{reviewed_by, role, date}`` records a human analyst's review; without it the disclosures say the
+  report was not reviewed
 """
 from __future__ import annotations
 
@@ -54,6 +60,27 @@ THESIS_EXHIBITS = {
     "peer_scatter": "Peer valuation: EV/EBITDA against 3-year revenue growth",
 }
 MARKET_SHARE_TOLERANCE = 0.005  # shares may sum to at most 100% + this (rounding)
+ESG = ("environmental", "social", "governance")
+SWOT_MIN = 3  # bullets per SWOT quadrant
+REVIEW_KEYS = ("reviewed_by", "role", "date")
+RISK_PCT_RANGE = (-0.9, 0.9)  # a plain impact_on_tp_pct (analyst estimate): fraction of the target
+SHOCK_LIMITS = {"pct": 0.20, "days": 120.0, "x": 3.0}  # largest |delta| per driver unit (0.20 = 20 pp)
+
+
+@dataclass
+class RiskImpact:
+    """Effect of one narrative risk on the 12-month target.
+
+    ``basis`` is "model" when the risk gives a ``shock`` (the model re-runs with the driver change) or "analyst
+    estimate" for a plain ``impact_on_tp_pct``."""
+    pct: float
+    target: float
+    basis: str
+    description: str = ""
+
+    def to_dict(self) -> dict:
+        return {"impact_on_target": round(self.pct, 4), "target_if_it_happens": round(self.target, 2),
+                "basis": self.basis, "shock": self.description or None}
 
 
 @dataclass
@@ -62,10 +89,20 @@ class Narrative:
     tokens: Dict[str, str]
     lint: List[str] = field(default_factory=list)
     path: str = ""
+    risk_impacts: List[Optional[RiskImpact]] = field(default_factory=list)  # aligned with data["risks"]
 
     @property
     def flag_responses(self) -> Dict[str, str]:
         return self.data.get("flag_responses", {}) or {}
+
+    @property
+    def review(self) -> Optional[dict]:
+        """``{reviewed_by, role, date}`` when a human analyst reviewed the report, else None."""
+        rv = self.data.get("review")
+        return dict(rv) if isinstance(rv, dict) and all(str(rv.get(k, "")).strip() for k in REVIEW_KEYS) else None
+
+    def risk_impact(self, i: int) -> Optional[RiskImpact]:
+        return self.risk_impacts[i] if 0 <= i < len(self.risk_impacts) else None
 
     def has(self, key: str) -> bool:
         v = self.data.get(key)
@@ -177,7 +214,8 @@ def _strings(data, path="") -> List[tuple]:
     out = []
     if isinstance(data, dict):
         for k, v in data.items():
-            if k in ("sources", "source_ids", "rating", "symbol", "as_of", "prepared_by", "date", "impact_level"):
+            if k in ("sources", "source_ids", "rating", "symbol", "as_of", "prepared_by", "date", "impact_level",
+                     "review", "shock"):
                 continue
             out += _strings(v, f"{path}.{k}" if path else k)
     elif isinstance(data, list):
@@ -235,8 +273,131 @@ def _market_share_errors(ms) -> List[str]:
     return errs
 
 
+def _filled(v) -> bool:
+    return isinstance(v, str) and v.strip() != ""
+
+
+def _framework_errors(data: dict) -> List[str]:
+    """A framework that is present must be complete: 6 PESTLE factors, 5 Porter forces, >= 3 bullets in every SWOT
+    quadrant, and ESG as separate environmental / social / governance texts."""
+    errs: List[str] = []
+    porter = data.get("porter")
+    if porter:
+        if not isinstance(porter, dict):
+            errs.append("porter must be an object keyed by force.")
+        else:
+            for k, v in porter.items():
+                if k not in PORTER_FORCES:
+                    errs.append(f"porter.{k}: unknown force (use {', '.join(PORTER_FORCES)}).")
+                elif not isinstance(v, dict) or v.get("rating") not in RATINGS or not _filled(v.get("evidence")):
+                    errs.append(f"porter.{k} needs rating (low / moderate / high) and evidence.")
+            for k in PORTER_FORCES:
+                if k not in porter:
+                    errs.append(f"porter.{k} is missing: give all five forces or leave porter out.")
+    pestle = data.get("pestle")
+    if pestle:
+        if not isinstance(pestle, dict):
+            errs.append("pestle must be an object keyed by factor.")
+        else:
+            for k in pestle:
+                if k not in PESTLE:
+                    errs.append(f"pestle.{k}: unknown factor (use {', '.join(PESTLE)}).")
+            for k in PESTLE:
+                if not _filled(pestle.get(k)):
+                    errs.append(f"pestle.{k} is missing: give all six factors or leave pestle out.")
+    swot = data.get("swot")
+    if swot:
+        if not isinstance(swot, dict):
+            errs.append("swot must be an object keyed by quadrant.")
+        else:
+            for k in swot:
+                if k not in SWOT:
+                    errs.append(f"swot.{k}: unknown quadrant (use {', '.join(SWOT)}).")
+            for k in SWOT:
+                pts = swot.get(k)
+                n = sum(1 for x in pts if _filled(x)) if isinstance(pts, list) else 0
+                if n < SWOT_MIN:
+                    errs.append(f"swot.{k} needs at least {SWOT_MIN} points (found {n}).")
+    esg = data.get("esg")
+    if esg:
+        if not isinstance(esg, dict):
+            errs.append("esg must be an object with separate 'environmental', 'social' and 'governance' texts.")
+        else:
+            for k in esg:
+                if k not in ESG:
+                    errs.append(f"esg.{k}: unknown pillar (use {', '.join(ESG)}).")
+            for k in ESG:
+                if not _filled(esg.get(k)):
+                    errs.append(f"esg.{k} is missing: give environmental, social and governance or leave esg out.")
+    return errs
+
+
+def _review_errors(rv) -> List[str]:
+    if rv is None:
+        return []
+    if not isinstance(rv, dict):
+        return ["review must be {reviewed_by, role, date} (leave it out when no human analyst reviewed the report)."]
+    errs = [f"review.{k} is required." for k in REVIEW_KEYS if not str(rv.get(k, "")).strip()]
+    if str(rv.get("date", "")).strip() and not re.match(r"^\d{4}-\d{2}-\d{2}$", str(rv["date"])):
+        errs.append("review.date must be YYYY-MM-DD.")
+    return errs
+
+
+def _norm_year(y, labels: List[str]) -> Optional[str]:
+    """'FY27E' or 'FY27' -> the forecast label 'FY27E' when it is a forecast year."""
+    s = str(y).strip().upper()
+    s = s if s.endswith("E") else s + "E"
+    return s if s in labels else None
+
+
+def _risk_errors(risks, driver_units: Optional[Dict[str, str]], year_labels: Optional[List[str]]) -> List[str]:
+    errs: List[str] = []
+    for i, r in enumerate(risks or []):
+        if not isinstance(r, dict) or not _filled(r.get("risk")) or not _filled(r.get("impact")):
+            errs.append(f"risks[{i}] needs 'risk' and 'impact' (and ideally 'mitigant' and a 'shock' or "
+                        "'impact_on_tp_pct').")
+            continue
+        pct, shock = r.get("impact_on_tp_pct"), r.get("shock")
+        if pct is not None and shock is not None:
+            errs.append(f"risks[{i}]: give either 'shock' (the model computes the impact) or 'impact_on_tp_pct', "
+                        "not both.")
+        if pct is not None and (isinstance(pct, bool) or not isinstance(pct, (int, float))
+                                or not RISK_PCT_RANGE[0] <= pct <= RISK_PCT_RANGE[1]):
+            errs.append(f"risks[{i}].impact_on_tp_pct must be a fraction between {RISK_PCT_RANGE[0]} and "
+                        f"{RISK_PCT_RANGE[1]} (-0.10 = 10% below the target).")
+        if shock is None:
+            continue
+        if not isinstance(shock, dict):
+            errs.append(f"risks[{i}].shock must be {{driver, delta, years}}.")
+            continue
+        key, delta, years = shock.get("driver"), shock.get("delta"), shock.get("years")
+        if not isinstance(key, str) or (driver_units is not None and key not in driver_units):
+            errs.append(f"risks[{i}].shock.driver '{key}' is not a model driver"
+                        + (f" (use {', '.join(driver_units)})." if driver_units else "."))
+            key = None
+        if isinstance(delta, bool) or not isinstance(delta, (int, float)) or delta == 0:
+            errs.append(f"risks[{i}].shock.delta must be a non-zero number in the driver's unit "
+                        "(-0.02 = 2 pp for a percentage driver, days for working-capital days).")
+        elif key is not None and driver_units is not None:
+            lim = SHOCK_LIMITS.get(driver_units[key], SHOCK_LIMITS["x"])
+            if abs(delta) > lim:
+                errs.append(f"risks[{i}].shock.delta {delta} is outside +/-{lim:g} for {key} "
+                            f"({'fractions: 0.02 = 2 pp' if driver_units[key] == 'pct' else driver_units[key]}).")
+        if not isinstance(years, list) or not years:
+            errs.append(f"risks[{i}].shock.years must list the forecast years affected, e.g. ['FY27E', 'FY28E'].")
+        elif year_labels is not None:
+            bad = [str(y) for y in years if _norm_year(y, year_labels) is None]
+            if bad:
+                errs.append(f"risks[{i}].shock.years {', '.join(bad)} not in the forecast "
+                            f"({', '.join(year_labels)}).")
+    return errs
+
+
 def validate_narrative(data: dict, tokens: Dict[str, str], high_flag_codes: List[str],
-                       symbol: Optional[str] = None) -> (List[str], List[str]):
+                       symbol: Optional[str] = None, driver_units: Optional[Dict[str, str]] = None,
+                       year_labels: Optional[List[str]] = None) -> (List[str], List[str]):
+    """Errors (any one stops the final render, exit 6) and lint warnings. ``driver_units`` (driver key -> unit) and
+    ``year_labels`` (forecast years) let risk shocks be checked against the model."""
     errs: List[str] = []
     if not isinstance(data, dict):
         return ["narrative must be a JSON object."], []
@@ -273,22 +434,9 @@ def validate_narrative(data: dict, tokens: Dict[str, str], high_flag_codes: List
             errs.append(f"sources[{i}].date must be YYYY-MM-DD.")
     if not srcs:
         errs.append("sources must list at least one source.")
-    porter = data.get("porter") or {}
-    for k, v in porter.items():
-        if k not in PORTER_FORCES:
-            errs.append(f"porter.{k}: unknown force (use {', '.join(PORTER_FORCES)}).")
-            continue
-        if not isinstance(v, dict) or v.get("rating") not in RATINGS or not str(v.get("evidence", "")).strip():
-            errs.append(f"porter.{k} needs rating (low / moderate / high) and evidence.")
-    for k in (data.get("pestle") or {}):
-        if k not in PESTLE:
-            errs.append(f"pestle.{k}: unknown factor (use {', '.join(PESTLE)}).")
-    for k in (data.get("swot") or {}):
-        if k not in SWOT:
-            errs.append(f"swot.{k}: unknown quadrant (use {', '.join(SWOT)}).")
-    for i, r in enumerate(data.get("risks") or []):
-        if not isinstance(r, dict) or not str(r.get("risk", "")).strip() or not str(r.get("impact", "")).strip():
-            errs.append(f"risks[{i}] needs 'risk' and 'impact' (and ideally 'mitigant', 'impact_on_tp_pct').")
+    errs += _framework_errors(data)
+    errs += _review_errors(data.get("review"))
+    errs += _risk_errors(data.get("risks"), driver_units, year_labels)
     fr = data.get("flag_responses") or {}
     for code in high_flag_codes:
         if not str(fr.get(code, "")).strip():
@@ -316,10 +464,93 @@ def load_narrative(path, res, high_flag_codes: List[str]) -> Narrative:
     except ValueError as exc:
         raise InputValidationError(f"{p.name} is not valid JSON: {exc}") from exc
     tokens = build_tokens(res)
-    errs, lint = validate_narrative(data, tokens, high_flag_codes, res.fin.symbol)
+    labels = list(res.forecast.year_labels)
+    errs, lint = validate_narrative(data, tokens, high_flag_codes, res.fin.symbol,
+                                    driver_units={d.key: d.unit for d in res.drivers}, year_labels=labels)
     if errs:
         raise InputValidationError(f"{p.name} failed validation:\n  - " + "\n  - ".join(errs))
-    return Narrative(data=data, tokens=tokens, lint=lint, path=str(p))
+    impacts = risk_impacts(res, data.get("risks") or [])
+    lint += risk_lint(res, impacts)
+    return Narrative(data=data, tokens=tokens, lint=lint, path=str(p), risk_impacts=impacts)
+
+
+# --------------------------------------------------------------------------- #
+# risk impacts
+# --------------------------------------------------------------------------- #
+def _shock_text(res, shock: dict, years: List[str]) -> str:
+    d = res.drivers.items[shock["driver"]]
+    delta = float(shock["delta"])
+    size = (f"{delta * 100:+.1f} pp" if d.unit == "pct" else f"{delta:+.0f} days" if d.unit == "days"
+            else f"{delta:+.2f}x")
+    span = years[0] if len(years) == 1 else (f"{years[0]}-{years[-1]}" if _consecutive(res, years)
+                                             else ", ".join(years))
+    return f"{d.label} {size} in {span}"
+
+
+def _consecutive(res, years: List[str]) -> bool:
+    idx = [list(res.forecast.year_labels).index(y) for y in years]
+    return idx == list(range(idx[0], idx[0] + len(idx)))
+
+
+def shocked_target(res, driver: str, delta: float, years: List[str]) -> float:
+    """12-month target with ``delta`` added to ``driver`` in the given forecast years; every other year and driver
+    keeps its value (all years of the shocked driver are pinned, so the glide to the long-run anchor is unchanged)."""
+    import copy
+    from datetime import date
+
+    from .drivers import Override
+    from .model_engine import run_forecast
+    from .valuation import compute_valuation
+
+    labels = list(res.forecast.year_labels)
+    hit = {labels.index(y) for y in years}
+    d2 = copy.deepcopy(res.drivers)
+    n = len(labels)
+    base = [res.drivers.value(driver, "base", t) for t in range(n)]
+    old = res.drivers.overrides.get(driver, {})
+    d2.overrides[driver] = {t: Override(base[t] + (delta if t in hit else 0.0),
+                                        old[t].source if t in old else "risk shock",
+                                        old[t].kind if t in old else "analyst") for t in range(n)}
+    fc = run_forecast(res.fin, d2, res.forecast.scenario, n)
+    v = compute_valuation(res.fin, d2, fc, res.market, res.cfg, peers=res.peers, analyst=res.analyst,
+                          valuation_date=date.fromisoformat(res.valuation.valuation_date),
+                          compute_reverse=False, compute_extras=False)
+    return v.target_price
+
+
+def risk_impacts(res, risks: List[dict]) -> List[Optional[RiskImpact]]:
+    """Per risk: the model's impact on the target for a ``shock``, the analyst's ``impact_on_tp_pct`` otherwise."""
+    tp = res.valuation.target_price
+    labels = list(res.forecast.year_labels)
+    out: List[Optional[RiskImpact]] = []
+    for r in risks:
+        shock = r.get("shock") if isinstance(r, dict) else None
+        pct = r.get("impact_on_tp_pct") if isinstance(r, dict) else None
+        if isinstance(shock, dict):
+            years = sorted({_norm_year(y, labels) for y in shock["years"]}, key=labels.index)
+            tgt = shocked_target(res, shock["driver"], float(shock["delta"]), years)
+            out.append(RiskImpact(pct=tgt / tp - 1, target=tgt, basis="model",
+                                  description=_shock_text(res, shock, years)))
+        elif isinstance(pct, (int, float)) and not isinstance(pct, bool):
+            out.append(RiskImpact(pct=float(pct), target=tp * (1 + float(pct)), basis="analyst estimate"))
+        else:
+            out.append(None)
+    return out
+
+
+def risk_lint(res, impacts: List[Optional[RiskImpact]]) -> List[str]:
+    """RISK_IMPACT_EXCEEDS_BEAR: one risk alone takes the target below the bear case, so either the bear case is too
+    mild or the impact is overstated."""
+    bear = res.valuation.scenarios.get("bear")
+    if bear is None:
+        return []
+    out = []
+    for i, imp in enumerate(impacts):
+        if imp is not None and imp.target < bear.target:
+            out.append(f"RISK_IMPACT_EXCEEDS_BEAR: risks[{i}] ({imp.basis}) puts the target at {imp.target:,.0f}, "
+                       f"below the bear case {bear.target:,.0f}; either the bear case is too mild or the impact is "
+                       "overstated.")
+    return out
 
 
 SCHEMA_EXAMPLE = {
@@ -338,10 +569,14 @@ SCHEMA_EXAMPLE = {
     "market_share": [{"company": "Peer or self", "share": 0.12, "metric": "FY26 revenue share of organised market",
                       "source_ids": [1]}],
     "porter": {k: {"rating": "low | moderate | high", "evidence": "company-specific evidence [n]"} for k in PORTER_FORCES},
-    "swot": {k: ["point with evidence [n]"] for k in SWOT},
+    "swot": {k: ["point with evidence [n]"] * SWOT_MIN for k in SWOT},
     "pestle": {k: "factor and how it affects this company [n]" for k in PESTLE},
-    "esg": "Material ESG issues for this business with data [n].",
-    "risks": [{"risk": "Name", "impact": "What happens [n]", "impact_on_tp_pct": -0.10, "mitigant": "..."}],
+    "esg": {k: f"Material {k} issues for this business with data [n]." for k in ESG},
+    "risks": [{"risk": "Name", "impact": "What happens [n]", "mitigant": "...",
+               "shock": {"driver": "sales_growth", "delta": -0.02, "years": ["FY27E", "FY28E"]}},
+              {"risk": "Name", "impact": "What happens [n]", "mitigant": "...", "impact_on_tp_pct": -0.10}],
+    "review": {"reviewed_by": "Name of the human analyst (leave the block out if nobody reviewed the report)",
+               "role": "e.g. Senior analyst", "date": "YYYY-MM-DD"},
     "corporate_actions": [{"date": "YYYY-MM-DD", "event": "Acquisition / merger / buyback [n]"}],
     "flag_responses": {"<FLAG_CODE>": "Why the call stands despite the flag, or what was changed [n]"},
     "sources": [{"id": 1, "type": "annual_report", "title": "Annual Report FY26", "url": "https://...",

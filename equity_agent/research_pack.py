@@ -27,8 +27,16 @@ WRITING_RULES = [
     "analyst_inputs.json (with sources) and run --render again.",
     "Change numbers only through analyst_inputs.json, and only with a source (management guidance, disclosed segment "
     "data, regulatory changes). Each override is shown to the reader as an analyst input next to the historical value.",
-    "Porter's five forces: rate each force low / moderate / high and give the evidence. SWOT: 2-4 points per quadrant. "
-    "Risks: state the impact on earnings or the target (impact_on_tp_pct) and any mitigant.",
+    "Frameworks are optional, but one you include must be complete: all 5 Porter forces (rating low / moderate / "
+    "high and evidence), all 6 PESTLE factors, at least 3 points in every SWOT quadrant, and ESG as separate "
+    "environmental, social and governance texts. An incomplete framework stops the render (exit 6).",
+    "Risks: prefer a 'shock' {driver, delta, years} (a model driver key from 'drivers', the change in its unit, e.g. "
+    "-0.02 = 2 pp lower revenue growth, and the forecast years affected); the model re-runs and computes the impact "
+    "on the target. A plain impact_on_tp_pct (a fraction, -0.10 = 10% below the target) is shown as an analyst "
+    "estimate. Give one or the other, plus any mitigant. A risk larger than the bear case raises the lint "
+    "RISK_IMPACT_EXCEEDS_BEAR.",
+    "Leave out the 'review' block: only a human analyst who reviewed the report adds {reviewed_by, role, date}. "
+    "Without it the disclosures say the report was not reviewed by a human analyst.",
     "Keep sentences short and specific. No hype words; state the mechanism and the number.",
 ]
 

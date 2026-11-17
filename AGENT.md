@@ -43,7 +43,18 @@ investor presentations, exchange filings), then industry and news sources. Then 
   next to it. An unknown key fails validation. A chart already shown elsewhere is not drawn
   twice: the point prints "See Exhibit N" instead. `market_share` rows use one metric (it
   becomes the exhibit title) and are shares of the whole market, summing to 100% or less.
-  Sections you leave out are left out of the PDF.
+  Sections you leave out are left out of the PDF, but a framework you include must be
+  complete: all 5 Porter forces, all 6 PESTLE factors, at least 3 points in every SWOT
+  quadrant, and `esg` as an object with separate `environmental`, `social` and `governance`
+  texts. An incomplete framework stops the render (exit 6). Each risk takes either a
+  `shock` `{"driver": "sales_growth", "delta": -0.02, "years": ["FY27E", "FY28E"]}` (a driver
+  key from the research pack's `drivers`, the change in its unit, the forecast years hit),
+  for which the model re-runs and computes the impact on the target, or a plain
+  `impact_on_tp_pct` (a fraction between -0.9 and 0.9), shown as an "analyst estimate".
+  A risk that alone takes the target below the bear case raises the lint
+  `RISK_IMPACT_EXCEEDS_BEAR`. Do not add the `review` block yourself: a human analyst who
+  reviewed the report adds `{"reviewed_by", "role", "date"}`; without it the disclosures say
+  "Not reviewed by a human analyst" and the PDF lists the narrative lint for the reviewer.
 * `output/<SYMBOL>_analyst_inputs.json` (optional): per-year driver overrides (e.g.
   management growth guidance), terminal growth / RONIC, a peer list, sum-of-the-parts
   segment values, segment revenue shares and catalysts.
@@ -101,7 +112,11 @@ Read `output/<SYMBOL>_summary.json`:
   `valuation.target_method`, `valuation.weights`, `valuation.scenarios`
 * `flags` and `high_flags_unanswered`
 * `files.excel`, `files.pdf`, `files.research_pack`
-* `warnings`: data notes and narrative lint you must pass on to the user
+* `warnings`: data notes you must pass on to the user
+* `narrative_lint` (final only): uncited numbers and `RISK_IMPACT_EXCEEDS_BEAR`; pass these on
+  too, or fix the narrative and render again
+* `risk_impacts` (per narrative risk: impact on the target, target if it happens, basis
+  `model` or `analyst estimate`), `narrative_review` and `reviewed_by_human`
 
 | Exit code | Meaning | What to do |
 |---|---|---|

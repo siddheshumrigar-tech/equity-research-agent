@@ -153,7 +153,7 @@ def test_two_step_render(tmp_path, fixtures_dir):
     assert all(p >= 0 for p in pos), [s for s, p in zip(order, pos) if p < 0]
     assert pos == sorted(pos)
     assert "Segment share of revenue" in text and "Sample summary one for page 1" in text
-    assert any("Narrative lint" in w for w in s["warnings"])
+    assert any("450" in w for w in s["narrative_lint"]) and s["reviewed_by_human"] is False
 
 
 def test_catalyst_dates():

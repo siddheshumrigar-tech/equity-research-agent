@@ -66,18 +66,19 @@ def auto_points(r: R) -> List[str]:
 
 
 def _key_risks(r: R) -> list:
-    """Up to three narrative risks with the analyst's estimated effect on the target (page 1)."""
-    sized = lambda x: isinstance(x.get("impact_on_tp_pct"), (int, float))
-    risks = [x for x in (r.nar.get("risks") or []) if isinstance(x, dict) and str(x.get("risk", "")).strip()
-             and not (sized(x) and x["impact_on_tp_pct"] > 0)]  # upside cases are not risks to the call
-    if not risks:
+    """Up to three narrative risks with their effect on the target (page 1): computed by the model for a risk with a
+    driver shock, else the analyst's estimate (labelled)."""
+    imp_of = getattr(r.nar, "risk_impact", lambda i: None)
+    pairs = [(x, imp_of(i)) for i, x in enumerate(r.nar.get("risks") or [])
+             if isinstance(x, dict) and str(x.get("risk", "")).strip()]
+    pairs = [(x, imp) for x, imp in pairs if not (imp is not None and imp.pct > 0)]  # upside cases are not risks
+    if not pairs:
         return []
-    tp = r.res.valuation.target_price
-    risks = sorted(risks, key=lambda x: -abs(x["impact_on_tp_pct"]) if sized(x) else 0)[:3]
+    pairs = sorted(pairs, key=lambda p: -abs(p[1].pct) if p[1] is not None else 0)[:3]
     out = [Spacer(1, 2), Paragraph("Key risks to the call", r.st["h3"])]
-    for x in risks:
-        size = (f" ({x['impact_on_tp_pct']:+.0%} on the target, {RS}{tp * (1 + x['impact_on_tp_pct']):,.0f})"
-                if sized(x) else "")
+    for x, imp in pairs:
+        size = (f" ({fmt_pct(imp.pct, 0, True)} on the target, {RS}{imp.target:,.0f}; "
+                f"{'model' if imp.basis == 'model' else 'analyst estimate'})" if imp is not None else "")
         out.append(Paragraph(f"<b>{r.N(x['risk'])}</b>{size}: {r.N(x['impact'])}", r.st["bul"], bulletText="■"))
     return out
 

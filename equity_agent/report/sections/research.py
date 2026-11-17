@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 from datetime import datetime
 from typing import List, Optional
+from xml.sax.saxutils import escape
 
 from reportlab.platypus import KeepTogether, Paragraph, Spacer, Table, TableStyle
 
@@ -17,7 +18,7 @@ from ..metrics import key_metrics
 from ..styles import CONTENT_W, HALF_W, MUTED, RS, c, data_table, fmt_pct, tint
 from ...analyst_inputs import source_text
 from ...ratios import annual
-from ...narrative import PESTLE, PORTER_FORCES, PORTER_LABELS, SWOT, THESIS_EXHIBITS
+from ...narrative import ESG, PESTLE, PORTER_FORCES, PORTER_LABELS, SWOT, THESIS_EXHIBITS
 
 RATING_COL = {"low": "15803D", "moderate": "B45309", "high": "B91C1C"}
 SWOT_LABELS = {"strengths": "Strengths", "weaknesses": "Weaknesses", "opportunities": "Opportunities",
@@ -380,9 +381,14 @@ def pestle_esg(r: R, num: int) -> list:
         t = data_table(r.theme, rows, [CONTENT_W * 0.16, CONTENT_W * 0.84])
         t.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP")]))
         out.append(r.ex.make("PESTLE analysis", t, _src_names(r, list(pe.values()))))
-    if _has(r, "esg"):
-        out.append(Paragraph("Environmental, social and governance", r.st["h3"]))
-        out += _paras(r, r.nar.get("esg"))
+    esg = r.nar.get("esg") if _has(r, "esg") else None
+    if isinstance(esg, dict):  # validated: environmental, social and governance, each its own text
+        rows = [[r.P("Pillar", "thl"), r.P("Material issues and evidence", "thl")]]
+        for k in ESG:
+            rows.append([r.P(k.title(), "tdlb"), r.P(r.N(esg[k]), "tdl")])
+        t = data_table(r.theme, rows, [CONTENT_W * 0.16, CONTENT_W * 0.84])
+        t.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP")]))
+        out.append(r.ex.make("Environmental, social and governance", t, _src_names(r, [esg[k] for k in ESG])))
     return out
 
 
@@ -417,28 +423,36 @@ def risks_catalysts(r: R, num: int) -> list:
     v = r.res.valuation
     out = section_title(r.theme, "Risks and catalysts", num)
     if risks:
+        pos = {id(x): i for i, x in enumerate(r.nar.get("risks") or [])}
+        impacts = [r.nar.risk_impact(pos[id(x)]) if hasattr(r.nar, "risk_impact") else None for x in risks]
         rows = [[r.P("Risk", "thl"), r.P("What happens", "thl"), r.P("Impact on target", "th"),
                  r.P(f"Target if it happens ({RS})", "th"), r.P("Mitigant", "thl")]]
-        for x in risks:
-            pct = x.get("impact_on_tp_pct")
-            pct = float(pct) if isinstance(pct, (int, float)) else None
-            rows.append([r.P(r.N(x["risk"]), "tdlb"), r.P(r.N(x["impact"]), "tdl"),
-                         r.P(fmt_pct(pct, 0, True) if pct is not None else "n/a", "td"),
-                         r.P(f"{v.target_price * (1 + pct):,.0f}" if pct is not None else "n/a", "td"),
+        for x, imp in zip(risks, impacts):
+            if imp is None:
+                size = "n/a"
+            else:
+                basis = f"model: {escape(imp.description)}" if imp.basis == "model" else "analyst estimate"
+                size = f"{fmt_pct(imp.pct, 1 if imp.basis == 'model' else 0, True)}<br/><font size='6'>{basis}</font>"
+            rows.append([r.P(r.N(x["risk"]), "tdlb"), r.P(r.N(x["impact"]), "tdl"), r.P(size, "td"),
+                         r.P(f"{imp.target:,.0f}" if imp is not None else "n/a", "td"),
                          r.P(r.N(x.get("mitigant", "")) or "-", "tdl")])
         w = CONTENT_W
-        t = data_table(r.theme, rows, [w * 0.17, w * 0.35, w * 0.11, w * 0.12, w * 0.25])
+        t = data_table(r.theme, rows, [w * 0.17, w * 0.33, w * 0.14, w * 0.11, w * 0.25])
         t.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP")]))
+        bear = v.scenarios.get("bear")
         out.append(r.ex.make("Key risks: what happens, effect on the target, mitigants", t,
                              _src_names(r, [x.get("impact", "") for x in risks] + [x.get("mitigant", "") for x in risks]) +
-                             f". Target if it happens = {RS}{v.target_price:,.0f} x (1 + impact), the analyst's estimate."))
-        sized = [(str(x["risk"])[:34], float(x["impact_on_tp_pct"])) for x in risks
-                 if isinstance(x.get("impact_on_tp_pct"), (int, float))]
+                             f". Model: the forecast and valuation re-run with the stated driver change (other years "
+                             f"and drivers unchanged) against the {RS}{v.target_price:,.0f} target; analyst estimate: "
+                             "the narrative's figure, not checked by the model."
+                             + (f" Bear case {RS}{bear.target:,.0f}." if bear is not None else "")))
+        sized = [(str(x["risk"])[:34] + (" *" if imp.basis != "model" else ""), imp.pct)
+                 for x, imp in zip(risks, impacts) if imp is not None]
         if len(sized) >= 2:
             h = 30 + 16 * len(sized)
             p = r.charts.impact_bars("risk_impact", [a for a, _ in sized], [b for _, b in sized], CONTENT_W * 0.6, h)
-            out.append(r.ex.make("Estimated impact of each risk on the 12-month target", r.img(p, CONTENT_W * 0.6, h),
-                                 "Analyst estimates in the narrative"))
+            out.append(r.ex.make("Impact of each risk on the 12-month target", r.img(p, CONTENT_W * 0.6, h),
+                                 "Model re-run for risks with a driver shock; * analyst estimate"))
     if cats:
         rows = [[r.P("Date", "thl"), r.P("Event", "thl"), r.P("Expected impact", "thl"), r.P("Source", "thl")]]
         items = []

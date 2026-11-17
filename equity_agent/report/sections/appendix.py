@@ -132,6 +132,13 @@ def data_notes(r: R, num: int) -> list:
         out.append(Paragraph("Data notes and warnings", st["h2"]))
         for wtxt in res.warnings:
             out.append(Paragraph(wtxt, st["small"]))
+    if nar is not None and nar.lint and not getattr(nar, "review", None):
+        # shown until a human analyst records a review (narrative "review" block); always in summary.json
+        out.append(Paragraph("Narrative checks for the reviewer", st["h2"]))
+        out.append(Paragraph("Numbers without a citation or token, and risks larger than the bear case. A reviewer "
+                             "should resolve each before an investment decision.", st["small"]))
+        for wtxt in nar.lint:
+            out.append(Paragraph(escape(wtxt), st["small"], bulletText="-"))
     return out
 
 
@@ -168,7 +175,13 @@ def disclosures(r: R) -> list:
     if nar is not None:
         who = nar.get("prepared_by") or "the host AI agent"
         prep += (f" Qualitative sections, flag responses and analyst inputs were written by {who}, an AI agent, from the "
-                 "numbered sources listed above. No human analyst reviewed this report.")
+                 "numbered sources listed above.")
+        rv = getattr(nar, "review", None)
+        if rv:
+            prep += (f" Reviewed by {escape(str(rv['reviewed_by']))} ({escape(str(rv['role']))}) on "
+                     f"{date.fromisoformat(rv['date']):%d %B %Y}.")
+        else:
+            prep += " Not reviewed by a human analyst."
     else:
         prep += " This is a draft: the qualitative sections have not been written and no analyst has reviewed it."
     items = [
