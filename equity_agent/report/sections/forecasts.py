@@ -11,7 +11,7 @@ from reportlab.platypus import Spacer
 from ..common import R, pair, row_cells
 from ..layout import section_title
 from ..metrics import key_metrics
-from ..styles import CONTENT_W, HALF_W, data_table, fmt_num, fmt_pct
+from ..styles import CONTENT_W, HALF_W, data_table, fmt_num, fmt_pct, fmt_signed
 
 CH_H = 150
 
@@ -105,11 +105,11 @@ def revenue_build_block(r: R) -> list:
     t = data_table(r.theme, rows, [lw] + [(w - lw) / len(heads)] * len(heads),
                    estimate_cols=tuple(range(len(hist) + 1, len(heads) + 1)))
     note = (f"analyst_inputs.json (segment KPIs, each sourced), Screener.in (reported revenue). {tpl.formula_text}. "
-            f"The reconciling item ({rb.base_gap:+.1%} of FY{rb.base_year % 100:02d} revenue) keeps its base-year share "
+            f"The reconciling item ({fmt_pct(rb.base_gap, 1, True)} of FY{rb.base_year % 100:02d} revenue) keeps its base-year share "
             "of the segments. Bull / bear add the scenario growth offset to the base-case growth.")
     if rb.has_ebitda:
         note += (f" Eliminations / unallocated EBITDA keep their FY{rb.base_year % 100:02d} share of segment EBITDA "
-                 f"({rb.elim_ratio:+.1%}); the build sets the EBITDA margin.")
+                 f"({fmt_pct(rb.elim_ratio, 1, True)}); the build sets the EBITDA margin.")
     if any(s.kind == "other" for s in rb.segments):
         note += " Segments outside the template's KPIs carry sourced revenue growth."
     if xc is not None and rb.cross_implied:
@@ -155,7 +155,7 @@ def forecasts_vs_history(r: R, num: int) -> list:
     for lab, *hist, fv in spec:
         a3 = hist[-1]
         gap = (fv - a3) * 100 if fv is not None and a3 is not None else None
-        gap_s = "n/a" if gap is None else ("0.0" if abs(gap) < 0.05 else f"{gap:+.1f}")
+        gap_s = fmt_signed(gap)
         rows.append([r.P(lab, "tdl")] + [r.P(fmt_pct(x), "td") for x in hist] + [r.P(fmt_pct(fv), "tdb"),
                                                                                 r.P(gap_s, "td")])
     w = CONTENT_W

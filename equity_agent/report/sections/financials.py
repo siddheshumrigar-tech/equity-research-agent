@@ -7,7 +7,7 @@ from ...ratios import annual, on_average
 from ..common import R, pair
 from ..layout import section_title
 from ..metrics import key_metrics
-from ..styles import CONTENT_W, HALF_W, RS, data_table, fmt_num, fmt_pct, fmt_x
+from ..styles import CONTENT_W, HALF_W, RS, data_table, fmt_num, fmt_pct, fmt_x, fmt_signed
 
 CH_H = 150
 
@@ -47,7 +47,7 @@ def costs_and_working_capital(r: R, num: int) -> list:
         then = it.values[k3] / L["sales"][k3] if L["sales"][k3] else None
         rows.append([r.P(it.name, "tdl"), r.P(it.kind, "td"), r.P(fmt_num(it.values[-1]), "td"), r.P(fmt_pct(now), "td"),
                      r.P(fmt_pct(then), "td"),
-                     r.P(f"{(now - then) * 100:+.1f}" if now is not None and then is not None else "n/a", "td")])
+                     r.P(fmt_signed((now - then) * 100) if now is not None and then is not None else "n/a", "td")])
     w = HALF_W
     t = data_table(r.theme, rows, [w * 0.36, w * 0.11, w * 0.15, w * 0.13, w * 0.13, w * 0.12])
     labels_a = f.year_labels
@@ -86,7 +86,8 @@ def balance_sheet_cash_flow(r: R, num: int) -> list:
     m = key_metrics(res)
     labels = m["labels"]
     p = r.charts.bars("fcf", labels, m["fcf"], CONTENT_W, 120, n_actual=f.n)
-    out.append(r.ex.make(f"Free cash flow ({RS} Cr): reported CFO - capex | forecast FCFF", r.img(p, CONTENT_W, 120)))
+    out.append(r.ex.make(f"Free cash flow = CFO - capex ({RS} Cr), reported and forecast", r.img(p, CONTENT_W, 120),
+                         "Screener.in cash flow statements; model forecast. The DCF discounts FCFF (DCF table)."))
     return out
 
 

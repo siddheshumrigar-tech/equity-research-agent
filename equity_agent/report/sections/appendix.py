@@ -1,7 +1,9 @@
 """Assumptions, analyst inputs, data notes, sources and disclosures."""
 from __future__ import annotations
 
+import re
 from typing import List
+from urllib.parse import urlparse
 from xml.sax.saxutils import escape
 
 from reportlab.platypus import Paragraph, Spacer
@@ -61,6 +63,23 @@ def assumptions(r: R, num: int) -> list:
     return out
 
 
+URL_RE = re.compile(r"https?://[^\s<>\"]+")
+
+
+def linked(text: str, colour: str) -> str:
+    """Escaped paragraph markup in which every URL prints as its domain, hyperlinked to the full URL."""
+    out, pos = [], 0
+    for m in URL_RE.finditer(str(text)):
+        url = m.group(0).rstrip(".,;)")
+        dom = urlparse(url).netloc or url
+        dom = dom[4:] if dom.startswith("www.") else dom
+        out.append(escape(text[pos:m.start()]))
+        out.append(f'<a href="{escape(url, {chr(34): "&quot;"})}" color="#{colour}">{escape(dom)}</a>')
+        pos = m.start() + len(url)
+    out.append(escape(text[pos:]))
+    return "".join(out)
+
+
 def analyst_sources(res) -> List[str]:
     """Unique full references (title, type, date, URL or document) of every analyst input, in order of use."""
     ai = res.analyst
@@ -81,26 +100,26 @@ def data_notes(r: R, num: int) -> list:
     lines = [f"Fundamentals: Screener.in {view} statements and schedules ({f.source_url}), fetched {f.fetched_at}.",
              f"Prices, beta, technicals: yfinance ({f.symbol}.NS vs Nifty 50), fetched {res.market.fetched_at or 'n/a'}.",
              f"Market inputs: config/market.json as of {res.cfg.get('as_of', 'n/a')}.",
-             (f"Peers: {res.peers.source}, fetched {res.peers.fetched_at}." if res.peers else "Peers: not available."),
-             f"Brand colour: {res.palette.source}."]
+             (f"Peers: {res.peers.source}, fetched {res.peers.fetched_at}." if res.peers else "Peers: not available.")]
     from reportlab.lib.enums import TA_LEFT
     from reportlab.lib.styles import ParagraphStyle
 
-    left = ParagraphStyle("bul_left", parent=st["bul"], alignment=TA_LEFT)  # long URLs: no justified gaps
+    left = ParagraphStyle("bul_left", parent=st["bul"], alignment=TA_LEFT)
+    col = r.theme.brand
     for s in lines:
-        out.append(Paragraph(s, left, bulletText="-"))
+        out.append(Paragraph(linked(s, col), left, bulletText="-"))
     nar = res.narrative
     if nar is not None and nar.sources:
         out.append(Paragraph("Narrative sources (cited as [n])", st["h2"]))
         for s in nar.sources:
             ref = s.get("url") or s.get("document") or ""
-            out.append(Paragraph(f"[{s['id']}] {s.get('title', '')} ({s.get('type', '')}, {s.get('date', '')}). {ref}",
-                                 st["small"]))
+            out.append(Paragraph(linked(f"[{s['id']}] {s.get('title', '')} ({s.get('type', '')}, {s.get('date', '')}). "
+                                        f"{ref}", col), st["small"]))
     srcs = analyst_sources(res)
     if srcs:
         out.append(Paragraph("Analyst input sources (analyst_inputs.json)", st["h2"]))
         for s in srcs:
-            out.append(Paragraph(escape(s), left))
+            out.append(Paragraph(linked(s, col), left))
     out.append(Paragraph("Methodology", st["h2"]))
     meth = [
         "Forecast: 3-statement model. FY1 revenue = year to date + last year's remaining quarters x (1 + year-to-date "

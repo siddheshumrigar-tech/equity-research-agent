@@ -8,7 +8,7 @@ import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
-from matplotlib.ticker import FuncFormatter, MaxNLocator  # noqa: E402
+from matplotlib.ticker import Formatter, FuncFormatter, MaxNLocator  # noqa: E402
 
 from .styles import RS  # noqa: E402
 
@@ -16,6 +16,91 @@ DPI = 200
 GRID = "#E5E7EB"
 INK = "#1F2937"
 MUTED = "#6B7280"
+PCT_MIN_SPAN = 4.0  # percentage points: a percent axis never spans less, so small moves are not magnified
+X_MIN_SPAN = 0.5  # multiples (x)
+LAKH = 1e5  # ₹ Cr values from 1 lakh crore up are shown in ₹ lakh Cr
+TICK_STEPS = [1, 2, 2.5, 5, 10]
+
+
+def tick_decimals(locs) -> int:
+    """Fewest decimals (0-3) that print every tick exactly, so neighbouring ticks never share a label."""
+    for d in range(4):
+        if all(abs(round(t, d) - t) < 1e-9 * max(1.0, abs(t)) for t in locs):
+            return d
+    return 3
+
+
+def axis_text(v: float, d: int, unit: str = "", thousands: bool = False) -> str:
+    """Tick text with ``d`` decimals; a value that rounds to zero prints an unsigned zero."""
+    v = 0.0 if round(v, d) == 0 else v
+    return (f"{v:,.{d}f}" if thousands else f"{v:.{d}f}") + unit
+
+
+class StepFormatter(Formatter):
+    """Tick labels with decimals taken from the tick step (``tick_decimals``) and a unit suffix."""
+
+    def __init__(self, unit: str = "", scale: float = 1.0, thousands: bool = False):
+        self.unit, self.scale, self.thousands = unit, scale, thousands
+
+    def __call__(self, v, pos=None):
+        lo, hi = self.axis.get_view_interval()
+        locs = [t / self.scale for t in self.axis.get_majorticklocs() if lo - 1e-9 <= t <= hi + 1e-9]
+        return axis_text(v / self.scale, tick_decimals(locs or [v / self.scale]), self.unit, self.thousands)
+
+
+def _widen(ax, which: str, span: float):
+    get, put = (ax.get_ylim, ax.set_ylim) if which == "y" else (ax.get_xlim, ax.set_xlim)
+    lo, hi = get()
+    if hi - lo < span:
+        mid = (lo + hi) / 2
+        put(mid - span / 2, mid + span / 2)
+
+
+def pct_axis(ax, which: str = "y", min_span: float = PCT_MIN_SPAN, nbins: int = 5):
+    """Percent axis (values already x100): at least ``min_span`` pp, ticks on 1-2-2.5-5 steps, decimals from the
+    step."""
+    _widen(ax, which, min_span)
+    axis = ax.yaxis if which == "y" else ax.xaxis
+    axis.set_major_locator(MaxNLocator(nbins=nbins, steps=TICK_STEPS))
+    axis.set_major_formatter(StepFormatter("%"))
+
+
+def x_axis(ax, which: str = "y", min_span: float = X_MIN_SPAN, nbins: int = 4):
+    """Multiple axis ("2.5x")."""
+    _widen(ax, which, min_span)
+    axis = ax.yaxis if which == "y" else ax.xaxis
+    axis.set_major_locator(MaxNLocator(nbins=nbins, steps=TICK_STEPS))
+    axis.set_major_formatter(StepFormatter("x"))
+
+
+def _percentile(xs: List[float], q: float) -> float:
+    """Linear-interpolation percentile (numpy's default, Excel PERCENTILE.INC)."""
+    s = sorted(xs)
+    k = (len(s) - 1) * q
+    i = int(k)
+    return s[i] if i + 1 >= len(s) else s[i] + (s[i + 1] - s[i]) * (k - i)
+
+
+def peer_band(others: Sequence[Sequence[Optional[float]]], n: int, lo_q: float = 0.10, hi_q: float = 0.90):
+    """Per year: the peers' 10th and 90th percentile (None with fewer than 2 peer values that year)."""
+    lo, hi = [], []
+    for i in range(n):
+        xs = [o[i] for o in others if i < len(o) and o[i] is not None]
+        lo.append(_percentile(xs, lo_q) if len(xs) >= 2 else None)
+        hi.append(_percentile(xs, hi_q) if len(xs) >= 2 else None)
+    return lo, hi
+
+
+def rs_axis(ax, values, which: str = "y", unit: str = "Cr") -> str:
+    """₹ axis: ticks in ₹ Cr, or ₹ lakh Cr from 1 lakh crore up; the unit goes in the axis label (never "k").
+    Returns the label."""
+    big = max([abs(v) for v in values if v is not None] or [0])
+    scale, lab = (LAKH, f"{RS} lakh {unit}") if unit == "Cr" and big >= LAKH else (1.0, f"{RS} {unit}")
+    axis = ax.yaxis if which == "y" else ax.xaxis
+    axis.set_major_locator(MaxNLocator(nbins=5, steps=TICK_STEPS))
+    axis.set_major_formatter(StepFormatter("", scale, thousands=True))
+    (ax.set_ylabel if which == "y" else ax.set_xlabel)(lab, fontsize=5.8)
+    return lab
 
 
 def _style():
@@ -54,10 +139,6 @@ class Charts:
         fig.savefig(p, dpi=DPI)
         plt.close(fig)
         return str(p)
-
-    @staticmethod
-    def _k(v, _=None):
-        return f"{v / 1000:,.0f}k" if abs(v) >= 10000 else f"{v:,.0f}"
 
     # ------------------------------------------------------------------ charts
     def price_vs_index(self, name, dates, close, index, w, h, label="Stock", bench="Nifty 50") -> Optional[str]:
@@ -138,7 +219,7 @@ class Charts:
         fig, ax = self._fig(w, h)
         cols = [self.D] * n_actual + [self.L] * (len(labels) - n_actual)
         ax.bar(labels, bars, color=cols, width=0.65, label=bar_label)
-        ax.yaxis.set_major_formatter(FuncFormatter(self._k))
+        rs_axis(ax, bars)
         self._ax(ax)
         ax2 = ax.twinx()
         nan = float("nan")
@@ -146,8 +227,6 @@ class Charts:
                  ms=2.2, lw=1.0, label=line_label)
         ax2.spines["right"].set_visible(False)
         ax2.tick_params(labelsize=6.2, colors=MUTED, length=0)
-        if line_pct:
-            ax2.yaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:.0f}%"))
         # headroom so the legend above the plot never sits on the tallest bar or the highest point
         top = max([b for b in bars if b is not None] or [0])
         if top > 0:
@@ -155,8 +234,10 @@ class Charts:
         lv = [v * 100 if line_pct else v for v in line if v is not None]
         if lv:
             lo, hi = min(lv), max(lv)
-            span = (hi - lo) or abs(hi) or 1
+            span = max(hi - lo, PCT_MIN_SPAN if line_pct else 0) or abs(hi) or 1
             ax2.set_ylim(lo - 0.1 * span, hi + 0.2 * span)
+        if line_pct:
+            pct_axis(ax2)
         ax.tick_params(axis="x", rotation=90 if len(labels) > 10 else 0)
         h1, l1 = ax.get_legend_handles_labels()
         h2, l2 = ax2.get_legend_handles_labels()
@@ -180,7 +261,7 @@ class Charts:
             ax.axhline(y, color="#B91C1C", ls="--", lw=0.8)
             ax.text(len(labels) - 1, y, f" {lab}", color="#B91C1C", fontsize=5.8, va="bottom", ha="right")
         if pct:
-            ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:.0f}%"))
+            pct_axis(ax)
         self._ax(ax)
         ax.tick_params(axis="x", rotation=90 if len(labels) > 10 else 0)
         # legend above the plot so it never covers a line
@@ -194,7 +275,10 @@ class Charts:
             colours = [self.D] * na + [self.L] * (len(labels) - na)
         ax.bar(labels, [v * 100 if pct else v for v in values], color=colours, width=0.65)
         ax.axhline(0, color=MUTED, lw=0.5)
-        ax.yaxis.set_major_formatter(FuncFormatter((lambda v, _: f"{v:.0f}%") if pct else self._k))
+        if pct:
+            pct_axis(ax)
+        else:
+            rs_axis(ax, values)
         self._ax(ax)
         ax.tick_params(axis="x", rotation=90 if len(labels) > 10 else 0)
         return self._save(fig, name)
@@ -214,7 +298,7 @@ class Charts:
         ax.set_xticks(x)
         ax.set_xticklabels(labels)
         ax.axhline(0, color=MUTED, lw=0.5)
-        ax.yaxis.set_major_formatter(FuncFormatter(self._k))
+        rs_axis(ax, [v for _, vals in series for v in vals])
         self._ax(ax)
         ax.tick_params(axis="x", rotation=90 if len(labels) > 10 else 0)
         ax.legend(loc="lower left", bbox_to_anchor=(0, 1.0), ncol=len(series), handlelength=1.2, borderaxespad=0.2)
@@ -250,7 +334,7 @@ class Charts:
 
         ``unit``: "pct" = fractions shown as %, "pctpt" = numbers already in %, "x" = multiples."""
         scale = 100 if unit == "pct" else 1
-        fmt = (lambda v: f"{v:.0f}x") if unit == "x" else (lambda v: f"{v:.1f}%")
+        fmt = (lambda v: axis_text(v, 1, "x")) if unit == "x" else (lambda v: axis_text(v, 1, "%"))
         rows = [(n, v * scale, i == highlight) for i, (n, v) in enumerate(zip(names, values)) if v is not None]
         fig, ax = self._fig(w, h)
         if not rows:
@@ -271,9 +355,9 @@ class Charts:
         ax.set_yticklabels([n for n, _, _ in rows], fontsize=5.4)
         # room for the value labels at both ends
         ax.set_xlim(lo - (0.38 * span if lo < 0 else 0), hi_v + 0.34 * span)
-        ax.xaxis.set_major_locator(MaxNLocator(nbins=3))
+        ax.xaxis.set_major_locator(MaxNLocator(nbins=3, steps=TICK_STEPS))
         ax.tick_params(axis="x", labelsize=5.2)
-        ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _: fmt(v)))
+        ax.xaxis.set_major_formatter(StepFormatter("x" if unit == "x" else "%"))
         ax.grid(axis="x", color=GRID, lw=0.4)
         ax.set_axisbelow(True)
         return self._save(fig, name)
@@ -297,18 +381,20 @@ class Charts:
                         color=INK if kind == "subject" else MUTED, fontweight="bold" if kind == "subject" else "normal")
         ax.set_xlabel(xlab, fontsize=5.6)
         ax.set_ylabel(ylab, fontsize=5.6)
-        if x_pct:
-            ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:.0f}%"))
-        ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:.0f}{y_unit}"))
         ax.grid(color=GRID, lw=0.4)
         ax.set_axisbelow(True)
         xs = [p[1] for p in pts]
         span = (max(xs) - min(xs)) or 1
         ax.set_xlim(min(xs) - 0.08 * span, max(xs) + 0.25 * span)  # room for the labels on the right
+        if x_pct:
+            pct_axis(ax, "x")
+        ax.yaxis.set_major_locator(MaxNLocator(nbins=5, steps=TICK_STEPS))
+        ax.yaxis.set_major_formatter(StepFormatter(y_unit))
         return self._save(fig, name)
 
     def peer_history(self, name, years: Sequence[str], panels: Sequence[tuple], w, h, subject: str = "Company") -> str:
-        """One panel per ratio: each peer as a thin grey line, the peer median dashed, the company in brand colour.
+        """One panel per ratio: the peers' 10th-90th percentile band per year (shaded), the peer median dashed, the
+        company in brand colour. The band keeps outlier peers from running off or flattening the panel.
 
         panels = [(title, company_values, median_values, [peer_values, ...])], values as fractions."""
         fig, axes = self._fig(w, h, ncols=len(panels))
@@ -317,20 +403,20 @@ class Charts:
         pc = lambda vals: [nan if v is None else v * 100 for v in vals]
         x = list(range(len(years)))
         for ax, (title, comp, med, others) in zip(axes, panels):
-            for k, o in enumerate(others):
-                ax.plot(x, pc(o), color="#D1D5DB", lw=0.7, label="Peers" if k == 0 else None)
+            lo_b, hi_b = peer_band(others, len(years))
+            if any(v is not None for v in lo_b):
+                ax.fill_between(x, pc(lo_b), pc(hi_b), color="#E5E7EB", lw=0, label="Peers, 10th-90th percentile")
             ax.plot(x, pc(med), color=INK, lw=1.0, ls="--", label="Peer median")
             ax.plot(x, pc(comp), color=self.P, lw=1.6, marker="o", ms=2.2, label=subject)
-            # scale to the company and the median; outlier peers run off the panel instead of flattening it
-            core = [v * 100 for v in list(comp) + list(med) if v is not None]
+            core = [v * 100 for v in list(comp) + list(med) + lo_b + hi_b if v is not None]
             if core:
                 lo, hi = min(core), max(core)
-                pad = max(hi - lo, 4.0) * 0.6
+                pad = max(hi - lo, PCT_MIN_SPAN) * 0.12
                 ax.set_ylim(lo - pad, hi + pad)
             ax.set_title(title, loc="left", color=INK, fontweight="bold", fontsize=6.6)
             ax.set_xticks(x)
             ax.set_xticklabels(years, rotation=90, fontsize=5.4)
-            ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:.0f}%"))
+            pct_axis(ax)
             ax.tick_params(axis="y", labelsize=5.4)
             self._ax(ax)
         h_, l_ = axes[0].get_legend_handles_labels()
@@ -350,18 +436,42 @@ class Charts:
             ax.bar(labels, ys, bottom=bottom, color=shades[k % len(shades)], width=0.65, label=lab)
             bottom = [b + y for b, y in zip(bottom, ys)]
         if pct:
-            ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:.0f}%"))
+            pct_axis(ax)
+        else:
+            rs_axis(ax, bottom)
         self._ax(ax)
         ax.tick_params(axis="x", rotation=90 if len(labels) > 10 else 0)
         ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.18), ncol=min(4, len(series)), handlelength=1.0)
         return self._save(fig, name)
 
     def small_multiples(self, name, labels, panels: Sequence[tuple], w, h) -> str:
+        """One small line chart per ratio; ``kind`` "pct" (fractions, axis in %, at least 4 pp) or "x" (multiples,
+        at least 0.5x). The latest value is labelled at the end of each line."""
         fig, axes = self._fig(w, h, ncols=len(panels))
+        nan = float("nan")
+        x = list(range(len(labels)))
         for ax, (title, vals, kind) in zip(axes, panels):
             ys = [None if v is None else (v * 100 if kind == "pct" else v) for v in vals]
-            ax.plot(labels, ys, color=self.P, marker="o", ms=2, lw=1.1)
+            ax.plot(x, [nan if v is None else v for v in ys], color=self.P, marker="o", ms=2, lw=1.1)
             ax.set_title(title, loc="left", color=INK, fontweight="bold")
+            got = [v for v in ys if v is not None]
+            if got:
+                lo, hi = min(got), max(got)
+                pad = (hi - lo) * 0.15
+                ax.set_ylim(lo - pad, hi + pad)
+            if kind == "pct":
+                pct_axis(ax, nbins=4)
+            else:
+                x_axis(ax)
+            last = max((i for i, v in enumerate(ys) if v is not None), default=None)
+            if last is not None:
+                v = ys[last]
+                ax.annotate(axis_text(v, 1, "%") if kind == "pct" else axis_text(v, 2, "x"), (last, v),
+                            xytext=(0, 4), textcoords="offset points", ha="center", va="bottom", fontsize=5.6,
+                            color=INK, fontweight="bold")
+            ax.set_xticks(x)
+            ax.set_xticklabels(labels)
+            ax.set_xlim(-0.4, len(labels) - 0.4)
             self._ax(ax)
             ax.tick_params(axis="x", rotation=90, labelsize=5.6)
         return self._save(fig, name)
@@ -375,16 +485,24 @@ class Charts:
         for k, (lab, lo, hi) in enumerate(rows):
             lo, hi = min(lo, hi), max(lo, hi)
             ax.barh(k, max(hi - lo, (hi or 1) * 0.004), left=lo, color=self.P if k % 2 == 0 else self.L, height=0.5)
-            ax.text(hi, k, f"  {RS}{lo:,.0f} - {RS}{hi:,.0f}", va="center", fontsize=6, color=INK)
+            ax.annotate(f"{RS}{lo:,.0f} - {RS}{hi:,.0f}", (hi, k), xytext=(4, 0), textcoords="offset points",
+                        va="center", fontsize=6, color=INK, zorder=4,
+                        bbox=dict(facecolor="white", edgecolor="none", pad=0.6))
         ax.set_yticks(range(len(rows)))
         ax.set_yticklabels([r[0] for r in rows])
         ax.axvline(price, color=INK, lw=1.0, ls="--")
         ax.axvline(target, color=self.D, lw=1.4)
-        ax.text(price, len(rows) - 0.4, f"CMP {RS}{price:,.0f}", fontsize=6, ha="center", color=INK)
-        ax.text(target, -0.9, f"Target {RS}{target:,.0f}", fontsize=6, ha="center", color=self.D)
+        # labels beside their lines, on the side away from the other line, so neither label sits on a line
+        p_side, t_side = ("right", "left") if price < target else ("left", "right")
+        off = lambda side: (-3 if side == "right" else 3)
+        ax.annotate(f"CMP {RS}{price:,.0f}", (price, len(rows) - 0.4), xytext=(off(p_side), 0),
+                    textcoords="offset points", fontsize=6, ha=p_side, va="center", color=INK)
+        ax.annotate(f"Target {RS}{target:,.0f}", (target, -0.9), xytext=(off(t_side), 0),
+                    textcoords="offset points", fontsize=6, ha=t_side, va="center", color=self.D)
         ax.set_ylim(-1.2, len(rows) - 0.1)
         ax.grid(axis="x", color=GRID, lw=0.5)
-        ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:,.0f}"))
+        ax.xaxis.set_major_locator(MaxNLocator(nbins=6, steps=TICK_STEPS))
+        ax.xaxis.set_major_formatter(StepFormatter("", thousands=True))
         lo_all = min(min(r[1], r[2]) for r in rows + [("", price, target)])
         hi_all = max(max(r[1], r[2]) for r in rows + [("", price, target)])
         ax.set_xlim(lo_all - 0.05 * abs(hi_all - lo_all), hi_all + 0.32 * abs(hi_all - lo_all))
@@ -420,13 +538,14 @@ class Charts:
         lo, hi = min(0.0, min(v for _, v in rows)), max(0.0, max(v for _, v in rows))
         span = (hi - lo) or 1
         for y, (_, v) in zip(ys, rows):
-            ax.text(v + (0.02 * span if v >= 0 else -0.02 * span), y, f"{v:+.0f}%", va="center",
-                    ha="left" if v >= 0 else "right", fontsize=5.8, color=INK)
+            txt = axis_text(v, 1, "%")
+            ax.text(v + (0.02 * span if v >= 0 else -0.02 * span), y, txt if txt.startswith(("-", "0")) else "+" + txt,
+                    va="center", ha="left" if v >= 0 else "right", fontsize=5.8, color=INK)
         ax.axvline(0, color=MUTED, lw=0.6)
         ax.set_yticks(ys)
         ax.set_yticklabels([lab for lab, _ in rows], fontsize=5.8)
         ax.set_xlim(lo - 0.25 * span, hi + 0.25 * span)
-        ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:.0f}%"))
+        pct_axis(ax, "x")
         ax.grid(axis="x", color=GRID, lw=0.4)
         ax.set_axisbelow(True)
         return self._save(fig, name)

@@ -8,7 +8,7 @@ from reportlab.platypus import Paragraph
 
 from ..common import R, pair
 from ..layout import section_title
-from ..styles import CONTENT_W, HALF_W, RS, data_table, fmt_num, fmt_pct
+from ..styles import CONTENT_W, HALF_W, RS, data_table, fmt_num, fmt_pct, fmt_pp, fmt_signed
 
 CHART_DAYS = 252
 PERIODS = ("1M", "3M", "6M", "12M")
@@ -50,7 +50,7 @@ def technical_commentary(t) -> List[str]:
     for lab, lvl in (("50-day", t.sma50), ("200-day", t.sma200)):
         d = _vs(last, lvl)
         if d is not None:
-            parts.append(f"{abs(d):.1%} {'above' if d >= 0 else 'below'} the {lab} average ({RS}{lvl:,.0f})")
+            parts.append(f"{fmt_pct(abs(d))} {'above' if d >= 0 else 'below'} the {lab} average ({RS}{lvl:,.0f})")
     if parts:
         s += f" The close of {RS}{last:,.0f} on {_date(t.last_date)} is " + " and ".join(parts) + "."
     out.append(s)
@@ -63,22 +63,24 @@ def technical_commentary(t) -> List[str]:
     if t.rsi14 is not None:
         out.append(f"<b>Momentum.</b> RSI(14) is {t.rsi14:.0f}, {rsi_zone(t.rsi14)}.")
     lv = []
+    # one sign convention with the levels table: price vs level = price / level - 1
     if t.supports:
-        lv.append(f"nearest support {RS}{t.supports[0]:,.0f} ({t.supports[0] / last - 1:+.1%})")
+        lv.append(f"nearest support {RS}{t.supports[0]:,.0f} (price vs level {fmt_pct(_vs(last, t.supports[0]), 1, True)})")
     else:
         lv.append(f"no swing low below the price in the last year (52-week low {RS}{t.low_52w:,.0f})")
     if t.resistances:
-        lv.append(f"nearest resistance {RS}{t.resistances[0]:,.0f} ({t.resistances[0] / last - 1:+.1%})")
+        lv.append(f"nearest resistance {RS}{t.resistances[0]:,.0f} "
+                  f"(price vs level {fmt_pct(_vs(last, t.resistances[0]), 1, True)})")
     else:
         lv.append(f"no swing high above the price in the last year (52-week high {RS}{t.high_52w:,.0f})")
     out.append("<b>Levels.</b> " + lv[0][0].upper() + lv[0][1:] + "; " + lv[1] + f". The stock is "
-               f"{abs(t.from_high):.1%} below its 52-week high and {t.from_low:.1%} above its 52-week low.")
+               f"{fmt_pct(abs(t.from_high))} below its 52-week high and {fmt_pct(t.from_low)} above its 52-week low.")
     a, rel = t.returns.get("12M"), t.relative.get("12M")
     if a is not None:
-        s = f"<b>Relative performance.</b> 12-month return {a:+.1%}"
+        s = f"<b>Relative performance.</b> 12-month return {fmt_pct(a, 1, True)}"
         if rel is not None:
-            s += (f", {abs(rel) * 100:.1f} pp {'ahead of' if rel >= 0 else 'behind'} the Nifty 50 "
-                  f"({a - rel:+.1%})")
+            s += (f", {fmt_pp(abs(rel), 1, False)} {'ahead of' if rel >= 0 else 'behind'} the Nifty 50 "
+                  f"({fmt_pct(a - rel, 1, True)})")
         out.append(s + ".")
     return out
 
@@ -118,7 +120,7 @@ def _returns_table(r: R, t):
     rows.append([r.P(r.res.fin.symbol, "tdl")] + [r.P(pg(x), "td") for x in absr])
     rows.append([r.P("Nifty 50", "tdl")] + [r.P(pg(x), "td") for x in idx])
     rows.append([r.P("<b>Relative (pp)</b>", "tdl")] +
-                [r.P(f"<b>{x * 100:+.1f}</b>" if x is not None else "n/a", "tdb") for x in rel])
+                [r.P(f"<b>{fmt_signed(x * 100)}</b>" if x is not None else "n/a", "tdb") for x in rel])
     return data_table(r.theme, rows, [HALF_W * 0.32] + [HALF_W * 0.17] * 4, total_rows=(3,))
 
 

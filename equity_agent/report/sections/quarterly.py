@@ -8,7 +8,7 @@ from reportlab.platypus import Spacer
 
 from ..common import R, pair
 from ..layout import section_title
-from ..styles import CONTENT_W, HALF_W, RS, data_table, fmt_num, fmt_pct
+from ..styles import CONTENT_W, HALF_W, RS, data_table, fmt_num, fmt_pct, fmt_signed
 
 KEYS = ("sales", "expenses", "ebitda", "other_income", "interest", "depreciation", "pbt", "net_profit", "eps")
 _LAB = re.compile(r"([A-Za-z]{3})\w*\s+(\d{4})")
@@ -156,7 +156,7 @@ def _ytd_vs_forecast(r: R, fy1: str, widths) -> list:
         nq = max(nq, n_q)
         gap = (g - fc_growth[key]) * 100 if g is not None and fc_growth[key] is not None else None
         rows.append([r.P(lab, "tdl"), r.P(fmt_pct(g, 1, True), "td"), r.P(fmt_pct(fc_growth[key], 1, True), "td"),
-                     r.P(f"{gap:+.1f}" if gap is not None else "n/a", "td")])
+                     r.P(fmt_signed(gap), "td")])
     note = (f"Year to date = the {nq} reported quarter{'s' if nq != 1 else ''} of {fy1[:-1]} vs the same quarters a "
             "year earlier. A gap above 5 pp is flagged in the model checks." if nq else
             f"No quarter of {fy1[:-1]} is reported yet.")

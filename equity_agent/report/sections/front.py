@@ -9,7 +9,7 @@ from ...checks import flag_title
 from ...model_engine import forecast_revenue_cagr
 from ..common import R
 from ..metrics import key_metrics, window
-from ..styles import CONTENT_W, INK, MUTED, RATING_COLOURS, RS, SHADE, c, data_table, fmt_num, fmt_pct, fmt_x, tint
+from ..styles import CONTENT_W, INK, MUTED, RATING_COLOURS, RS, SHADE, c, data_table, fmt_num, fmt_pct, fmt_x, tint, fmt_signed
 
 MAIN_SHARE = 0.655
 GAP = 12
@@ -18,7 +18,7 @@ FRONT_CHART_H = (118, 230)  # page-1 revenue chart: at least / at most (points);
 
 def auto_headline(r: R) -> str:
     v = r.res.valuation
-    return (f"{v.rating}: 12-month target {RS}{v.target_price:,.0f} implies {v.expected_total_return:+.0%} "
+    return (f"{v.rating}: 12-month target {RS}{v.target_price:,.0f} implies {fmt_pct(v.expected_total_return, 0, True)} "
             "total return")
 
 
@@ -36,7 +36,7 @@ def auto_points(r: R) -> List[str]:
                else "the 3-year figure")
         carry = (f"the base case takes {fy[0]} growth of {d.value('sales_growth', 'base', 0):.1%} {src}, gliding to a "
                  f"long-run {d.value('sales_growth'):.1%} by {fy[-1]}.")
-        pts.append(f"<b>Growth.</b> Revenue {RS}{L['sales'][-1]:,.0f} Cr in FY{f.years[-1] % 100:02d}, {c3:+.1%} a "
+        pts.append(f"<b>Growth.</b> Revenue {RS}{L['sales'][-1]:,.0f} Cr in FY{f.years[-1] % 100:02d}, {fmt_pct(c3, 1, True)} a "
                    f"year over three years; " + carry)
     m_now = L["ebitda"][-1] / L["sales"][-1]
     pts.append(f"<b>Profitability.</b> EBITDA margin {m_now:.1%}; current ROIC {v.roic:.0%} against a WACC of "

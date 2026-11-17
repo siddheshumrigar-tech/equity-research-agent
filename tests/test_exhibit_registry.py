@@ -100,7 +100,12 @@ def test_entries_mark_model_inputs(res_tata):
 def test_analyst_input_sources_listed_in_full(built_tata_final):
     text = _text(built_tata_final.pdf_path)
     i = text.index("Analyst input sources")
-    assert "http" in text[i:i + 3000] or "document" in text[i:i + 3000].lower()
+    assert "example.com" in text[i:i + 3000]  # the URL prints as its domain, hyperlinked to the full address
+    from pypdf import PdfReader
+
+    uris = [a.get_object()["/A"].get("/URI") for p in PdfReader(built_tata_final.pdf_path).pages
+            for a in (p.get("/Annots") or []) if a.get_object().get("/A")]
+    assert any(str(u).startswith("https://example.com/") for u in uris)
 
 
 def _ctx(res, tmp_path):

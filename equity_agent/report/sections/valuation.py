@@ -5,7 +5,7 @@ from reportlab.platypus import Paragraph, Spacer
 
 from ..common import R, pair
 from ..layout import section_title
-from ..styles import CONTENT_W, HALF_W, RS, data_table, fmt_num, fmt_pct, fmt_rs, fmt_x
+from ..styles import CONTENT_W, HALF_W, RS, data_table, fmt_num, fmt_pct, fmt_rs, fmt_x, fmt_signed
 from ...checks import flag_title
 from ...model_engine import forecast_revenue_cagr
 from ...valuation import METHOD_LABELS
@@ -47,7 +47,7 @@ def method_table(r: R, width: float = CONTENT_W):
     rows.append([r.P("<b>12-month target price</b>", "tdl"), r.P("", "tdl"), r.P(f"<b>{fmt_rs(v.target_price)}</b>", "tdb"),
                  r.P("", "td"), r.P(f"<b>{fmt_rs(v.target_price)}</b>", "tdb")])
     rows.append([r.P("Expected total return / rating", "tdl"),
-                 r.P(f"upside {v.upside:+.1%} + dividend yield {v.dividend_yield:.1%}", "tdl"),
+                 r.P(f"upside {fmt_pct(v.upside, 1, True)} + dividend yield {fmt_pct(v.dividend_yield)}", "tdl"),
                  r.P(fmt_pct(v.expected_total_return, 1, True), "tdb"), r.P("", "td"), r.P(f"<b>{v.rating}</b>", "tdb")])
     w = width
     return data_table(r.theme, rows, [w * 0.27, w * 0.39, w * 0.11, w * 0.09, w * 0.14], total_rows=(len(rows) - 2,))

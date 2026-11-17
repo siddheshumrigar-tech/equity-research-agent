@@ -8,7 +8,7 @@ from reportlab.platypus import Spacer
 
 from ..common import R
 from ..layout import section_title
-from ..styles import CONTENT_W, MUTED, RS, c, data_table, fmt_num, fmt_pct, fmt_x
+from ..styles import CONTENT_W, MUTED, RS, c, data_table, fmt_num, fmt_pct, fmt_x, fmt_signed
 from ...peers import EV_EBITDA_RANGE, PE_RANGE, subject_snapshot
 
 # key, label, unit ("pct" = fraction, "pctpt" = already in %, "x"), kind ("quality" = higher is better,
@@ -185,7 +185,7 @@ def peer_history_section(r: R, subj, peers) -> list:
                     + [r.P(fmt_pct(v), "tdb") for v in comp] + [r.P(f"{above} of {n}" if n else "n/a", "tdb")])
         rows.append([r.P("", "tdl"), r.P("Peer median", "tdl")] + [r.P(fmt_pct(v), "td") for v in med] + [r.P("", "td")])
         rows.append([r.P("", "tdl"), r.P("Gap (pp)", "tdl")]
-                    + [r.P("n/a" if g is None else ("0.0" if abs(g) < 0.0005 else f"{g * 100:+.1f}"), "td")
+                    + [r.P("n/a" if g is None else fmt_signed(g * 100), "td")
                        for g in gap] + [r.P("", "td")])
         panels.append((HIST_LABELS[key], comp, med, others))
     w = CONTENT_W
@@ -202,7 +202,7 @@ def peer_history_section(r: R, subj, peers) -> list:
             f"({subj.year_end})." if odd_names else "")
     src = ("Screener.in annual P&amp;L and balance sheets of the company and each peer. ROE = net profit / average "
            "(equity capital + reserves); ROCE = (PBT + interest) / average (equity + borrowings); medians need at "
-           "least two peers. Chart scales follow the company and the median; outlying peers may run off a panel."
+           "least two peers. The shaded band is the peers' 10th-90th percentile each year (two or more peers)."
            + note)
     ch_h = 128
     p = r.charts.peer_history("peer_hist", years, panels, CONTENT_W, ch_h, subject=_plain(subj.name))

@@ -1620,8 +1620,8 @@ def write_cash_flow(wb, ctx: Ctx):
       lambda i: f"={c(i - 1)}{R['closing_cash']}")
     w("closing_cash", "Closing cash & equivalents (actual: balance sheet)", lambda i: f"={q(S_BS)}!{c(i)}{bs_r['cash']}",
       lambda i: f"={c(i)}{R['opening_cash']}+{c(i)}{R['net_cash_flow']}", bold=True)
-    w("fcf", "Free cash flow (actual: CFO - capex reported; forecast: FCFF)", L["fcf"],
-      lambda i: f"={q(S_DCF)}!{get_column_letter(2 + i - n)}{DCF_ROWS['fcff']}", bold=True)
+    fcf = lambda i: f"={c(i)}{R['cfo']}+{c(i)}{R['capex']}"  # capex is negative here; FCFF is on the DCF sheet
+    w("fcf", "Free cash flow = CFO - capex (FCFF: DCF sheet)", fcf, fcf, bold=True)
     chk = lambda i: f"={c(i)}{R['cfo']}+{c(i)}{R['cfi']}+{c(i)}{R['cff']}-{c(i)}{R['net_cash_flow']}"
     w("cash_check", "Check: CFO + CFI + CFF - net cash flow (reported years: Screener's rounding; Checks sheet)", chk,
       chk, fmt='#,##0.0;-#,##0.0;0.0')

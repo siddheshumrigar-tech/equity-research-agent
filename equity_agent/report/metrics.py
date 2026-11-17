@@ -39,7 +39,8 @@ def key_metrics(res) -> Dict[str, List[Optional[float]]]:
     out["div_yield"] = [d / f.price for d in out["dps"]]
     cash, inv = cat("cash"), cat("investments")
     out["net_debt_equity"] = [(d - c_ - i) / q if q else None for d, c_, i, q in zip(debt, cash, inv, equity)]
-    out["fcf"] = list(L["fcf"]) + list(F["fcff"])
+    # one definition in every year (decision 10): CFO - capex; FCFF appears only in the DCF
+    out["fcf"] = [o - c_ for o, c_ in zip(cat("cfo"), cat("capex"))]
     out["n_actual"] = n
     return out
 

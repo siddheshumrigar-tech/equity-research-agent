@@ -34,21 +34,23 @@ def _register_fonts():
     if "DejaVu" in pdfmetrics.getRegisteredFontNames():
         return "DejaVu", "DejaVu-Bold", "DejaVu-Oblique"
     ttf = Path(matplotlib.get_data_path()) / "fonts" / "ttf"
-    try:
-        pdfmetrics.registerFont(TTFont("DejaVu", str(ttf / "DejaVuSans.ttf")))
-        pdfmetrics.registerFont(TTFont("DejaVu-Bold", str(ttf / "DejaVuSans-Bold.ttf")))
-        pdfmetrics.registerFont(TTFont("DejaVu-Oblique", str(ttf / "DejaVuSans-Oblique.ttf")))
-        pdfmetrics.registerFont(TTFont("DejaVu-BoldOblique", str(ttf / "DejaVuSans-BoldOblique.ttf")))
-        from reportlab.pdfbase.pdfmetrics import registerFontFamily
-        registerFontFamily("DejaVu", normal="DejaVu", bold="DejaVu-Bold", italic="DejaVu-Oblique",
-                           boldItalic="DejaVu-BoldOblique")
-        return "DejaVu", "DejaVu-Bold", "DejaVu-Oblique"
-    except Exception:
-        return "Helvetica", "Helvetica-Bold", "Helvetica-Oblique"
+    files = {"DejaVu": "DejaVuSans.ttf", "DejaVu-Bold": "DejaVuSans-Bold.ttf",
+             "DejaVu-Oblique": "DejaVuSans-Oblique.ttf", "DejaVu-BoldOblique": "DejaVuSans-BoldOblique.ttf"}
+    # no silent fallback: Helvetica has no rupee sign, so the report would print boxes or "Rs." in some places only
+    missing = [fn for fn in files.values() if not (ttf / fn).exists()]
+    if missing:
+        raise RuntimeError(f"DejaVu fonts not found in {ttf} ({', '.join(missing)}); the PDF needs them for the rupee "
+                           "sign. Reinstall matplotlib, which ships them.")
+    for name, fn in files.items():
+        pdfmetrics.registerFont(TTFont(name, str(ttf / fn)))
+    from reportlab.pdfbase.pdfmetrics import registerFontFamily
+    registerFontFamily("DejaVu", normal="DejaVu", bold="DejaVu-Bold", italic="DejaVu-Oblique",
+                       boldItalic="DejaVu-BoldOblique")
+    return "DejaVu", "DejaVu-Bold", "DejaVu-Oblique"
 
 
 FONT, FONT_B, FONT_I = _register_fonts()
-RS = "₹" if FONT == "DejaVu" else "Rs."
+RS = "₹"
 
 
 # --------------------------------------------------------------------------- #
@@ -145,9 +147,22 @@ class Theme:
 # --------------------------------------------------------------------------- #
 # tables: horizontal rules only, bold totals, shaded estimate columns
 # --------------------------------------------------------------------------- #
+def _bold_cell(x):
+    from reportlab.platypus import Paragraph
+
+    if isinstance(x, Paragraph):
+        txt = getattr(x, "text", None)
+        if txt is not None and not txt.lstrip().startswith("<b>"):
+            return Paragraph(f"<b>{txt}</b>", x.style)
+    return x
+
+
 def data_table(theme: Theme, rows: List[list], widths: Sequence[float], header_rows: int = 1,
                estimate_cols: Iterable[int] = (), bold_rows: Iterable[int] = (), total_rows: Iterable[int] = (),
                section_rows: Iterable[int] = (), zebra: bool = False) -> Table:
+    bold = set(bold_rows)
+    if bold:  # Paragraph cells ignore a table FONTNAME, so their text is wrapped in <b>
+        rows = [[_bold_cell(x) for x in row] if i in bold else row for i, row in enumerate(rows)]
     t = Table(rows, colWidths=list(widths), repeatRows=header_rows)
     A = c(theme.accent)
     style = [
@@ -160,6 +175,8 @@ def data_table(theme: Theme, rows: List[list], widths: Sequence[float], header_r
     ]
     for col in estimate_cols:
         style.append(("BACKGROUND", (col, 0), (col, -1), c(theme.lighter)))
+    for r in bold:
+        style.append(("FONTNAME", (0, r), (-1, r), FONT_B))
     for r in total_rows:
         style.append(("LINEABOVE", (0, r), (-1, r), 0.6, c(INK)))
     for r in section_rows:
@@ -173,22 +190,48 @@ def data_table(theme: Theme, rows: List[list], widths: Sequence[float], header_r
 # --------------------------------------------------------------------------- #
 # number formatting
 # --------------------------------------------------------------------------- #
+def _zero(v: float, d: int) -> float:
+    """``v`` itself, or an unsigned 0.0 when it rounds to zero at ``d`` decimals (never "-0.0")."""
+    return 0.0 if round(v, d) == 0 else v
+
+
 def fmt_num(v: Optional[float], d: int = 0) -> str:
     if v is None:
         return "n/a"
+    v = _zero(v, d)
     s = f"{abs(v):,.{d}f}"
     return f"({s})" if v < 0 else s
 
 
 def fmt_pct(v: Optional[float], d: int = 1, signed: bool = False) -> str:
+    """Fraction as a percentage; a value that rounds to zero prints an unsigned zero ("0.0%")."""
     if v is None:
         return "n/a"
-    return f"{v * 100:+.{d}f}%" if signed else f"{v * 100:.{d}f}%"
+    x = _zero(v * 100, d)
+    if signed and x != 0:
+        return f"{x:+.{d}f}%"
+    return f"{x:.{d}f}%"
+
+
+def fmt_pp(v: Optional[float], d: int = 1, signed: bool = True) -> str:
+    """Difference of two fractions in percentage points (0.012 -> "+1.2 pp"); zero unsigned."""
+    if v is None:
+        return "n/a"
+    x = _zero(v * 100, d)
+    return f"{x:+.{d}f} pp" if signed and x != 0 else f"{x:.{d}f} pp"
+
+
+def fmt_signed(v: Optional[float], d: int = 1) -> str:
+    """Signed number without a unit (a column headed "pp" or "%"); zero unsigned."""
+    if v is None:
+        return "n/a"
+    x = _zero(v, d)
+    return f"{x:+.{d}f}" if x != 0 else f"{x:.{d}f}"
 
 
 def fmt_x(v: Optional[float], d: int = 1) -> str:
-    return "n/a" if v is None else f"{v:.{d}f}x"
+    return "n/a" if v is None else f"{_zero(v, d):.{d}f}x"
 
 
 def fmt_rs(v: Optional[float], d: int = 0) -> str:
-    return "n/a" if v is None else f"{RS}{v:,.{d}f}"
+    return "n/a" if v is None else f"{RS}{_zero(v, d):,.{d}f}"
