@@ -508,6 +508,42 @@ class Charts:
         ax.set_xlim(lo_all - 0.05 * abs(hi_all - lo_all), hi_all + 0.32 * abs(hi_all - lo_all))
         return self._save(fig, name)
 
+    def target_history(self, name, dates: Sequence[str], close: Sequence[float], points: Sequence[tuple], w, h,
+                       lead_days: int = 90) -> Optional[str]:
+        """Share price with the 12-month target as a step line from each report date and the rating at each
+        report. ``points`` = [(ISO date, target, rating)]; the price starts ``lead_days`` before the first report."""
+        from datetime import date as _date, timedelta
+
+        import matplotlib.dates as mdates
+
+        pts = sorted((p for p in points if p[1] is not None), key=lambda p: p[0])
+        if len(pts) < 2:
+            return None
+        d0 = (_date.fromisoformat(pts[0][0]) - timedelta(days=lead_days)).isoformat()
+        px = [(_date.fromisoformat(d[:10]), c) for d, c in zip(dates, close) if d[:10] >= d0 and c is not None]
+        fig, ax = self._fig(w, h)
+        if px:
+            ax.plot([d for d, _ in px], [c for _, c in px], color=self.G, lw=1.0, label="Share price")
+        xs = [_date.fromisoformat(p[0]) for p in pts]
+        end = max(xs[-1], px[-1][0] if px else xs[-1])
+        ax.step(xs + [end], [p[1] for p in pts] + [pts[-1][1]], where="post", color=self.P, lw=1.4,
+                label="12-month target")
+        ax.scatter(xs, [p[1] for p in pts], color=self.P, s=10, zorder=4)
+        for k, (x, (_, tgt, rating)) in enumerate(zip(xs, pts)):
+            if k and rating == pts[k - 1][2]:
+                continue  # the rating is labelled where it starts (repeats would overlap on close dates)
+            ax.annotate(rating, (x, tgt), xytext=(0, 4), textcoords="offset points", ha="center", va="bottom",
+                        fontsize=5.8, color=INK, fontweight="bold")
+        self._ax(ax, f"{RS} per share")
+        ax.yaxis.set_major_locator(MaxNLocator(nbins=5, steps=TICK_STEPS))
+        ax.yaxis.set_major_formatter(StepFormatter("", thousands=True))
+        ax.xaxis.set_major_locator(mdates.AutoDateLocator(minticks=3, maxticks=6))
+        ax.xaxis.set_major_formatter(mdates.DateFormatter("%b-%y"))
+        lo, hi = ax.get_ylim()
+        ax.set_ylim(lo, hi + 0.08 * (hi - lo))  # room for the rating labels
+        ax.legend(loc="lower left", bbox_to_anchor=(0, 1.0), ncol=2, handlelength=1.2, borderaxespad=0.2)
+        return self._save(fig, name)
+
     def risk_reward(self, name, bear, base, bull, price, w, h) -> str:
         fig, ax = self._fig(w, h)
         vals = [("Bear", bear, "#B91C1C"), ("Base", base, self.D), ("Bull", bull, "#15803D")]

@@ -52,6 +52,12 @@ class RunResult:
     report_exhibits: List[str] = field(default_factory=list)
     report_layout: List[dict] = field(default_factory=list)  # per PDF page: template, fill (0-1), last flowable
     report_exhibit_keys: Dict[str, int] = field(default_factory=dict)  # canonical chart key -> exhibit number
+    report_sections: List[dict] = field(default_factory=list)  # numbered sections: title, page (= PDF bookmarks)
+    history: List[dict] = field(default_factory=list)  # earlier final renders (history.load), final renders only
+    history_record: Optional[dict] = None  # this render's record, appended after the outputs are written
+    history_previous: Optional[dict] = None  # the report the change in estimates compares with
+    estimate_changes: List[dict] = field(default_factory=list)  # history.changes(previous, this record)
+    history_path: Optional[str] = None
 
     @property
     def is_final(self) -> bool:
@@ -111,9 +117,18 @@ def analyse(symbol: str, cache_dir: str | Path = "cache", offline: bool = False,
 def write_outputs(res: RunResult, output_dir: str | Path = "output", make_pdf: bool = True) -> RunResult:
     from .excel_writer import write_model
 
+    from . import history
+
     out = Path(output_dir)
     out.mkdir(parents=True, exist_ok=True)
     sym = res.fin.symbol
+    hist_file = history.history_path(out, sym) if res.is_final and history.enabled() else None
+    if hist_file is not None:  # final renders publish estimates; the report compares with the last earlier one
+        res.history = history.load(hist_file)
+        res.history_record = history.record(res)
+        res.history_previous = history.previous(res.history, res.history_record["date"])
+        res.estimate_changes = (history.changes(res.history_previous, res.history_record)
+                                if res.history_previous else [])
     xlsx = out / f"{sym}_Financial_Model.xlsx"
     write_model(xlsx, res.fin, res.drivers, res.forecast, res.valuation, res.palette, res.cfg, res.market,
                 peers=res.peers, analyst=res.analyst, flags=res.flags, snapshot=res.snapshot,
@@ -128,6 +143,8 @@ def write_outputs(res: RunResult, output_dir: str | Path = "output", make_pdf: b
     from .research_pack import write_research_pack
 
     res.pack_path = str(write_research_pack(res, out))
+    if hist_file is not None:
+        res.history_path = str(history.append(hist_file, res.history_record))
     res.summary_path = str(write_summary(res, out))
     return res
 
@@ -229,7 +246,12 @@ def summary_dict(res: RunResult) -> dict:
         "peers": ([p.symbol for p in res.peers.peers] if res.peers else []),
         "analyst_inputs": res.analyst.path if res.analyst else None,
         "brand_colour": "#" + res.palette.primary,
-        "files": {"excel": res.xlsx_path, "pdf": res.pdf_path, "research_pack": res.pack_path},
+        "change_in_estimates": ({"previous_date": res.history_previous["date"],
+                                 "rows": [{k: (_r(x) if k == "change" else x) for k, x in row.items()}
+                                          for row in res.estimate_changes]}
+                                if res.history_previous else None),
+        "files": {"excel": res.xlsx_path, "pdf": res.pdf_path, "research_pack": res.pack_path,
+                  "history": res.history_path},
         "warnings": res.warnings,
     }
 

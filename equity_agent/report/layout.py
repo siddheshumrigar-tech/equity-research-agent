@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 from datetime import date
+from xml.sax.saxutils import escape
 from typing import List, Optional
 
 from reportlab.lib import colors
@@ -39,14 +40,24 @@ class ReportDoc(BaseDocTemplate):
                      bottomPadding=0)
         right = Frame(MARGIN + HALF_W + GUTTER, FOOT_H, HALF_W, h_body, id="right", leftPadding=0, rightPadding=0,
                       topPadding=0, bottomPadding=0)
+        contents = Frame(MARGIN, FOOT_H, CONTENT_W, h_body, id="contents", leftPadding=0, rightPadding=0,
+                         topPadding=0, bottomPadding=0)
         self.addPageTemplates([
             PageTemplate(id="front", frames=[front], onPage=self._front_page),
+            PageTemplate(id="contents", frames=[contents], onPage=self._body_page),
             PageTemplate(id="body", frames=[body], onPage=self._body_page),
             PageTemplate(id="two_col", frames=[left, right], onPage=self._body_page),
         ])
         self.front_height = PAGE_H - front_top - FOOT_H
         self.keepTogetherClass = KeepHeading
         self.layout: dict = {}
+        self.sections: List[dict] = []
+
+    def build(self, flowables, *args, **kw):
+        """One layout pass (``multiBuild`` runs several for the contents page): page metrics and the section list
+        start afresh each pass."""
+        self.layout, self.sections = {}, []
+        super().build(flowables, *args, **kw)
 
     def handle_keepWithNext(self, flowables):
         """reportlab skips container flowables when it ties a heading to what follows, so a heading before an
@@ -61,7 +72,11 @@ class ReportDoc(BaseDocTemplate):
                 flowables[i:i + 1] = list(nxt._content)
             else:
                 heads = flowables[:i]
+                mbe = getattr(self, "_multiBuildEdits", None)  # undone after each multiBuild pass
                 for f in heads:
+                    if mbe:
+                        mbe((setattr, f, "keepWithNext", f.keepWithNext) if "keepWithNext" in f.__dict__
+                            else (delattr, f, "keepWithNext"))
                     f.__dict__["keepWithNext"] = 0
                 flowables[:i + 1] = [KeepHeading(heads + list(nxt._content))]
                 return
@@ -80,10 +95,20 @@ class ReportDoc(BaseDocTemplate):
         used = page["frames"].setdefault(fr.id, [0.0, cap])
         if isinstance(flowable, PageBreak):
             page["hard_break"] = True
+        if isinstance(flowable, Paragraph) and getattr(flowable.style, "name", "") == "h1":
+            self._section(flowable.getPlainText(), getattr(flowable, "height", 0) + 12)
         if not isinstance(flowable, (Spacer, ActionFlowable, UseUpSpace)):
             used[0] = max(used[0], top - fr._y)
             page["last"] = flowable_kind(flowable)
             page["last_text"] = flowable.getPlainText()[:60] if isinstance(flowable, Paragraph) else ""
+
+    def _section(self, title: str, top_offset: float):
+        """A section heading (h1): PDF bookmark (outline entry) and a contents entry on this page."""
+        key = f"sec{len(self.sections) + 1}"
+        self.canv.bookmarkHorizontal(key, 0, min(PAGE_H, self.frame._y + top_offset))
+        self.canv.addOutlineEntry(title, key, level=0)
+        self.notify("TOCEntry", (0, escape(title), self.page, key))
+        self.sections.append({"title": title, "page": self.page, "key": key})
 
     def page_layout(self) -> List[dict]:
         """One row per page: template, share of the page's frame height used (0-1) and the last flowable's kind."""

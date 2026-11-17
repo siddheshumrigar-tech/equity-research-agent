@@ -142,7 +142,9 @@ def test_two_step_render(tmp_path, fixtures_dir):
     s = json.loads((tmp_path / "TATATECH_summary.json").read_text(encoding="utf-8"))
     assert s["report_stage"] == "final" and s["high_flags_unanswered"] == []
     assert s["analyst_inputs"].endswith("TATATECH_analyst_inputs.json")
-    text = "\n".join(p.extract_text() or "" for p in PdfReader(tmp_path / "TATATECH_Equity_Research_Report.pdf").pages)
+    pages = PdfReader(tmp_path / "TATATECH_Equity_Research_Report.pdf").pages
+    # page 2 is the contents page (it names the sections too), so the order check reads the front page and body
+    text = "\n".join(p.extract_text() or "" for k, p in enumerate(pages) if k != 1)
     assert "Test fixture: growth recovery priced in" in text
     assert "DRAFT" not in text
     # narrative sections appear in the final report, in the spec order

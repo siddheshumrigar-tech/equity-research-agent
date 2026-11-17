@@ -1,6 +1,8 @@
 """Valuation: method summary -> target, cost of capital, 3-stage DCF, sensitivities, football field, scenarios, flags."""
 from __future__ import annotations
 
+from datetime import date
+
 from reportlab.platypus import Paragraph, Spacer
 
 from ..common import R, pair
@@ -149,8 +151,56 @@ def valuation(r: R, num: int) -> list:
     if p:
         out.append(r.ex.make(f"Valuation football field ({RS} per share)", r.img(p, CONTENT_W, 40 + 24 * len(rows))))
     out += scenarios(r)
+    out += estimate_changes(r)
     out += flags_block(r)
     return out
+
+
+def _dmy(iso: str) -> str:
+    return date.fromisoformat(iso).strftime("%d-%b-%Y")
+
+
+def estimate_changes(r: R) -> list:
+    """Final reports: change in estimates since the last report of an earlier date (output/history) and the target
+    and rating history over the share price."""
+    res = r.res
+    if not res.is_final:
+        return []
+    sym = res.fin.symbol
+    prev, cur = res.history_previous, res.history_record
+    if not prev or cur is None:
+        return [Paragraph("Change in estimates", r.st["h2"]),
+                r.P(f"No earlier report on record for {sym} (output/history/{sym}.jsonl), so there are no earlier "
+                    "estimates to compare; each final report is recorded there for the next one.", "small")]
+    fmt = {"revenue_cr": lambda x: fmt_num(x), "ebitda_cr": lambda x: fmt_num(x), "eps": lambda x: fmt_num(x, 2),
+           "target": lambda x: fmt_num(x), "rating": lambda x: x or "n/a"}
+    unit = {"revenue_cr": f" ({RS} Cr)", "ebitda_cr": f" ({RS} Cr)", "eps": f" ({RS})", "target": f" ({RS})",
+            "rating": ""}
+    w = HALF_W
+    short = lambda iso: date.fromisoformat(iso).strftime("%d %b %y")
+    rows = [[r.P("", "thl"), r.P(short(prev["date"]), "th"), r.P(short(cur["date"]), "th"), r.P("Change", "th")]]
+    for row in res.estimate_changes:
+        k = row["key"]
+        lab = row["item"] + unit[k]
+        ch = row["change"]
+        ch_txt = ch if isinstance(ch, str) else (fmt_pct(ch, 1, True) if ch is not None else "n/a")
+        bold = k in ("target", "rating")
+        rows.append([r.P(lab, "tdl"), r.P(fmt[k](row["old"]) if row["old"] is not None else "n/a", "td"),
+                     r.P(fmt[k](row["new"]), "tdb" if bold else "td"), r.P(ch_txt, "tdb" if bold else "td")])
+    t = data_table(r.theme, rows, [w * 0.37, w * 0.20, w * 0.20, w * 0.23])
+    left = r.ex.make(f"Change in estimates since the report of {_dmy(prev['date'])}", t,
+                     f"Model; earlier estimates from output/history/{sym}.jsonl (one record per final report; the "
+                     "last report of each date counts)", width=w)
+    from ...history import per_date
+
+    pts = [(h["date"], h["target"], h["rating"]) for h in per_date(res.history) if h["date"] < cur["date"]]
+    pts.append((cur["date"], cur["target"], cur["rating"]))
+    hh = 150
+    p = r.charts.target_history("target_history", res.market.price_dates, res.market.price_close, pts, w, hh)
+    right = (r.ex.make("Target price and rating history over the share price", r.img(p, w, hh),
+                       f"yfinance daily closes ({sym}.NS); targets and ratings from output/history/{sym}.jsonl",
+                       width=w) if p else Spacer(1, 1))
+    return [Paragraph("Change in estimates", r.st["h2"]), pair(left, right)]
 
 
 def football_rows(res) -> list:

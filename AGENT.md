@@ -111,7 +111,12 @@ Read `output/<SYMBOL>_summary.json`:
   `valuation.rating` (BUY / ADD / REDUCE / SELL; `verdict` is the same value),
   `valuation.target_method`, `valuation.weights`, `valuation.scenarios`
 * `flags` and `high_flags_unanswered`
-* `files.excel`, `files.pdf`, `files.research_pack`
+* `files.excel`, `files.pdf`, `files.research_pack`, `files.history` (final only)
+* `change_in_estimates` (final only, null for the first report): `previous_date` and rows (FY1 /
+  FY2 revenue, EBITDA, EPS, target, rating; old, new, change). Each final render appends one line
+  to `output/history/<SYMBOL>.jsonl`; the report compares with the last report of an earlier date
+  and plots the target and rating history over the share price. `EQUITY_AGENT_NO_HISTORY=1`
+  switches history off (nothing read or written).
 * `warnings`: data notes you must pass on to the user
 * `narrative_lint` (final only): uncited numbers and `RISK_IMPACT_EXCEEDS_BEAR`; pass these on
   too, or fix the narrative and render again

@@ -6,9 +6,13 @@ from reportlab.platypus import Paragraph, Spacer
 MIN_FILL = 0.60
 
 
+PAGES_OF_THEIR_OWN = ("front", "contents")  # end with a hard break by design
+
+
 def _exempt(layout):
-    """The last page and the page closed by the hard break before the financial statements."""
-    return {layout[-1]["page"]} | {p["page"] for p in layout if p["hard_break_after"] and p["template"] != "front"}
+    """The last page, the contents page and the page closed by the hard break before the financial statements."""
+    return ({layout[-1]["page"]} | {p["page"] for p in layout if p["template"] == "contents"}
+            | {p["page"] for p in layout if p["hard_break_after"] and p["template"] not in PAGES_OF_THEIR_OWN})
 
 
 @pytest.mark.parametrize("name", ["built_tata", "built_asian", "built_tcs", "built_reliance", "built_tata_final"])
@@ -25,7 +29,7 @@ def test_page_fill_and_no_heading_at_page_end(name, request):
 
 def test_one_hard_break_before_statements(built_tata_final):
     lay = built_tata_final.report_layout
-    hard = [p["page"] for p in lay if p["hard_break_after"] and p["template"] != "front"]
+    hard = [p["page"] for p in lay if p["hard_break_after"] and p["template"] not in PAGES_OF_THEIR_OWN]
     assert len(hard) == 1
     text = PdfReader(built_tata_final.pdf_path).pages[hard[0]].extract_text()  # the page after the break
     assert "Financial statements" in text
