@@ -1,0 +1,15 @@
+{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "Keep README and AGENT.md in sync",
+      "description": "When the CLI, the narrative schema, the checks or the market config change, update the user and host-agent docs.",
+      "trigger": "PostFileSave",
+      "matcher": "(generate_equity_report\\.py|narrative\\.py|analyst_inputs\\.py|checks\\.py|market\\.json)$",
+      "action": {
+        "type": "agent",
+        "prompt": "A file that defines a public contract changed (CLI flags and exit codes, narrative or analyst-input schema, flag codes, or market inputs). Compare the change with README.md (Command-line options, Method, Guardrails) and AGENT.md (writing rules, exit-code table, summary fields). Update only the sections the change affects, in the existing plain style. If nothing in the docs is affected, say so in one line."
+      }
+    }
+  ]
+}

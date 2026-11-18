@@ -1,0 +1,42 @@
+---
+inclusion: always
+---
+
+# Tech stack and commands
+
+## Stack
+
+* Python 3.10+ (developed on 3.12).
+* Data: `requests` + `beautifulsoup4` for Screener.in pages, `yfinance` for prices and beta.
+* Excel: `openpyxl` writes the workbook. LibreOffice Calc (when installed) recalculates and saves cached values;
+  otherwise the `formulas` package recalculates for tests.
+* PDF: `reportlab` (platypus, `multiBuild` for contents and bookmarks), `matplotlib` charts, DejaVu fonts (required).
+* Tests: `pytest`, offline against saved Screener responses in `tests/fixtures/`.
+* Docker image with LibreOffice for cloud runs.
+
+## Commands
+
+```powershell
+pip install -r requirements.txt
+python generate_equity_report.py --ticker TATATECH            # step 1: draft
+python generate_equity_report.py --ticker TATATECH --render   # step 2: final
+python -m pytest                                              # full offline suite
+python -m pytest tests/test_parity.py                         # Excel vs Python parity
+python scripts/capture_fixture.py TATATECH ASIANPAINT HDFCBANK
+python scripts/snapshot_results.py --out tests/fixtures/v2_snapshot.json
+```
+
+Environment switches: `EQUITY_AGENT_CACHE_VALUES=0` skips saving calculated values, `EQUITY_AGENT_NO_HISTORY=1`
+switches off the estimate history (set in `tests/conftest.py`). Email uses the `SMTP_*` variables.
+
+## Engineering rules
+
+* No LLM calls from the engine.
+* One definition per ratio in `equity_agent/ratios.py`, shared by the PDF, Excel formulas, peer tables and tokens.
+* Every new forecast or valuation item is a live Excel formula with an Excel-vs-Python parity test.
+* No `IFERROR(..., 0)`: show `NA()` or "n/a" so errors stay visible.
+* Market inputs (risk-free rate, ERP, terminal growth, rating bands, weights, scenario offsets) live in
+  `config/market.json` with sources and an as-of date. Do not hard-code them.
+* Network access is cached for 24 hours in `./cache` and rate-limited to about one request per second.
+* Fail loudly with the documented exit code instead of guessing.
+* Tests must run offline. New behaviour gets a test on the fixtures (TATATECH, ASIANPAINT, TCS, RELIANCE, MARUTI).

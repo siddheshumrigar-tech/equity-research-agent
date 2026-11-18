@@ -281,7 +281,33 @@ config/market.json          market inputs with sources
 legacy/                     previous single-file generator (kept for the banking code)
 scripts/                    capture_fixture, snapshot_results, baseline_report
 tests/                      offline tests + fixtures
+.kiro/                      Kiro steering, specs and hooks
 ```
+
+## Built with Kiro
+
+The project predates Kiro. The first version (a single-file report and Excel generator) was written in
+September 2026, and the 28 commits up to `567e911` (3 September 2026) come from that period. Kiro was first used on
+this repository on 11 November 2026. Everything from `19358d4` (12 November 2026) onward was built in Kiro: 50 commits,
+including the v1 institutional upgrade, the whole v2 engine and report rebuild (PR #2), the Dashboard year selector
+and a Python 3.10-3.11 compatibility fix.
+
+What Kiro was used for:
+
+* **Specs.** Both upgrades started as a requirements, design and task plan agreed with the user before any code
+  changed, then ran one task per commit with the tests green. They are in Kiro format under `.kiro/specs/`
+  (`institutional-upgrade` for v1, `institutional-v2` for v2), with each task linked to its commit. The original
+  working documents, including the 14-session handoff tracker, are in `docs/superpowers/specs/`.
+* **Steering.** `.kiro/steering/` holds the product rules, the stack and commands, the module layout, modelling rules
+  that load when engine code is open, and host-agent research rules that load when narrative JSON is open.
+* **Hooks.** `.kiro/hooks/` runs the covering tests when an engine module is saved, checks Excel-vs-Python parity
+  when calculation or workbook code changes, checks narrative and analyst-input files against the `AGENT.md` contract
+  and renders them, keeps README and AGENT.md in step with the CLI and schemas, and validates `config/market.json`.
+* **Host agent.** Kiro can act as the host research agent: it reads `research_pack.json`, researches primary
+  sources and writes the cited narrative and analyst inputs that the `--render` step uses.
+
+The `.kiro/` folder was added on 1 December 2026. The specs in it were converted from the design documents written
+during the work, so their task lists are already complete.
 
 ## Disclaimer
 

@@ -1,0 +1,16 @@
+{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "Validate config/market.json",
+      "description": "After market inputs are edited, check the file is still valid JSON.",
+      "trigger": "PostFileSave",
+      "matcher": "config[\\\\/]market\\.json$",
+      "action": {
+        "type": "command",
+        "command": "python -c \"import json; d = json.load(open('config/market.json', encoding='utf-8')); print('market.json OK,', len(d), 'top-level keys')\"",
+        "timeout": 30
+      }
+    }
+  ]
+}

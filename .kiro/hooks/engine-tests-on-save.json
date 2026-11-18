@@ -1,0 +1,15 @@
+{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "Run the tests for an edited engine module",
+      "description": "After an engine module is saved, run the offline tests that cover it before moving on.",
+      "trigger": "PostFileSave",
+      "matcher": "equity_agent[\\\\/].*\\.py$",
+      "action": {
+        "type": "agent",
+        "prompt": "An engine module under equity_agent/ was just saved. Find the tests that cover it (tests/test_<module>.py and any test that imports it; for report/ changes use tests/test_pdf_layout.py, tests/test_report_sections.py and tests/test_formatting.py). Run them with `python -m pytest -q <files>`. If anything fails, fix the code, not the test, unless the test asserts a known defect. Report the result in one line."
+      }
+    }
+  ]
+}

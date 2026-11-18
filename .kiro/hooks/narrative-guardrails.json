@@ -1,0 +1,15 @@
+{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "Narrative and analyst-input guardrails",
+      "description": "When the host agent saves a narrative or analyst-inputs file, check it against the AGENT.md contract and render.",
+      "trigger": "PostFileSave",
+      "matcher": "_(narrative|analyst_inputs)\\.json$",
+      "action": {
+        "type": "agent",
+        "prompt": "A host-agent research file was saved. Check it against AGENT.md and .kiro/steering/host-agent-research.md: every fact cited with [n] that exists in sources[]; model numbers written as {{tokens}} only; every analyst input has a source and decimal percentages; Porter has 5 forces, PESTLE 6 factors, SWOT at least 3 points per quadrant, ESG split into environmental / social / governance; every high flag in the research pack has a flag_response; no review block added by the agent. Then run `python generate_equity_report.py --ticker <SYMBOL> --render` and report the exit code, rating, target, unanswered high flags and narrative_lint from summary.json."
+      }
+    }
+  ]
+}
