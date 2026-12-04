@@ -41,7 +41,7 @@ Turns an NSE symbol into three outputs built from reported Screener.in financial
 
 ## Stable interfaces (do not break)
 
-* CLI flags in `generate_equity_report.py` and the exit codes: 0 ok, 1 other, 2 symbol not found, 3 bank, 4 data
+* CLI flags in `generate_equity_report.py` and the exit codes: 0 ok, 1 other, 2 symbol not found, 3 bank / financial company, 4 data
   validation, 5 network, 6 narrative / analyst inputs invalid.
 * Output file names under `output/` and `pdf_report.write_pdf(path, res)`.
 * The host-agent contract in `AGENT.md`.

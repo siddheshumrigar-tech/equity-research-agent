@@ -282,6 +282,17 @@ def _profit_lines(raw: RawCompany, pl: Table, labels: List[str], years: List[int
     return ttm_for_pe
 
 
+def sector_and_industry(path: List[str]) -> tuple:
+    """(sector, industry) from Screener's classification path.
+
+    Screener has shown four levels (broad sector, sector, broad industry, industry) and, since late 2026, only the
+    last two. The industry is the last level. The sector is the level two above it when there are four, else the
+    first level shown, so a two-level path gives the broad industry and not the industry twice."""
+    if not path:
+        return "Unclassified", "Unclassified"
+    return (path[-3] if len(path) >= 3 else path[0]), path[-1]
+
+
 def build_financials(raw: RawCompany) -> CompanyFinancials:
     warnings: List[str] = []
     pl = raw.tables.get("profit-loss")
@@ -519,9 +530,7 @@ def build_financials(raw: RawCompany) -> CompanyFinancials:
     hl = _top(raw, "High / Low") or ""
     parts = [parse_number(p) for p in hl.split("/")] if "/" in hl else [None, None]
 
-    path = raw.sector_path
-    sector = path[1] if len(path) > 1 else (path[0] if path else "Unclassified")
-    industry = path[-1] if path else "Unclassified"
+    sector, industry = sector_and_industry(raw.sector_path)
 
     fin = CompanyFinancials(
         symbol=raw.symbol, name=raw.name, consolidated=raw.consolidated, company_id=raw.company_id,

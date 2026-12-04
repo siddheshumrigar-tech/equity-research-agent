@@ -251,6 +251,26 @@ def is_bank_layout(tables: Dict[str, Table]) -> bool:
     return False
 
 
+# Financial companies that do not use the bank statement layout but still cannot be valued as an operating
+# company (no meaningful EBITDA, capex or enterprise value). Matched on Screener's classification path.
+UNSUPPORTED_INDUSTRIES = {"holding company": "a financial holding company",
+                          "investment company": "an investment company"}
+
+
+def unsupported_financial(sector_path: List[str]) -> Optional[str]:
+    """What kind of unsupported financial company the Screener classification names, else None.
+
+    Screener has shown the path with four levels (broad sector, sector, broad industry, industry) and with the last
+    two only, so every level is checked."""
+    levels = [x.strip().lower() for x in sector_path or []]
+    if any("insurance" in x for x in levels):
+        return "an insurer"
+    for x in levels:
+        if x in UNSUPPORTED_INDUSTRIES:
+            return UNSUPPORTED_INDUSTRIES[x]
+    return None
+
+
 def _has_annual_data(tables: Dict[str, Table]) -> bool:
     pl = tables.get("profit-loss")
     return pl is not None and (pl.has_data("Sales") or pl.has_data("Revenue"))
@@ -393,6 +413,22 @@ class ScreenerClient:
         return data.decode("utf-8", errors="replace")
 
     # -- high level --------------------------------------------------------- #
+    def _reject_unsupported_financial(self, symbol: str, parsed: dict, consolidated: bool) -> None:
+        """Insurers and financial holding / investment companies exit like banks (code 3)."""
+        path = parsed["sector_path"]
+        if not path and consolidated:
+            # Screener leaves the classification off some consolidated pages; the standalone page has it.
+            try:
+                html = self.fetch_page(symbol, consolidated=False)
+            except NetworkError:
+                html = None
+            if html is not None:
+                path = parse_company_page(html, symbol)["sector_path"]
+        kind = unsupported_financial(path)
+        if kind:
+            raise BankNotSupported(f"{parsed['name']} ({symbol}) is {kind} ({' / '.join(path)}); "
+                                   "insurers and financial holding companies are not supported.")
+
     def fetch_company(self, symbol: str) -> RawCompany:
         symbol = symbol.strip().upper()
         for suffix in (".NS", ".BO"):
@@ -418,6 +454,7 @@ class ScreenerClient:
             raise BankNotSupported(f"{parsed['name']} ({symbol}) is a bank/financial company; banks are not yet supported.")
         if not _has_annual_data(parsed["tables"]):
             raise DataValidationError(f"Screener.in shows no annual Profit & Loss data for {symbol}.")
+        self._reject_unsupported_financial(symbol, parsed, consolidated)
 
         schedules: Dict[str, Dict[str, Dict[str, ScheduleItem]]] = {}
         for section in ANNUAL_SECTIONS:
