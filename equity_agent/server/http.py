@@ -12,6 +12,7 @@ variable ``current_token_id`` for the rate limit.
 """
 from __future__ import annotations
 
+import asyncio
 import contextvars
 import json
 from typing import Optional
@@ -22,6 +23,24 @@ from .service import output_file
 current_token_id: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("equity_agent_token_id", default=None)
 SCOPE_KEY = "equity_agent.token_id"
 CHUNK = 1 << 16
+DEFAULT_MAX_REQUEST_BYTES = 2 * 512 * 1024 + 65536
+
+
+class _RequestTooLarge(Exception):
+    """Raised internally when streaming request chunks exceed ``max_request_bytes``."""
+
+
+def _parse_content_length(scope) -> Optional[int]:
+    raw_values = [v.decode("latin-1") for k, v in (scope.get("headers") or ()) if k.lower() == b"content-length"]
+    if not raw_values:
+        return None
+    parts = [p.strip() for raw in raw_values for p in raw.split(",")]
+    if not parts or any(not (p.isascii() and p.isdigit()) for p in parts):
+        raise ValueError("Malformed Content-Length header.")
+    values = {int(p) for p in parts}
+    if len(values) != 1:
+        raise ValueError("Conflicting Content-Length headers.")
+    return values.pop()
 
 
 async def _send_json(send, status: int, body: dict, headers=()) -> None:
@@ -40,12 +59,13 @@ def _header(scope, name: bytes) -> Optional[str]:
 
 
 class BearerAuth:
-    """ASGI middleware: bearer check, health route and the authenticated download route."""
+    """ASGI middleware: bearer check, request-body cap, health route and the authenticated download route."""
 
-    def __init__(self, app, tokens: TokenSet, output_dir=None):
+    def __init__(self, app, tokens: TokenSet, output_dir=None, max_request_bytes: int = DEFAULT_MAX_REQUEST_BYTES):
         self.app = app
         self.tokens = tokens
         self.output_dir = output_dir
+        self.max_request_bytes = int(max_request_bytes)
 
     async def __call__(self, scope, receive, send):
         kind = scope["type"]
@@ -63,14 +83,64 @@ class BearerAuth:
             return await _send_json(send, 401, {"error": "unauthorized",
                                                 "message": "Send 'Authorization: Bearer <token>'."},
                                     headers=[(b"www-authenticate", b'Bearer realm="equity-agent"')])
+        try:
+            content_length = _parse_content_length(scope)
+        except ValueError:
+            return await _send_json(send, 400, {"ok": False, "error": "invalid_content_length",
+                                                "message": "Malformed Content-Length header."})
+        if content_length is not None and content_length > self.max_request_bytes:
+            return await _send_json(
+                send, 413,
+                {"ok": False, "error": "request_too_large",
+                 "message": f"Request body ({content_length:,} bytes) exceeds the {self.max_request_bytes:,}-byte limit."},
+                headers=[(b"connection", b"close")],
+            )
         scope[SCOPE_KEY] = tid
         reset = current_token_id.set(tid)
         try:
             if path.startswith("/files/") and self.output_dir is not None:
                 return await self._download(scope, send, tid)
-            return await self.app(scope, receive, send)
+            return await self._forward_limited(scope, receive, send)
         finally:
             current_token_id.reset(reset)
+
+    async def _forward_limited(self, scope, receive, send):
+        received = 0
+        too_large = False
+        response_started = False
+
+        async def limited_receive():
+            nonlocal received, too_large
+            if too_large:
+                raise _RequestTooLarge()
+            msg = await receive()
+            if msg.get("type") == "http.request":
+                received += len(msg.get("body") or b"")
+                if received > self.max_request_bytes:
+                    too_large = True
+                    raise _RequestTooLarge()
+            return msg
+
+        async def guarded_send(msg):
+            nonlocal response_started
+            if too_large:
+                return
+            if msg.get("type") == "http.response.start":
+                response_started = True
+            await send(msg)
+
+        try:
+            await self.app(scope, limited_receive, guarded_send)
+        except BaseException as exc:
+            if isinstance(exc, (KeyboardInterrupt, SystemExit, asyncio.CancelledError)) or not too_large:
+                raise
+        if too_large and not response_started:
+            await _send_json(
+                send, 413,
+                {"ok": False, "error": "request_too_large",
+                 "message": f"Request body exceeds the {self.max_request_bytes:,}-byte limit."},
+                headers=[(b"connection", b"close")],
+            )
 
     async def _download(self, scope, send, tid: str):
         if scope.get("method") not in ("GET", "HEAD"):

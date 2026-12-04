@@ -28,6 +28,7 @@ ENV = {
     "rate_limit": "EQUITY_AGENT_SERVER_RATE_LIMIT",
     "rate_window": "EQUITY_AGENT_SERVER_RATE_WINDOW",
     "max_input_bytes": "EQUITY_AGENT_SERVER_MAX_INPUT_BYTES",
+    "max_request_bytes": "EQUITY_AGENT_SERVER_MAX_REQUEST_BYTES",
     "max_file_bytes": "EQUITY_AGENT_SERVER_MAX_FILE_BYTES",
     "draft_ttl": "EQUITY_AGENT_SERVER_DRAFT_TTL",
     "job_timeout": "EQUITY_AGENT_SERVER_JOB_TIMEOUT",
@@ -74,11 +75,20 @@ class ServerConfig:
     rate_limit: int = 20  # job starts ...
     rate_window: float = 3600.0  # ... per this many seconds, per token
     max_input_bytes: int = 512 * 1024  # narrative / analyst inputs content, each
+    max_request_bytes: Optional[int] = None  # raw HTTP request body cap (defaults to 2 * max_input_bytes + 65536)
     max_file_bytes: int = 8 * 1024 * 1024  # largest file returned as base64 by get_summary_and_files
     draft_ttl: float = 24 * 3600.0  # a finished draft younger than this is reused (the engine's cache age)
     job_timeout: float = 1800.0  # a job running longer is stopped and marked failed
     max_parallel: int = 1  # jobs running at once (more than one multiplies the Screener request rate)
     engine_cmd: List[str] = field(default_factory=lambda: [sys.executable, "-m", "equity_agent.cli"])
+    _max_request_bytes_explicit: bool = field(default=False, init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        if self.max_request_bytes is None:
+            self.max_request_bytes = 2 * int(self.max_input_bytes) + 65536
+        else:
+            self.max_request_bytes = int(self.max_request_bytes)
+            self._max_request_bytes_explicit = True
 
     # ------------------------------------------------------------------ #
     @classmethod
@@ -103,7 +113,7 @@ class ServerConfig:
     def _set(self, name: str, raw) -> None:
         if name in ("behind_tls_proxy", "offline"):
             value = raw if isinstance(raw, bool) else _flag(raw)
-        elif name in ("port", "rate_limit", "max_input_bytes", "max_file_bytes", "max_parallel"):
+        elif name in ("port", "rate_limit", "max_input_bytes", "max_request_bytes", "max_file_bytes", "max_parallel"):
             value = int(raw)
         elif name in ("rate_window", "draft_ttl", "job_timeout"):
             value = float(raw)
@@ -114,6 +124,10 @@ class ServerConfig:
         else:
             value = str(raw)
         setattr(self, name, value)
+        if name == "max_request_bytes":
+            self._max_request_bytes_explicit = True
+        elif name == "max_input_bytes" and not self._max_request_bytes_explicit:
+            self.max_request_bytes = 2 * value + 65536
 
     # ------------------------------------------------------------------ #
     @property
@@ -154,7 +168,7 @@ class ServerConfig:
                 f"proxy is in front of it, or bind to 127.0.0.1.")
         if not 0 < self.port < 65536:
             raise ConfigError(f"port {self.port} is out of range.")
-        for name in ("rate_limit", "max_input_bytes", "max_file_bytes", "max_parallel"):
+        for name in ("rate_limit", "max_input_bytes", "max_request_bytes", "max_file_bytes", "max_parallel"):
             if getattr(self, name) < 1:
                 raise ConfigError(f"{name} must be at least 1.")
         for name in ("rate_window", "draft_ttl", "job_timeout"):

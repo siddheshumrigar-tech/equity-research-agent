@@ -215,6 +215,14 @@ def test_config_from_env_and_flags(tmp_path):
     assert (cfg.port, cfg.offline, cfg.rate_limit, cfg.behind_tls_proxy) == (9001, True, 3, True)
     assert cfg.tokens == (TOKEN, OTHER) and cfg.allowed_hosts == ("a.example", "b.example")
     assert cfg.output_dir == (tmp_path / "o").resolve() and cfg.output_dir.is_dir() and cfg.cache_dir.is_dir()
+    assert cfg.max_request_bytes == 2 * cfg.max_input_bytes + 65536
+    cfg_in = ServerConfig.from_env({**env, "EQUITY_AGENT_SERVER_MAX_INPUT_BYTES": "1000"}).validate()
+    assert cfg_in.max_request_bytes == 2 * 1000 + 65536
+    cfg_req = ServerConfig.from_env({**env, "EQUITY_AGENT_SERVER_MAX_REQUEST_BYTES": "4096"}).validate()
+    assert cfg_req.max_request_bytes == 4096
+    assert ServerConfig.from_env(env, max_request_bytes=8192).max_request_bytes == 8192
+    with pytest.raises(ConfigError):
+        _cfg(tmp_path, max_request_bytes=0).validate()
     assert ServerConfig.from_env(env, port=9002).port == 9002  # a flag wins over the environment
     with pytest.raises(ConfigError):
         ServerConfig.from_env({**env, "EQUITY_AGENT_SERVER_PORT": "abc"})
@@ -306,3 +314,85 @@ def test_download_route_serves_only_output_files(out):
         assert b"secret" not in body and b"not an output file" not in body and b"other_secret" not in body
     assert _request(app, "/files/TCS/pdf", TOKEN, method="POST")[0] == 405
     assert _request(app, "/files/TCS/pdf")[0] == 401
+
+
+def test_request_body_limit_checks_content_length_and_streaming_chunks(out):
+    def run_asgi(headers, chunks, max_request_bytes=100, catch_in_inner=False):
+        seen = {"entered": False, "reads": 0, "parsed": False}
+        idx = [0]
+
+        async def inner(scope, receive, send):
+            seen["entered"] = True
+            buf = bytearray()
+            try:
+                while True:
+                    msg = await receive()
+                    buf.extend(msg.get("body") or b"")
+                    if not msg.get("more_body", False):
+                        break
+            except Exception:
+                if catch_in_inner:
+                    # Simulate Starlette's ServerErrorMiddleware attempting to emit a 500 before re-raising
+                    await send({"type": "http.response.start", "status": 500, "headers": []})
+                    await send({"type": "http.response.body", "body": b"Internal Server Error"})
+                raise
+            seen["parsed"] = True
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            await send({"type": "http.response.body", "body": bytes(buf)})
+
+        async def receive():
+            seen["reads"] += 1
+            if idx[0] >= len(chunks):
+                return {"type": "http.request", "body": b"", "more_body": False}
+            body, more = chunks[idx[0]]
+            idx[0] += 1
+            return {"type": "http.request", "body": body, "more_body": more}
+
+        sent = []
+
+        async def send(msg):
+            sent.append(msg)
+
+        auth = [(b"authorization", f"Bearer {TOKEN}".encode())] + list(headers)
+        scope = {"type": "http", "method": "POST", "path": "/mcp", "headers": auth}
+        app = BearerAuth(inner, TokenSet([TOKEN]), output_dir=out, max_request_bytes=max_request_bytes)
+        asyncio.run(app(scope, receive, send))
+        starts = [m for m in sent if m["type"] == "http.response.start"]
+        assert len(starts) == 1  # never double http.response.start
+        body = b"".join(m.get("body", b"") for m in sent if m["type"] == "http.response.body")
+        return starts[0]["status"], body, seen
+
+    # 1. Malformed Content-Length -> 400 before invoking downstream app
+    for bad_hdrs in (
+        [(b"content-length", b"abc")],
+        [(b"content-length", b"-5")],
+        [(b"content-length", b"1_000")],
+        [(b"content-length", b"10, 20")],
+        [(b"content-length", b"10"), (b"content-length", b"20")],
+    ):
+        status, body, seen = run_asgi(bad_hdrs, [(b"{}", False)])
+        assert status == 400 and not seen["entered"] and seen["reads"] == 0
+        assert json.loads(body)["ok"] is False
+
+    # 2. Oversized Content-Length -> 413 immediately without invoking downstream app or reading body
+    status, body, seen = run_asgi([(b"content-length", b"101")], [(b"x" * 101, False)], max_request_bytes=100)
+    assert status == 413 and not seen["entered"] and seen["reads"] == 0
+    payload = json.loads(body)
+    assert payload["ok"] is False and payload["error"] == "request_too_large"
+
+    # 3. Chunked / no Content-Length exceeding cap -> aborts further chunk reads and returns clean 413
+    chunks = [(b"a" * 60, True), (b"b" * 60, True), (b"c" * 60, False)]
+    for catch_in_inner in (False, True):
+        status, body, seen = run_asgi([], chunks, max_request_bytes=100, catch_in_inner=catch_in_inner)
+        assert status == 413 and seen["entered"] and not seen["parsed"] and seen["reads"] == 2
+        payload = json.loads(body)
+        assert payload["ok"] is False and payload["error"] == "request_too_large"
+
+    # 4. Inaccurate small Content-Length with larger streaming body -> still caught by receive byte counter
+    status, body, seen = run_asgi([(b"content-length", b"10")], [(b"x" * 101, False)], max_request_bytes=100)
+    assert status == 413 and not seen["parsed"] and json.loads(body)["error"] == "request_too_large"
+
+    # 5. Within limit -> passes through cleanly
+    status, body, seen = run_asgi([(b"content-length", b"50")], [(b"x" * 25, True), (b"y" * 25, False)],
+                                  max_request_bytes=100)
+    assert status == 200 and seen["parsed"] and body == b"x" * 25 + b"y" * 25

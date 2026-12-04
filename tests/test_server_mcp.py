@@ -274,6 +274,55 @@ def test_mcp_multi_token_isolation_on_tcs(tmp_path):
         service.jobs.shutdown()
 
 
+def test_mcp_rejects_oversized_content_length_and_chunked_bodies(tmp_path):
+    import http.client
+    import uvicorn
+
+    cfg = ServerConfig(tokens=(TOKEN,), output_dir=tmp_path / "out", cache_dir=FIXTURES,
+                       offline=True, max_request_bytes=512).validate()
+    app, service = build_app(cfg)
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    srv = uvicorn.Server(uvicorn.Config(app, log_level="warning", access_log=False))
+    thread = threading.Thread(target=lambda: srv.run(sockets=[sock]), daemon=True)
+    thread.start()
+    try:
+        end = time.time() + 20
+        while not srv.started and time.time() < end:
+            time.sleep(0.02)
+        assert srv.started
+        base = f"http://127.0.0.1:{port}"
+
+        # 1. Oversized Content-Length -> 413
+        status, body = _http(f"{base}/mcp", TOKEN, "POST", b"{" + b" " * 1024 + b"}")
+        assert status == 413
+        data = json.loads(body)
+        assert data["ok"] is False and data["error"] == "request_too_large"
+
+        # 2. Oversized chunked body (no Content-Length) -> 413
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        conn.putrequest("POST", "/mcp")
+        conn.putheader("Authorization", f"Bearer {TOKEN}")
+        conn.putheader("Content-Type", "application/json")
+        conn.putheader("Accept", "application/json, text/event-stream")
+        conn.putheader("Transfer-Encoding", "chunked")
+        conn.endheaders()
+        for chunk in (b'{"pad":"' + b"x" * 300, b"y" * 300 + b'"}'):
+            conn.send(f"{len(chunk):X}\r\n".encode("ascii") + chunk + b"\r\n")
+        conn.send(b"0\r\n\r\n")
+        resp = conn.getresponse()
+        raw = resp.read()
+        conn.close()
+        assert resp.status == 413
+        data = json.loads(raw)
+        assert data["ok"] is False and data["error"] == "request_too_large"
+    finally:
+        srv.should_exit = True
+        thread.join(20)
+        service.jobs.shutdown()
+
+
 def test_server_command_refuses_to_start_without_token_or_tls(monkeypatch, capsys, tmp_path):
     for var in ("EQUITY_AGENT_SERVER_TOKEN", "EQUITY_AGENT_SERVER_HOST", "EQUITY_AGENT_SERVER_BEHIND_TLS_PROXY",
                 "EQUITY_AGENT_SERVER_TLS_CERT", "EQUITY_AGENT_SERVER_TLS_KEY"):

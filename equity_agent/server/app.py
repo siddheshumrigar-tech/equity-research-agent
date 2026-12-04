@@ -130,7 +130,8 @@ def build_app(cfg: ServerConfig, service: Optional[ToolService] = None):
     """``(ASGI app, service)``: the MCP streamable-HTTP app behind the bearer check. ``cfg`` must be validated."""
     service = service or ToolService(cfg)
     mcp = build_mcp(service, cfg)
-    return BearerAuth(mcp.streamable_http_app(), cfg.token_set(), output_dir=cfg.output_dir), service
+    return BearerAuth(mcp.streamable_http_app(), cfg.token_set(), output_dir=cfg.output_dir,
+                      max_request_bytes=cfg.max_request_bytes), service
 
 
 def parse_args(argv=None) -> argparse.Namespace:
@@ -150,6 +151,8 @@ def parse_args(argv=None) -> argparse.Namespace:
     ap.add_argument("--cache-dir", help=f"Screener / yfinance cache folder (env {ENV['cache_dir']})")
     ap.add_argument("--offline", action="store_const", const=True,
                     help=f"run the engine on cached data only (env {ENV['offline']}=1)")
+    ap.add_argument("--max-request-bytes", type=int,
+                    help=f"raw HTTP request-body limit in bytes (env {ENV['max_request_bytes']})")
     return ap.parse_args(argv)
 
 
@@ -158,7 +161,8 @@ def main(argv=None) -> int:
     try:
         cfg = ServerConfig.from_env(host=args.host, port=args.port, tls_cert=args.tls_cert, tls_key=args.tls_key,
                                     behind_tls_proxy=args.behind_tls_proxy, output_dir=args.output_dir,
-                                    cache_dir=args.cache_dir, offline=args.offline).validate()
+                                    cache_dir=args.cache_dir, offline=args.offline,
+                                    max_request_bytes=args.max_request_bytes).validate()
     except ConfigError as exc:
         print(f"equity-agent-server: {exc}", file=sys.stderr)
         return 2
