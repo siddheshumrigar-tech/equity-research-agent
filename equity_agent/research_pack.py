@@ -10,7 +10,7 @@ import json
 from pathlib import Path
 
 from .analyst_inputs import SCHEMA_EXAMPLE as ANALYST_SCHEMA
-from .checks import high_flags
+from .checks import company_flags, high_flags, model_flags
 from .narrative import SCHEMA_EXAMPLE as NARRATIVE_SCHEMA, THESIS_EXHIBITS
 from .narrative import build_tokens
 
@@ -24,7 +24,8 @@ WRITING_RULES = [
     "Never type a model number yourself. Use tokens such as {{target_price}}, {{wacc}}, {{revenue_latest}}; the list "
     "is in 'tokens'. Numbers from your sources (market share, volumes, guidance) must carry a citation marker.",
     "Answer every entry in 'flags_to_answer' in flag_responses: explain why the call stands, or change the inputs in "
-    "analyst_inputs.json (with sources) and run --render again.",
+    "analyst_inputs.json (with sources) and run --render again. A flag with category 'company' questions the "
+    "company, not the model: answer it with the cause you found in primary sources (see 'flag_categories').",
     "Change numbers only through analyst_inputs.json, and only with a source (management guidance, disclosed segment "
     "data, regulatory changes). Each override is shown to the reader as an analyst input next to the historical value.",
     "Frameworks are optional, but one you include must be complete: all 5 Porter forces (rating low / moderate / "
@@ -91,6 +92,19 @@ def build_research_pack(res) -> dict:
         "summary": summ,
         "flags_to_answer": [fl.to_dict() for fl in high_flags(res.flags)],
         "all_flags": [fl.to_dict() for fl in res.flags],
+        "flag_categories": {
+            "model": "Questions the model (terminal value share, DCF vs multiples, bear case above the price). "
+                     "Answer by defending or changing the inputs.",
+            "company": "Questions the company's earnings quality or governance (cash conversion, receivable days, "
+                       "promoter stake, other income, promoter pledge). Answer with the cause, from primary "
+                       "sources; a falling promoter stake can be an offer for sale to meet the minimum public "
+                       "shareholding or dilution from a share issue.",
+            "model_flags": [fl.code for fl in model_flags(res.flags)],
+            "company_flags": [fl.code for fl in company_flags(res.flags)],
+            "promoter_pledge": "Screener has no pledge figure. Look it up in the exchange shareholding-pattern "
+                               "filing and supply promoter_pledge in analyst_inputs.json (with its source); the "
+                               "PROMOTER_PLEDGE flag is checked only when it is supplied.",
+        },
         "history": {"years": f.year_labels, **{k: L[k] for k in hist_keys}},
         "expense_items": [{"name": it.name, "kind": it.kind, "latest_cr": it.values[-1]} for it in f.expense_items],
         "forecast": {"years": fc.year_labels, **{k: fc.lines[k] for k in fc_keys}},
@@ -123,7 +137,21 @@ def build_research_pack(res) -> dict:
                             "summing to 100% or less (the rest is shown as 'Rest of market').",
         },
         "analyst_inputs_schema": ANALYST_SCHEMA,
+        "analyst_inputs_rules": {
+            "guidance": "Record what management guided (metric, period, value or low / high, unit, date_given, "
+                        "source). It changes no number; it is stored with each final render in the history file "
+                        "and scored against reported figures later. Metrics the engine reports (revenue_growth, "
+                        "ebitda_margin, tax_rate, capex, revenue, ebitda, net_profit) are scoreable; 'other' with "
+                        "a label is stored and shown as not scored.",
+            "guidance_id": "A driver override may name guidance_id instead of repeating the source. For a "
+                           "full-year point value of revenue_growth, ebitda_margin or tax_rate it may also leave "
+                           "out 'years' (the guided value is used for that year); for a range, give 'years'.",
+            "promoter_pledge": "pledged_share = pledged promoter shares / promoter shares (0-1), as_of, source; "
+                               "optionally previous_share and previous_as_of. Changes no number; raises the "
+                               "PROMOTER_PLEDGE flag above the limits in config/market.json (checks.company).",
+        },
         "analyst_inputs_applied": res.analyst.entries() if res.analyst else [],
+        "guidance_recorded": res.analyst.guidance_record() if res.analyst else [],
         "revenue_build": _revenue_build(res),
     }
     return _round(pack)

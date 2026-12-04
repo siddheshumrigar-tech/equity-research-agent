@@ -58,10 +58,15 @@ def auto_points(r: R) -> List[str]:
     else:
         pts.append("<b>What the price implies.</b> No five-year growth rate in the model reaches the current price; "
                    "the market prices returns or a horizon beyond the model.")
-    hi = [fl for fl in res.flags if fl.severity == "high"]
+    hi = [fl for fl in res.flags if fl.severity == "high" and getattr(fl, "category", "model") != "company"]
     if hi:
         pts.append("<b>Model flags.</b> " + "; ".join(flag_title(fl.code) for fl in hi)
                    + ". These need the analyst's response before publication.")
+    hi_co = [fl for fl in res.flags if fl.severity == "high" and getattr(fl, "category", "model") == "company"]
+    if hi_co:
+        pts.append("<b>Company flags.</b> " + "; ".join(flag_title(fl.code) for fl in hi_co)
+                   + ". These question the company's earnings quality or governance and need the analyst's "
+                   "response before publication.")
     return pts
 
 

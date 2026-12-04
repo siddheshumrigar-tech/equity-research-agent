@@ -156,8 +156,9 @@ def _digest(res) -> str:
     ]
     hi = [fl for fl in res.flags if fl.severity == "high"]
     if hi:
-        lines.append("High-severity model flags (answer in narrative.json flag_responses):")
-        lines += [f"  - {fl.code}: {fl.message}" for fl in hi]
+        lines.append("High-severity model and company flags (answer in narrative.json flag_responses):")
+        lines += [f"  - {fl.code}{' (company)' if getattr(fl, 'category', 'model') == 'company' else ''}: {fl.message}"
+                  for fl in hi]
     if res.warnings:
         lines.append("Warnings:")
         lines += [f"  - {w}" for w in res.warnings]

@@ -30,13 +30,18 @@ def history_path(output_dir, symbol: str) -> Path:
 
 
 def record(res) -> dict:
-    """What a final render publishes: FY1 / FY2 revenue, EBITDA and EPS, target, rating, price and date."""
+    """What a final render publishes: FY1 / FY2 revenue, EBITDA and EPS, target, rating, price and date; the
+    guidance record (``guidance``: the validated entries of analyst_inputs.json, each with id, metric, period, value
+    or low / high, unit, date_given, scoreable and source) so a later run can score it against reported figures; the
+    sourced promoter pledge; and the codes of the flags raised, by family."""
     f, v, F = res.fin, res.valuation, res.forecast
     est = {}
     for i, lab in enumerate(F.year_labels[:N_YEARS]):
         est[lab] = {key: round(float(F.lines[line][i]), 2) for key, line, _ in ESTIMATES}
     snap = getattr(res, "snapshot", None)
     nar = getattr(res, "narrative", None)
+    ai = getattr(res, "analyst", None)
+    flags = list(getattr(res, "flags", None) or [])
     return {
         "date": v.valuation_date,
         "generated_at": datetime.now().isoformat(timespec="seconds"),
@@ -48,6 +53,10 @@ def record(res) -> dict:
         "upside": round(float(v.upside), 4),
         "estimates": est,
         "analyst_inputs": res.analyst is not None,
+        "guidance": ai.guidance_record() if ai is not None else [],
+        "promoter_pledge": dict(ai.promoter_pledge) if ai is not None and ai.promoter_pledge else None,
+        "flags": {"model": [fl.code for fl in flags if getattr(fl, "category", "model") != "company"],
+                  "company": [fl.code for fl in flags if getattr(fl, "category", "model") == "company"]},
         "reviewed_by_human": bool(nar is not None and getattr(nar, "review", None)),
     }
 
@@ -208,3 +217,17 @@ def log_run(res, output_dir=None, memory_dir=None) -> Optional[str]:
     log = RunLog(memory_dir or run_log_dir(output_dir))
     log.log_research_run(res.fin.symbol, res.fin.name, res.fin.price, v.target_price, v.verdict, f"{v.upside:+.1%}")
     return log.memory_file
+
+
+def guidance_log(records: List[dict]) -> List[dict]:
+    """Every guidance entry recorded in the history file, the latest statement of each (metric, label, period)
+    last-wins by ``date_given`` then report date; each carries ``recorded_on`` (the report date). For the scoring
+    step: entries with ``scoreable`` False are kept and reported as not scored."""
+    best: dict = {}
+    for rec in per_date(records):
+        for g in rec.get("guidance") or []:
+            key = (g.get("metric"), g.get("label"), g.get("period"))
+            cur = best.get(key)
+            if cur is None or (g.get("date_given") or "") >= (cur.get("date_given") or ""):
+                best[key] = dict(g, recorded_on=rec["date"])
+    return sorted(best.values(), key=lambda g: (g.get("period") or "", g.get("metric") or "", g.get("label") or ""))

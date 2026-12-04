@@ -8,7 +8,7 @@ from reportlab.platypus import Paragraph, Spacer
 from ..common import R, pair
 from ..layout import section_title
 from ..styles import CONTENT_W, HALF_W, RS, data_table, fmt_num, fmt_pct, fmt_rs, fmt_x, fmt_signed
-from ...checks import flag_title
+from ...checks import CATEGORY_TITLES, COMPANY, company_flags, flag_title, model_flags
 from ...model_engine import forecast_revenue_cagr
 from ...valuation import METHOD_LABELS
 
@@ -268,16 +268,21 @@ def flags_block(r: R) -> list:
     if not res.flags:
         return []
     st = r.st
-    out = [Paragraph("Model credibility checks", st["h2"])]
     nar = res.narrative
-    for fl in res.flags:
-        if fl.severity == "low":
+    out = []
+    # the model family first, then the company family in its own block (earnings quality and governance)
+    for heading, family in (("Model credibility checks", model_flags(res.flags)),
+                            (CATEGORY_TITLES[COMPANY], company_flags(res.flags))):
+        shown = [fl for fl in family if fl.severity != "low"]
+        if not family:
             continue
-        resp = nar.flag_responses.get(fl.code) if nar else None
-        txt = f"<b>[{fl.severity.upper()}] {flag_title(fl.code)}.</b> {fl.message}"
-        if resp:
-            txt += f" <b>Analyst response:</b> {r.N(resp)}"
-        elif fl.severity == "high":
-            txt += " <i>Awaiting analyst response.</i>"
-        out.append(Paragraph(txt, st["bul"], bulletText="•"))
+        out.append(Paragraph(heading, st["h2"]))
+        for fl in shown:
+            resp = nar.flag_responses.get(fl.code) if nar else None
+            txt = f"<b>[{fl.severity.upper()}] {flag_title(fl.code)}.</b> {fl.message}"
+            if resp:
+                txt += f" <b>Analyst response:</b> {r.N(resp)}"
+            elif fl.severity == "high":
+                txt += " <i>Awaiting analyst response.</i>"
+            out.append(Paragraph(txt, st["bul"], bulletText="•"))
     return out

@@ -42,7 +42,16 @@ DEFAULTS = {
                   "terminal_growth_rf_margin": 0.0025,
                   "probabilities": {"bull": 0.25, "base": 0.5, "bear": 0.25}},
     "checks": {"tv_share_max": 0.75, "dcf_relative_ratio_max": 2.0, "upside_abs_max": 0.40, "stale_days": 90,
-               "ytd_gap_pp": 0.05, "price_lag_days": 3},
+               "ytd_gap_pp": 0.05, "price_lag_days": 3,
+               # company family (earnings quality, governance); rationale texts are in config/market.json
+               "company": {"cash_conversion_min": 0.60, "cash_conversion_years": 5, "cash_conversion_weak_years": 3,
+                           "cash_conversion_high_weak_years": 4, "cash_conversion_high_cumulative": 0.40,
+                           "receivable_days_rise": 0.20, "receivable_days_rise_high": 0.40,
+                           "receivable_days_floor": 15, "receivable_days_floor_high": 30,
+                           "promoter_consecutive_quarters": 3, "promoter_consecutive_min_fall_pp": 0.5,
+                           "promoter_fall_4q_pp": 2.0, "promoter_fall_4q_high_pp": 5.0,
+                           "other_income_share_max": 0.25, "other_income_share_high": 0.50, "other_income_years": 2,
+                           "pledge_medium": 0.10, "pledge_high": 0.25, "pledge_rise_pp": 0.02}},
     "max_peers": 6,
 }
 

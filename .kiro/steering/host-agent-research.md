@@ -20,7 +20,9 @@ the render.
 7. Frameworks you include must be complete: 5 Porter forces, 6 PESTLE factors (including Legal), at least 3 points
    per SWOT quadrant, and `esg` with separate `environmental`, `social` and `governance` texts. Otherwise exit 6.
 8. Each risk has a `shock` `{driver, delta, years}` or an `impact_on_tp_pct` between -0.9 and 0.9.
-9. Answer every high flag in `flag_responses`, or fix the inputs and render again.
+9. Answer every high flag in `flag_responses`, or fix the inputs and render again. Flags with category `company`
+   question the company (cash conversion, receivables, promoter stake, other income, pledge): answer with the cause.
+   Record management guidance in `guidance` and the promoter pledge in `promoter_pledge` (both sourced, see `AGENT.md`).
 10. Never add the `review` block. Only a human analyst adds it.
 
 After writing, run `python generate_equity_report.py --ticker <SYMBOL> --render` and pass `summary.json` rating,

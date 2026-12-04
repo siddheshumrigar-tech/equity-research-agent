@@ -60,6 +60,20 @@ def assumptions(r: R, num: int) -> list:
                              data_table(r.theme, rows, [w * 0.22, w * 0.15, w * 0.09, w * 0.1, w * 0.24, w * 0.2]),
                              "analyst_inputs.json; full references on the Sources page. Model value = the model's "
                              "own figure before the input."))
+    recs = [e for e in (ai.entries() if ai is not None else []) if e.get("kind") in ("guidance", "pledge")]
+    if recs:
+        # the guidance record and the promoter pledge change no number: listed apart from the model inputs
+        rows = [[r.P("Record (not a model input)", "thl"), r.P("Value", "th"), r.P("Unit", "thl"), r.P("Note", "thl"),
+                 r.P("Source", "thl")]]
+        for e in recs:
+            val = e["value"]
+            vs = fmt_pct(val) if isinstance(val, float) else str(val)
+            rows.append([r.P(e["item"], "tdl"), r.P(vs, "td"), r.P(e.get("unit", ""), "small"),
+                         r.P(e["rationale"], "small"), r.P(e["source_short"], "small")])
+        out.append(r.ex.make("Management guidance and promoter pledge on record (no effect on the model)",
+                             data_table(r.theme, rows, [w * 0.26, w * 0.14, w * 0.12, w * 0.28, w * 0.2]),
+                             "analyst_inputs.json; full references on the Sources page. Guidance is stored with each "
+                             "final report and scored against reported figures once they are published."))
     return out
 
 

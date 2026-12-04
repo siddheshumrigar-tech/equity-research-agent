@@ -19,12 +19,12 @@ equity_agent/
   ratios.py                 the single definition of every ratio
   valuation.py              3-stage DCF, P/E reversion, peer EV/EBITDA, SOTP, scenarios, rating
   peers.py                  peer set, Tukey trim, percentiles, multi-year history
-  checks.py                 credibility checks and FLAG_TITLES
+  checks.py                 model credibility checks, company quality flags (category) and FLAG_TITLES
   technicals.py             moving averages, RSI, support / resistance, relative returns
-  analyst_inputs.py         sourced overrides, validation
+  analyst_inputs.py         sourced overrides, guidance record, promoter pledge, validation
   narrative.py              narrative schema, tokens, citations, lint, framework completeness
   research_pack.py          research_pack.json for the host agent
-  history.py                output/history/<SYMBOL>.jsonl, change in estimates; run log (learnings.json)
+  history.py                output/history/<SYMBOL>.jsonl, change in estimates, guidance log; run log (learnings.json)
   brand.py                  logo and brand colour (WCAG contrast)
   excel_writer.py           workbook sheets and live formulas
   dashboard.py              Dashboard and Dashboard_Calc sheets

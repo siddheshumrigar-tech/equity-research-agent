@@ -6,7 +6,7 @@ Status of the steps in [ROADMAP.md](ROADMAP.md). Update this file in the branch 
 |---|---|---|---|---|
 | 1 | Foundation: CI, required recalculation engine, pinned dependencies, insurer rejection | Done | `chore/foundation-ci` (pull request 3) | |
 | 2 | Hermes tool server and packaging | Done | `feat/hermes-server` | See below |
-| 2b | Quality flags and guidance record | Not started | | |
+| 2b | Quality flags and guidance record | Done | `feat/quality-flags` (stacked on `feat/hermes-server`) | See below |
 | 3 | Split the Excel writer into per-sheet modules | Not started | | |
 | 4 | Bank and NBFC coverage | Not started | | |
 | 5 | Automated research inputs | Not started | | |
@@ -73,3 +73,38 @@ Status of the steps in [ROADMAP.md](ROADMAP.md). Update this file in the branch 
 * Deletions wanted (tracked files cannot be deleted by the push mechanism): `legacy/generate_equity_report_v4.py`
   (the roadmap retires it; the README says it is kept for the banking code, so step 4 may want to read it first)
   and `memory/memory_manager.py` (now a shim; delete together with the `memory/` folder once nothing imports it).
+
+
+## Step 2b: what was built
+
+* Company flags in `equity_agent/checks.py`, category `company` (existing flags are category `model`). Thresholds
+  in `config/market.json` under `checks.company`.
+
+| Flag | MEDIUM | HIGH |
+|---|---|---|
+| `CASH_CONVERSION_WEAK` | CFO / EBITDA below 60% in 3 of the last 5 years | 4-5 of 5 years, or 5-year CFO below 40% of EBITDA |
+| `RECEIVABLES_STRETCHING` | Days up more than 20% over 2 years, growth slower than the prior 2 years, at least 15 days of sales | Up more than 40% and at least 30 days of sales |
+| `PROMOTER_STAKE_FALLING` | 3 or more consecutive quarterly falls (0.5 points or more in total), or more than 2 points over 4 quarters | More than 5 points over 4 quarters, or both rules met |
+| `OTHER_INCOME_DEPENDENCE` | Above 25% of PBT in each of the last 2 years | Above 50% in both |
+| `PROMOTER_PLEDGE` (only when supplied) | Above 10%, or rising by 2% of the holding or more | Above 25%, or above 10% and rising |
+
+* Fixtures at these thresholds: TATATECH `CASH_CONVERSION_WEAK` MEDIUM, RELIANCE `RECEIVABLES_STRETCHING` MEDIUM;
+  TCS, MARUTI and ASIANPAINT none. No HIGH company flag fires on a fixture.
+* `guidance` and `promoter_pledge` blocks in `analyst_inputs.json` (sourced, do not change the model), stored in
+  the history record; `history.guidance_log()` is the input for scoring in step 6. A driver override can cite a
+  guidance entry with `guidance_id`.
+* Excel: company flags in their own block on Checks (MODEL CHECKS unaffected); Analyst Inputs has a
+  "Changes the model" column. PDF: separate blocks for company flags and for guidance / pledge.
+
+### Decisions for the reviewer (step 2b)
+
+* The thresholds are starting values and were calibrated only against the five fixtures.
+* Promoter falls below 0.5 points in total are ignored (TATATECH drifts 0.05 points, probably stock options).
+* The 30-days-of-sales floor keeps RELIANCE receivables at MEDIUM (+58% but only 20 days).
+* Other income is measured excluding exceptional items on both sides.
+* When a measure cannot be computed (missing year, EBITDA or PBT not positive, no promoter row) no flag is raised.
+
+### Open issues (step 2b)
+
+* No fixture exercises a HIGH company flag end to end through the CLI.
+* Guidance scoring is step 6; bank equivalents of these flags are step 4.
