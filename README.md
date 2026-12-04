@@ -78,7 +78,7 @@ flowchart LR
 **Between the steps: research.** The host agent reads `research_pack.json`, which holds the model numbers, the flags it must answer, peers, quarterly results, shareholding and technicals. It researches from primary sources first (annual report, earnings-call transcripts, investor presentations, exchange filings). Then it writes:
 
 * `<SYMBOL>_narrative.json`: thesis, company overview, industry, Porter's five forces, SWOT, PESTLE, ESG, risks (each with a model shock or an estimated impact on the target), corporate actions and the sources list. Every fact carries a citation. Frameworks that are present must be complete.
-* `<SYMBOL>_analyst_inputs.json` (optional): sourced changes to forecast drivers, terminal growth, the peer list, a revenue build by segment, sum-of-the-parts segments and catalysts.
+* `<SYMBOL>_analyst_inputs.json` (optional): sourced changes to forecast drivers, terminal growth, the peer list, a revenue build by segment, sum-of-the-parts segments and catalysts; and two records that change no number: management `guidance` and the `promoter_pledge` figure.
 
 **Step 2: final render.** `--render` reuses the cached data, so the numbers match the draft. It validates the narrative, applies the analyst inputs and writes the final files. Each final render also appends a line to `output/history/<SYMBOL>.jsonl`, which the next report uses for the change in estimates and the target-price history. The host agent then reads `summary.json` and passes the rating, target, flags and warnings on to the user.
 
@@ -86,7 +86,7 @@ flowchart LR
 
 * **Numbers come from data.** Narrative text uses tokens such as `{{target_price}}`. Unknown tokens and citations are errors, and an uncited number raises a lint warning.
 * **Changes need sources.** Each analyst input must cite a source. Entries without one are rejected.
-* **Flags need answers.** Every high-severity flag needs a written response in the narrative, or the host agent must fix the inputs and render again.
+* **Flags need answers.** Every high-severity flag needs a written response in the narrative, or the host agent must fix the inputs and render again. This covers both families: flags on the model and flags on the company's earnings quality and governance.
 * **Analyst inputs are labelled.** The Excel and PDF outputs mark them as analyst inputs, so readers can tell them apart from reported figures.
 * **Review status is stated.** Every report says whether a human analyst reviewed it (a `review` block in the narrative); until then the PDF lists the narrative checks for the reviewer.
 * **Scope.** Banks and NBFCs are rejected with exit code 3 because they use a different statement format. Insurers
@@ -157,10 +157,10 @@ and matches the PDF report.</sub>
 
 | Tab | What it holds |
 |---|---|
-| Cover Page | Summary with live links (price, target, upside, rating, model checks, flag status), data sources, contents, data warnings |
+| Cover Page | Summary with live links (price, target, upside, rating, model checks, model and company flag status), data sources, contents, data warnings |
 | Dashboard | Banner with logo, **Financial Year** selector (E6), 7 KPI cards (Revenue, COGS, OPEX, Gross Profit, Net Profit, ROA, ROE) with change vs prior year, share box (industry, market cap, price with date, 12-month target, upside, rating, model checks) and 8 charts: Revenue Growth, Expense Breakup, Where Revenue Goes, Margins, P&L Waterfall, Trade Cycle, Liquidity Ratios, Free Cash Flow (CFO - capex) |
 | Drivers | Historical drivers as formulas over the statements, long-run anchors (company and trimmed peer figures), Base / Bull / Bear offsets, scenario switch in C4, per-year straight-line paths (analyst overrides shaded orange with a source comment), valuation and scenario inputs |
-| Analyst Inputs | Every applied analyst input with its value, unit, the model value it replaced, rationale and source |
+| Analyst Inputs | Every applied analyst input with its value, unit, the model value it replaced, rationale and source, and whether it changes the model (guidance and the promoter pledge are records only) |
 | Cost Breakdown | Screener expense schedule with COGS / operating-expense classification |
 | Revenue Build | Segment KPIs by sector template, reconciliation to reported revenue, base-case growth and the active-scenario revenue (or a note when the fallback is used) |
 | Income Statement, Quarterly | Reported actuals (blue) and forecast formulas (black); the last 12 quarters with YoY / QoQ, TTM and the FY1 estimate from year to date + remaining quarters |
@@ -170,7 +170,7 @@ and matches the PDF report.</sub>
 | Valuation Summary | DCF, P/E with partial reversion, EV/EBITDA vs the trimmed peer median, sum-of-the-parts, weights, target, expected total return, rating; target grids (WACC x g, P/E x EPS), football field and implied multiples |
 | Peers | Snapshot on one set of definitions with the trim (balance-sheet date, 0-100x, Tukey fences) and live medians, and 5 fiscal years of growth, margins, ROE and ROCE for the company and each peer |
 | Scenarios | Bull / base / bear values and the probability-weighted value, reverse DCF, with snapshot checks |
-| Checks | Integrity checks (balance sheet, cash flow, net block, WACC - g, weights, scenario order, quarters vs annual, anchors) behind the MODEL CHECKS cell, plus the credibility items and flags |
+| Checks | Integrity checks (balance sheet, cash flow, net block, WACC - g, weights, scenario order, quarters vs annual, anchors) behind the MODEL CHECKS cell, plus the credibility items, the model flags and, in their own block, the company quality and governance flags (neither block feeds MODEL CHECKS) |
 | Dashboard_Calc (hidden) | INDEX/MATCH lookups by the selected year that feed the Dashboard |
 
 Change E6 on the Dashboard to see any year (reported or forecast). Change Drivers!C4 to switch scenario; only the
@@ -221,6 +221,30 @@ installed) and recalculates when opened.
   clamped drivers, stale market inputs or price, year-to-date growth far from the forecast, an FY1 below trailing
   revenue or implying a decline in the remaining quarters, and a multi-segment company without a sum of the parts.
   The host agent must answer every high-severity flag in the narrative.
+* **Company quality flags** are a second family (category `company`; the checks above are category `model`). They
+  question the company, not the model, and are listed in their own block in `summary.json`
+  (`flags_by_category`), the research pack, the Checks sheet and the PDF. They never change a number or the
+  MODEL CHECKS cell. A flag is medium on first trigger and high only when persistent or severe, because every high
+  flag needs a written answer. Thresholds and their rationale are in `config/market.json` under `checks.company`;
+  a rule that cannot be measured on the reported data raises nothing.
+
+  | Flag | Medium | High |
+  |---|---|---|
+  | `CASH_CONVERSION_WEAK` | CFO / EBITDA below 60% in 3 of the last 5 years | In 4 or 5 of the 5 years, or 5-year CFO below 40% of EBITDA |
+  | `RECEIVABLES_STRETCHING` | Receivable days up more than 20% over 2 years while the 2-year revenue CAGR is below that of the 2 years before; not raised below 15 days of sales | Up more than 40% and at least 30 days of sales |
+  | `PROMOTER_STAKE_FALLING` | Promoter holding down in 3 or more consecutive quarters (ending in the latest or the previous quarter, at least 0.5 points in total), or down more than 2 points over 4 quarters | Down more than 5 points over 4 quarters, or both medium rules met |
+  | `OTHER_INCOME_DEPENDENCE` | Other income (excluding exceptional items) above 25% of profit before tax in each of the last 2 years | Above 50% in both years |
+  | `PROMOTER_PLEDGE` | Pledged share of the promoter holding above 10%, or up by 2% of the holding or more | Above 25%, or above 10% and rising |
+
+  The promoter-stake message names the benign causes (an offer for sale to meet the minimum public shareholding,
+  dilution from a share issue) so the cause is checked before the flag is answered. Screener has no pledge figure,
+  so `PROMOTER_PLEDGE` is checked only when the host agent supplies a sourced `promoter_pledge` in the analyst
+  inputs. These flags are for non-financial companies.
+* **Guidance record.** A sourced `guidance` block in the analyst inputs records what management guided (metric,
+  period, value or range, unit, date given). It changes no number. Each final render stores it in
+  `output/history/<SYMBOL>.jsonl`, so a later version can score guidance against reported figures; metrics the
+  engine reports (revenue growth, EBITDA margin, tax rate, capex, revenue, EBITDA, net profit) are scoreable, and
+  free-form `other` metrics are stored and marked not scoreable.
 * **Technicals**: 50/200-day moving averages, RSI(14) with Wilder smoothing, support / resistance from swing closes,
   returns vs the Nifty 50, all computed from daily closes.
 * **Approximations** (labelled in the outputs): Screener does not split current and non-current items, so liquidity

@@ -57,7 +57,8 @@ investor presentations, exchange filings), then industry and news sources. Then 
   "Not reviewed by a human analyst" and the PDF lists the narrative lint for the reviewer.
 * `output/<SYMBOL>_analyst_inputs.json` (optional): per-year driver overrides (e.g.
   management growth guidance), terminal growth / RONIC, a peer list, sum-of-the-parts
-  segment values, segment revenue shares and catalysts.
+  segment values, segment revenue shares and catalysts; plus two records that change no number,
+  `guidance` and `promoter_pledge` (section 3a).
 * `revenue_build` in the same file (recommended): a bottom-up revenue forecast on the
   sector template named in the research pack (`revenue_build.detected_template`,
   `required_kpis`). Consumer: per segment `revenue_cr` history plus `volume_growth` and
@@ -91,7 +92,68 @@ Writing rules (enforced or linted by `--render`):
 4. Change numbers only in `analyst_inputs.json`, each entry with a `source`. Entries
    without a valid source are rejected. Percentages are decimals (0.12, not 12).
 5. Answer every high-severity flag in `flag_responses`: explain why the call stands, or
-   fix the inputs and render again.
+   fix the inputs and render again. This includes high **company** flags (section 3a).
+
+## 3a. Flags, guidance and promoter pledge
+
+**Two families of flags.** Every flag in `flags_to_answer`, `all_flags` and `summary.flags` has a `category`:
+
+* `model`: the flag questions the model (terminal value share, DCF vs multiples, bear case above the price, ...).
+  Answer by defending the inputs or changing them.
+* `company`: the flag questions the company's earnings quality or governance. Answer with the **cause**, from
+  primary sources. The codes are also listed in `flag_categories.company_flags` (pack) and
+  `flags_by_category.company` (summary).
+
+High company flags are in `flags_to_answer` and need a `flag_responses` entry exactly like high model flags; medium
+ones are shown to the reader and need no answer. Thresholds are in `config/market.json` under `checks.company`.
+
+| Code | Medium | High | What to check |
+|---|---|---|---|
+| `CASH_CONVERSION_WEAK` | CFO / EBITDA below 60% in 3 of the last 5 years | 4 or 5 of the 5 years, or 5-year CFO below 40% of EBITDA | Working capital build, taxes paid, revenue recognised ahead of cash |
+| `RECEIVABLES_STRETCHING` | Receivable days up more than 20% over 2 years while 2-year revenue growth slowed (not below 15 days of sales) | Up more than 40% and at least 30 days of sales | Credit terms, customer mix, late collections |
+| `PROMOTER_STAKE_FALLING` | Promoter holding down in 3+ consecutive quarters (at least 0.5 points in total), or down more than 2 points over 4 quarters | Down more than 5 points over 4 quarters, or both rules met | The cause. Benign: an offer for sale to meet the minimum public shareholding, or dilution from a share issue (QIP, preferential issue, merger, stock options). A market sale by the promoter is the case that matters |
+| `OTHER_INCOME_DEPENDENCE` | Other income (excluding exceptional items) above 25% of profit before tax in each of the last 2 years | Above 50% in both years | What the other income is and whether it recurs |
+| `PROMOTER_PLEDGE` | Pledged share of the promoter holding above 10%, or up by 2% of the holding or more | Above 25%, or above 10% and rising | What the borrowing funds; the lender's cover |
+
+**Promoter pledge (you supply it).** Screener has no pledge figure, so the engine checks `PROMOTER_PLEDGE` only
+when `analyst_inputs.json` carries a sourced entry. Look the figure up in the exchange shareholding-pattern filing:
+
+```json
+"promoter_pledge": {"pledged_share": 0.12, "as_of": "2026-09-30",
+                    "previous_share": 0.08, "previous_as_of": "2026-06-30",
+                    "source": {"type": "exchange_filing", "title": "Shareholding pattern, Sep 2026",
+                               "url": "https://...", "date": "2026-10-21"}}
+```
+
+`pledged_share` = pledged promoter shares / promoter shares, a decimal between 0 and 1. `previous_share` and
+`previous_as_of` are optional (they let the flag see a rise). Supply 0 when the filing shows no pledge. The entry
+changes no number.
+
+**Guidance record.** Record what management guided in `analyst_inputs.json`. It changes no number; each final
+render stores it in `output/history/<SYMBOL>.jsonl` (`guidance`), and a later version scores it against reported
+figures. It is listed in the workbook (Analyst Inputs sheet, "Changes the model: no") and in the PDF drivers
+appendix as a record.
+
+```json
+"guidance": [
+  {"id": "g1", "metric": "revenue_growth", "period": "FY27", "low": 0.10, "high": 0.12, "unit": "pct",
+   "date_given": "2026-10-15",
+   "source": {"type": "concall", "title": "Q2 FY27 earnings call", "url": "https://...", "date": "2026-10-15"}},
+  {"metric": "other", "label": "Store openings", "period": "FY27", "value": 120, "unit": "stores",
+   "date_given": "2026-10-15", "source": {"type": "investor_presentation", "title": "...", "url": "https://...",
+                                          "date": "2026-10-15"}}
+]
+```
+
+* `metric`: `revenue_growth`, `ebitda_margin`, `tax_rate` (unit `pct`, decimals), `capex` (`cr` or
+  `pct_of_revenue`), `revenue`, `ebitda`, `net_profit` (`cr`). These are scoreable. `other` needs a `label` and a
+  free-text `unit`; it is stored and marked not scoreable.
+* `period`: a fiscal year (`FY27` or `FY27E`), a quarter (`Q3 FY27`), a half (`H1 FY27`) or nine months (`9M FY27`).
+* Give either `value` or a `low` / `high` range. `date_given` is the date management said it (YYYY-MM-DD).
+* `id` is optional (`g1`, `g2`, ... by position). `note` is optional. `source` is required.
+* A driver override that rests on guidance may name `"guidance_id": "g1"` instead of repeating the `source`. For a
+  full-year point value of `revenue_growth`, `ebitda_margin` or `tax_rate` it may also leave out `years` (the guided
+  value is used for that year); for a range, give `years` with the value you chose.
 
 ## 4. Step 3 - final render
 
@@ -110,7 +172,8 @@ Read `output/<SYMBOL>_summary.json`:
 * `valuation.target_price`, `valuation.upside`, `valuation.expected_total_return`,
   `valuation.rating` (BUY / ADD / REDUCE / SELL; `verdict` is the same value),
   `valuation.target_method`, `valuation.weights`, `valuation.scenarios`
-* `flags` and `high_flags_unanswered`
+* `flags` (each with `category`: `model` or `company`), `flags_by_category` and `high_flags_unanswered`
+* `guidance` and `promoter_pledge` (the records taken from the analyst inputs; empty / null when not supplied)
 * `files.excel`, `files.pdf`, `files.research_pack`, `files.history` (final only)
 * `change_in_estimates` (final only, null for the first report): `previous_date` and rows (FY1 /
   FY2 revenue, EBITDA, EPS, target, rating; old, new, change). Each final render appends one line
@@ -174,5 +237,7 @@ Tukey-trimmed peer median; weights 50 / 25 / 25 (config), or a sourced sum-of-th
 ADD >= 5%, REDUCE >= -5%, else SELL. Credibility checks flag, among others, a terminal value
 above 75% of EV, DCF vs multiples more than 2x apart, |upside| above 40%, negative FCFF, a bear
 case above the price, an FY1 below trailing revenue and a multi-segment company without a
-sum of the parts; answer every high flag. Market inputs live in `config/market.json`; update
+sum of the parts; answer every high flag. A second family of flags (category `company`) questions the company's
+earnings quality and governance: weak cash conversion, receivable days stretching, a falling promoter stake, profit
+resting on other income and, when you supply it, promoter pledge; they change no number. Market inputs live in `config/market.json`; update
 them when they go stale. The report is not investment advice.

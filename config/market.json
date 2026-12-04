@@ -74,7 +74,34 @@
     "upside_abs_max": 0.40,
     "stale_days": 90,
     "ytd_gap_pp": 0.05,
-    "price_lag_days": 3
+    "price_lag_days": 3,
+    "company": {
+      "method": "Earnings-quality and governance flags on the company (category 'company'), for non-financial companies. Medium on first trigger; high only when the condition is persistent or severe, because every high flag needs a written answer. A rule that cannot be measured on the reported data raises nothing.",
+      "cash_conversion_min": 0.60,
+      "cash_conversion_years": 5,
+      "cash_conversion_weak_years": 3,
+      "cash_conversion_high_weak_years": 4,
+      "cash_conversion_high_cumulative": 0.40,
+      "cash_conversion_source": "CFO (after tax and working capital) / EBITDA. A company paying about 25% tax with stable working capital converts roughly 70-80%, so below 60% in 3 of the last 5 years means cash lags profit (medium). High when weak in 4 or 5 of the 5 years, or when CFO over the 5 years is below 40% of EBITDA. Needs 5 years with a cash flow statement and positive EBITDA.",
+      "receivable_days_rise": 0.20,
+      "receivable_days_rise_high": 0.40,
+      "receivable_days_floor": 15,
+      "receivable_days_floor_high": 30,
+      "receivable_days_source": "Receivable days (receivables / revenue x 365, year-end) up more than 20% over 2 years while the 2-year revenue CAGR is below the CAGR of the 2 years before (medium). High when up more than 40% and receivables are at least 30 days of sales. Not raised below 15 days of sales: for cash businesses a percentage move in a small balance is noise.",
+      "promoter_consecutive_quarters": 3,
+      "promoter_consecutive_min_fall_pp": 0.5,
+      "promoter_fall_4q_pp": 2.0,
+      "promoter_fall_4q_high_pp": 5.0,
+      "promoter_source": "Promoter holding (Screener shareholding pattern, % of shares) down in 3 or more consecutive quarters, the run ending in the latest or the previous quarter and adding up to at least 0.5 percentage points (smaller falls are usually employee stock options or rounding), or down more than 2 points over the last 4 quarters (medium). High when down more than 5 points over 4 quarters, or when both rules are met. Not raised for a company without a promoter row.",
+      "other_income_share_max": 0.25,
+      "other_income_share_high": 0.50,
+      "other_income_years": 2,
+      "other_income_source": "Other income excluding exceptional items / profit before tax and exceptional items above 25% in each of the last 2 years (medium); above 50% in both years (high). Not raised when profit before tax is not positive in either year.",
+      "pledge_medium": 0.10,
+      "pledge_high": 0.25,
+      "pledge_rise_pp": 0.02,
+      "pledge_source": "Pledged share of the promoter holding, from the sourced promoter_pledge analyst input only (Screener has no pledge figure). Above 10%: medium; above 25%: high. A rise of 2% of the promoter holding or more since the previous disclosure: medium, or high when the level is already above 10%."
+    }
   },
   "max_peers": 6
 }

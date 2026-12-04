@@ -15,7 +15,7 @@ from typing import Dict, List, Optional
 
 from .analyst_inputs import AnalystInputs, load_analyst_inputs
 from .brand import Palette, get_brand
-from .checks import Flag, high_flags, run_checks
+from .checks import Flag, company_flags, high_flags, model_flags, run_checks
 from .config import with_defaults
 from .drivers import Drivers, build_drivers
 from .errors import NetworkError
@@ -105,7 +105,7 @@ def analyse(symbol: str, cache_dir: str | Path = "cache", offline: bool = False,
     val = compute_valuation(fin, drivers, forecast, md, cfg, peers=peers, analyst=analyst)
     tech = (compute_technicals(snap.dates, snap.closes, md.index_close, price=snap.price, price_date=snap.price_date,
                                high_52=snap.high_52, low_52=snap.low_52) if snap.closes else None)
-    flags = run_checks(fin, drivers, val, md, cfg, peers=peers, snapshot=snap)
+    flags = run_checks(fin, drivers, val, md, cfg, peers=peers, snapshot=snap, analyst=analyst)
     palette = get_brand(fin.symbol, fin.logo_url, fin.website, client)
     warnings = (list(fin.warnings) + list(rb.warnings) + list(drivers.notes) + list(md.warnings) + list(snap.warnings) + list(val.warnings)
                 + peer_warn
@@ -230,6 +230,8 @@ def summary_dict(res: RunResult) -> dict:
         },
         "revenue_build": res.drivers.revenue_build.to_dict() if res.drivers.revenue_build is not None else None,
         "flags": [fl.to_dict() for fl in res.flags],
+        "flags_by_category": {"model": [fl.code for fl in model_flags(res.flags)],
+                              "company": [fl.code for fl in company_flags(res.flags)]},
         "high_flags_unanswered": [fl.code for fl in high_flags(res.flags)
                                   if not (res.narrative and fl.code in getattr(res.narrative, "flag_responses", {}))],
         "narrative_lint": list(res.narrative.lint) if res.narrative is not None else None,
@@ -245,6 +247,8 @@ def summary_dict(res: RunResult) -> dict:
                         "trend": t.trend} if t else None),
         "peers": ([p.symbol for p in res.peers.peers] if res.peers else []),
         "analyst_inputs": res.analyst.path if res.analyst else None,
+        "guidance": res.analyst.guidance_record() if res.analyst else [],
+        "promoter_pledge": res.analyst.promoter_pledge if res.analyst else None,
         "brand_colour": "#" + res.palette.primary,
         "change_in_estimates": ({"previous_date": res.history_previous["date"],
                                  "rows": [{k: (_r(x) if k == "change" else x) for k, x in row.items()}

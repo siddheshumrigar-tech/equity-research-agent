@@ -1,8 +1,16 @@
-"""Credibility checks on the model output.
+"""Credibility checks on the model output, and quality checks on the company.
 
 Each check returns a ``Flag``. High-severity flags are printed on the PDF valuation
 page and in the research pack, and ``narrative.json`` must answer every one of them
 in ``flag_responses`` before ``--render`` produces a final report.
+
+Two families (``Flag.category``):
+
+* ``model``: the flag questions the model (terminal value share, bear case above the price, ...).
+* ``company``: the flag questions the company's earnings quality or governance (cash conversion, receivable
+  days, promoter stake, other income, promoter pledge). Rules and thresholds: ``company_checks`` and
+  ``config/market.json`` -> ``checks.company``. These are for non-financial companies. A rule that cannot be
+  measured on the reported data raises nothing (never a guess).
 """
 from __future__ import annotations
 
@@ -33,7 +41,18 @@ FLAG_TITLES = {
     "MULTI_SEGMENT_NO_SOTP": "Multi-segment company without a sum of the parts",
     "BETA_DEFAULT": "Default beta used",
     "PEERS_MISSING": "No peer multiples",
+    # company family (earnings quality and governance)
+    "CASH_CONVERSION_WEAK": "Weak cash conversion",
+    "RECEIVABLES_STRETCHING": "Receivable days stretching",
+    "PROMOTER_STAKE_FALLING": "Promoter stake falling",
+    "OTHER_INCOME_DEPENDENCE": "Profit depends on other income",
+    "PROMOTER_PLEDGE": "Promoter shares pledged",
 }
+
+MODEL, COMPANY = "model", "company"
+CATEGORY_TITLES = {MODEL: "Model credibility flags", COMPANY: "Company quality and governance flags"}
+COMPANY_CODES = ("CASH_CONVERSION_WEAK", "RECEIVABLES_STRETCHING", "PROMOTER_STAKE_FALLING",
+                 "OTHER_INCOME_DEPENDENCE", "PROMOTER_PLEDGE")
 
 
 def flag_title(code: str) -> str:
@@ -51,13 +70,14 @@ class Flag:
     severity: str
     message: str
     metric: Optional[float] = None
+    category: str = MODEL  # "model": questions the model; "company": questions the company (quality, governance)
 
     @property
     def title(self) -> str:
         return flag_title(self.code)
 
     def to_dict(self) -> dict:
-        return dict(asdict(self), title=self.title)
+        return dict(asdict(self), title=self.title, category_title=CATEGORY_TITLES.get(self.category, self.category))
 
 
 def relative_value(val) -> Optional[float]:
@@ -66,7 +86,8 @@ def relative_value(val) -> Optional[float]:
 
 
 def run_checks(fin, drivers, val, md, cfg: Optional[dict] = None, valuation_date: Optional[date] = None,
-               peers=None, snapshot=None) -> List[Flag]:
+               peers=None, snapshot=None, analyst=None) -> List[Flag]:
+    """Model flags, then the company flags (``company_checks``). ``analyst`` supplies the sourced promoter pledge."""
     cfg = with_defaults(cfg)
     c = cfg["checks"]
     flags: List[Flag] = []
@@ -157,7 +178,196 @@ def run_checks(fin, drivers, val, md, cfg: Optional[dict] = None, valuation_date
         flags.append(Flag("BETA_DEFAULT", LOW, "No price history for a regression beta; default beta used.", None))
     if val.peer_ev_ebitda is None:
         flags.append(Flag("PEERS_MISSING", LOW, "No peer EV/EBITDA available; target uses the other methods.", None))
-    return flags
+    return flags + company_checks(fin, cfg, analyst=analyst)
+
+
+# --------------------------------------------------------------------------- #
+# Company family: earnings quality and governance
+# --------------------------------------------------------------------------- #
+def _pct(x: float, d: int = 0) -> str:
+    """Percentage without a negative zero."""
+    t = f"{x:.{d}%}"
+    return t.lstrip("-") if float(t.rstrip("%")) == 0 else t
+
+
+def _pp(x: float) -> str:
+    """Percentage points to two decimals, without a negative zero."""
+    t = f"{x:.2f}"
+    return t.lstrip("-") if float(t) == 0 else t
+
+
+def _cash_conversion(fin, q: dict) -> Optional[Flag]:
+    """CFO / EBITDA below the floor in most of the last years. Needs every year of the window with a reported cash
+    flow statement and a positive EBITDA; otherwise the ratio is not measurable and nothing is raised."""
+    n = int(q["cash_conversion_years"])
+    L = fin.lines
+    if fin.n < n:
+        return None
+    cfo, ebitda = L["cfo"][-n:], L["ebitda"][-n:]
+    reported = [any(L[k][i] for k in ("cfo", "cfi", "cff")) for i in range(fin.n - n, fin.n)]
+    if not all(reported) or any(e is None or e <= 0 for e in ebitda) or any(c is None for c in cfo):
+        return None
+    ratios = [c / e for c, e in zip(cfo, ebitda)]
+    floor = q["cash_conversion_min"]
+    weak = [lab for lab, x in zip(fin.year_labels[-n:], ratios) if x < floor]
+    if len(weak) < int(q["cash_conversion_weak_years"]):
+        return None
+    cum = sum(cfo) / sum(ebitda)
+    sev = HIGH if len(weak) >= int(q["cash_conversion_high_weak_years"]) or cum < q["cash_conversion_high_cumulative"] \
+        else MEDIUM
+    return Flag("CASH_CONVERSION_WEAK", sev,
+                f"Cash from operations was below {_pct(floor)} of EBITDA in {len(weak)} of the last {n} years "
+                f"({', '.join(lab.rstrip('A') for lab in weak)}); over the {n} years CFO was {_pct(cum)} of EBITDA. "
+                "Check where the profit went: working capital, taxes paid, or revenue recognised ahead of cash.",
+                cum, COMPANY)
+
+
+def _receivables(fin, q: dict) -> Optional[Flag]:
+    """Receivable days (the DSO of ratios.py: receivables / revenue x 365) up over 2 years while 2-year revenue growth
+    slowed against the 2 years before. Needs 5 reported years."""
+    from .ratios import days
+
+    L = fin.lines
+    if fin.n < 5:
+        return None
+    sales = L["sales"][-5:]
+    dso = days(L["receivables"][-5:], sales)
+    now, base = dso[-1], dso[-3]
+    if now is None or base is None or base <= 0 or now < q["receivable_days_floor"] or min(sales) <= 0:
+        return None
+    rise = now / base - 1
+    if rise <= q["receivable_days_rise"]:
+        return None
+    g_now, g_before = (sales[-1] / sales[-3]) ** 0.5 - 1, (sales[-3] / sales[-5]) ** 0.5 - 1
+    if g_now >= g_before:
+        return None
+    sev = HIGH if rise > q["receivable_days_rise_high"] and now >= q["receivable_days_floor_high"] else MEDIUM
+    y = [lab.rstrip("A") for lab in fin.year_labels[-5:]]
+    return Flag("RECEIVABLES_STRETCHING", sev,
+                f"Receivable days rose from {base:.0f} ({y[-3]}) to {now:.0f} ({y[-1]}), {_pct(rise)} in two years "
+                f"(limit {_pct(q['receivable_days_rise'])}), while revenue growth slowed from {_pct(g_before, 1)} a "
+                f"year ({y[-5]}-{y[-3]}) to {_pct(g_now, 1)} ({y[-3]}-{y[-1]}). Check whether credit terms were "
+                "loosened to hold sales, the customer mix changed, or collections are late.", rise, COMPANY)
+
+
+def promoter_series(fin) -> Optional[List[Optional[float]]]:
+    """Quarterly promoter holding (% of shares); None when Screener shows no promoter row or it is zero throughout
+    (a company without a promoter)."""
+    for lab, vals in (getattr(fin, "shareholding", None) or {}).items():
+        if lab.strip().lower().startswith("promoter"):
+            return list(vals) if any(v for v in vals) else None
+    return None
+
+
+def _promoter_stake(fin, q: dict) -> Optional[Flag]:
+    """Promoter holding down in N or more consecutive quarters (the run ending in the latest or the previous
+    quarter, and adding up to a minimum fall), or down more than a set number of points over the last 4 quarters."""
+    vals = promoter_series(fin)
+    labels = list(getattr(fin, "shareholding_labels", []) or [])
+    if not vals or len(vals) != len(labels):
+        return None
+    # the run of consecutive quarterly falls that ends in the latest quarter, or else in the one before
+    run, run_fall, end = 0, 0.0, None
+    for last in (len(vals) - 1, len(vals) - 2):
+        i, k, tot = last, 0, 0.0
+        while i >= 1 and vals[i] is not None and vals[i - 1] is not None and vals[i] < vals[i - 1]:
+            tot += vals[i - 1] - vals[i]
+            k += 1
+            i -= 1
+        if k:
+            run, run_fall, end = k, tot, last
+            break
+    persistent = run >= int(q["promoter_consecutive_quarters"]) and run_fall >= q["promoter_consecutive_min_fall_pp"]
+    fall_4q = None
+    if len(vals) >= 5 and vals[-1] is not None and vals[-5] is not None:
+        fall_4q = vals[-5] - vals[-1]
+    large = fall_4q is not None and fall_4q > q["promoter_fall_4q_pp"]
+    if not (persistent or large) or not vals[-1]:
+        return None
+    severe = fall_4q is not None and fall_4q > q["promoter_fall_4q_high_pp"]
+    sev = HIGH if severe or (persistent and large) else MEDIUM
+    parts = []
+    if persistent:
+        parts.append(f"fell in {run} consecutive quarters to {labels[end]} (from {_pp(vals[end - run])}% to "
+                     f"{_pp(vals[end])}%)")
+    if large:
+        parts.append(f"is down {_pp(fall_4q)} percentage points over the last four quarters (from "
+                     f"{_pp(vals[-5])}% in {labels[-5]} to {_pp(vals[-1])}% in {labels[-1]}; limit "
+                     f"{q['promoter_fall_4q_pp']:g} points)")
+    return Flag("PROMOTER_STAKE_FALLING", sev,
+                "Promoter holding " + " and ".join(parts) + ". A fall can have a benign cause: an offer for sale to "
+                "meet the minimum public shareholding, or dilution from a share issue (QIP, preferential issue, "
+                "merger, employee stock options). Check the cause in the exchange filings before answering; a "
+                "market sale by the promoter is the case that matters.",
+                fall_4q if fall_4q is not None else run_fall, COMPANY)
+
+
+def _other_income(fin, q: dict) -> Optional[Flag]:
+    """Other income (excluding exceptional items) above a share of profit before tax and exceptional items in each of
+    the last years. A year with a non-positive profit before tax is not measurable: nothing is raised."""
+    n = int(q["other_income_years"])
+    L = fin.lines
+    if fin.n < n:
+        return None
+    oi = L.get("other_income_normal", L["other_income"])[-n:]
+    exc = L.get("exceptional_items", [0.0] * fin.n)[-n:]
+    pbt = [p - (x or 0.0) for p, x in zip(L["pbt"][-n:], exc)]
+    if any(p is None or p <= 0 for p in pbt) or any(o is None for o in oi):
+        return None
+    shares = [o / p for o, p in zip(oi, pbt)]
+    if min(shares) <= q["other_income_share_max"]:
+        return None
+    sev = HIGH if min(shares) > q["other_income_share_high"] else MEDIUM
+    y = [lab.rstrip("A") for lab in fin.year_labels[-n:]]
+    return Flag("OTHER_INCOME_DEPENDENCE", sev,
+                "Other income was " + ", ".join(f"{_pct(x)} of profit before tax in {lab}" for lab, x in zip(y, shares))
+                + f" (limit {_pct(q['other_income_share_max'])} in each of the last {n} years; exceptional items "
+                "excluded). Profit rests on treasury or non-operating income more than on the business; check what "
+                "the other income is and whether it recurs.", min(shares), COMPANY)
+
+
+def _pledge(analyst, q: dict) -> Optional[Flag]:
+    """Promoter pledge, only from the sourced ``promoter_pledge`` analyst input (Screener has no pledge figure)."""
+    p = getattr(analyst, "promoter_pledge", None) if analyst is not None else None
+    if not p:
+        return None
+    now, prev = float(p["pledged_share"]), p.get("previous_share")
+    rise = now - float(prev) if prev is not None else None
+    rising = rise is not None and rise >= q["pledge_rise_pp"]
+    med, high = q["pledge_medium"], q["pledge_high"]
+    if now > high or (now > med and rising):
+        sev = HIGH
+    elif now > med or (rising and now > 0):
+        sev = MEDIUM
+    else:
+        return None
+    txt = f"{_pct(now, 1)} of the promoter holding is pledged as of {p['as_of']}"
+    if prev is not None:
+        txt += f" ({_pct(float(prev), 1)}" + (f" on {p['previous_as_of']}" if p.get("previous_as_of") else " before") + ")"
+    txt += (f"; limits {_pct(med)} (medium) and {_pct(high)} (high), or a rise of {_pct(q['pledge_rise_pp'])} of the "
+            "promoter holding or more. A fall in the share price can force the lender to sell pledged shares; check "
+            "what the borrowing funds and the cover the lender requires.")
+    src = p.get("source") or {}
+    if src.get("title"):
+        txt += f" Source: {src.get('title')}, {src.get('date', '')}."
+    return Flag("PROMOTER_PLEDGE", sev, txt, now, COMPANY)
+
+
+def company_checks(fin, cfg: Optional[dict] = None, analyst=None) -> List[Flag]:
+    """Earnings-quality and governance flags (category ``company``). Thresholds: ``checks.company`` in
+    ``config/market.json``. High only when the condition is persistent or severe; medium otherwise."""
+    q = with_defaults(cfg)["checks"]["company"]
+    out = [_cash_conversion(fin, q), _receivables(fin, q), _promoter_stake(fin, q), _other_income(fin, q),
+           _pledge(analyst, q)]
+    return [f for f in out if f is not None]
+
+
+def model_flags(flags: List[Flag]) -> List[Flag]:
+    return [f for f in flags if getattr(f, "category", MODEL) != COMPANY]
+
+
+def company_flags(flags: List[Flag]) -> List[Flag]:
+    return [f for f in flags if getattr(f, "category", MODEL) == COMPANY]
 
 
 def _fy1_flags(fin, drivers, c: dict) -> List[Flag]:

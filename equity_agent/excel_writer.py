@@ -37,7 +37,7 @@ from openpyxl.workbook.properties import CalcProperties
 from openpyxl.worksheet.datavalidation import DataValidation
 
 from .brand import Palette
-from .checks import flag_title
+from .checks import CATEGORY_TITLES, COMPANY, company_flags, flag_title, model_flags
 from .drivers import DRIVER_ORDER, GLIDE_KEYS, YEAR_DRIVERS, Drivers
 from .financials import CompanyFinancials, cost_of_revenue_label, opex_label
 from .market_data import MarketData
@@ -3051,29 +3051,41 @@ def write_checks(wb, ctx: Ctx):
     ws.cell(r, 5, "Scenarios sheet; switching Drivers!C4 makes it stale by design").font = Font(size=9, color=GREY)
     r += 2
     resp = ctx.flag_responses or {}
-    flags = [fl for fl in ctx.flags if fl.severity in ("high", "medium")]
-    hi = [fl for fl in flags if fl.severity == "high"]
-    waiting = [fl for fl in hi if fl.code not in resp]
-    R["flags"] = r
-    ws.cell(r, 1, "Model credibility flags (at build)").font = Font(bold=True)
-    ws.cell(r, 4, (f"{len(hi)} high, {len(waiting)} awaiting response" if hi else "no high flags")).font = \
-        Font(bold=True, color="C00000" if waiting else BLACK)
-    r += 1
-    _head_row(ws, r, ["Flag", "Severity", "Code", "Status", "Message"], pal)
-    for fl in flags:
+    # two blocks of flags (static text, at build): the model family, then the company family. Neither feeds the
+    # MODEL CHECKS master cell above; they need the analyst's answer, not a model fix.
+    blocks = (("flags", "Model credibility flags (at build)", model_flags(ctx.flags)),
+              ("company_flags", f"{CATEGORY_TITLES[COMPANY]} (at build)", company_flags(ctx.flags)))
+    for key, heading, family in blocks:
+        flags = [fl for fl in family if fl.severity in ("high", "medium")]
+        hi = [fl for fl in flags if fl.severity == "high"]
+        waiting = [fl for fl in hi if fl.code not in resp]
+        R[key] = r
+        ws.cell(r, 1, heading).font = Font(bold=True)
+        ws.cell(r, 4, (f"{len(hi)} high, {len(waiting)} awaiting response" if hi else "no high flags")).font = \
+            Font(bold=True, color="C00000" if waiting else BLACK)
+        if key == "company_flags":
+            ws.cell(r, 5, "Earnings quality and governance of the company (cash conversion, receivable days, "
+                          "promoter stake, other income, promoter pledge when supplied); not part of MODEL "
+                          "CHECKS").font = Font(size=9, color=GREY)
         r += 1
-        ws.cell(r, 1, flag_title(fl.code)).font = Font(bold=fl.severity == "high")
-        ws.cell(r, 2, fl.severity.upper())
-        ws.cell(r, 3, fl.code).font = Font(size=8, color=GREY)
-        st = ("answered" if fl.code in resp else "awaiting response") if fl.severity == "high" else "note"
-        ws.cell(r, 4, st).font = Font(bold=st == "awaiting response", color="C00000" if st == "awaiting response"
-                                      else BLACK)
-        ws.cell(r, 5, fl.message).font = Font(size=9)
-    if not flags:
-        ws.cell(r + 1, 1, "None.").font = Font(size=9, color=GREY)
+        _head_row(ws, r, ["Flag", "Severity", "Code", "Status", "Message"], pal)
+        for fl in flags:
+            r += 1
+            ws.cell(r, 1, flag_title(fl.code)).font = Font(bold=fl.severity == "high")
+            ws.cell(r, 2, fl.severity.upper())
+            ws.cell(r, 3, fl.code).font = Font(size=8, color=GREY)
+            st = ("answered" if fl.code in resp else "awaiting response") if fl.severity == "high" else "note"
+            ws.cell(r, 4, st).font = Font(bold=st == "awaiting response", color="C00000" if st == "awaiting response"
+                                          else BLACK)
+            ws.cell(r, 5, fl.message).font = Font(size=9)
+        if not flags:
+            r += 1
+            ws.cell(r, 1, "None.").font = Font(size=9, color=GREY)
+        r += 2
     ctx.rows[S_CHK] = R
     ctx.refs["model_checks"] = f"{q(S_CHK)}!$D${R['master']}"
     ctx.refs["flag_status"] = f"{q(S_CHK)}!$D${R['flags']}"
+    ctx.refs["company_flag_status"] = f"{q(S_CHK)}!$D${R['company_flags']}"
     ws.freeze_panes = "A5"
     ws.sheet_view.showGridLines = False
 
@@ -3089,7 +3101,8 @@ def write_analyst_inputs(wb, ctx: Ctx):
            "shown (orange cells on the Drivers / Valuation Summary sheets).", pal)
     for col, w in zip("ABCDEF", (34, 16, 18, 16, 50, 90)):
         ws.column_dimensions[col].width = w
-    _head_row(ws, 4, ["Item", "Analyst value", "Unit", "Model value", "Rationale", "Source"], pal)
+    ws.column_dimensions["G"].width = 16
+    _head_row(ws, 4, ["Item", "Analyst value", "Unit", "Model value", "Rationale", "Source", "Changes the model"], pal)
     if ai is None:
         ws.cell(5, 1, "None: the model uses only reported data and config/market.json.").font = Font(color=GREY)
         return
@@ -3103,13 +3116,15 @@ def write_analyst_inputs(wb, ctx: Ctx):
             c.number_format = '0.0%'
         elif isinstance(e["value"], float):
             c.number_format = F_NUM
-        c.fill = _fill(OVERRIDE_FILL)
+        if e.get("kind", "input") == "input":  # guidance and the pledge are records, not inputs to the model
+            c.fill = _fill(OVERRIDE_FILL)
         ws.cell(r, 3, e.get("unit", ""))
         if e["model"] is not None:
             m = ws.cell(r, 4, e["model"])
             m.number_format = '0.0%' if abs(e["model"]) < 5 else '0.0'
         ws.cell(r, 5, e["rationale"]).alignment = Alignment(wrap_text=True)
         ws.cell(r, 6, e["source"]).alignment = Alignment(wrap_text=True)
+        ws.cell(r, 7, "yes" if e["changes_model"] else "no (record only)")
     ws.sheet_view.showGridLines = False
 
 
@@ -3152,6 +3167,7 @@ def write_cover(wb, ctx: Ctx):
         ("Rating", f"={ctx.refs['rating']}"),
         ("Model checks (Checks sheet)", f"={ctx.refs['model_checks']}"),
         ("Credibility flags (Checks sheet)", f"={ctx.refs['flag_status']}"),
+        ("Company quality flags (Checks sheet)", f"={ctx.refs['company_flag_status']}"),
         ("Analyst inputs", ctx.analyst.path if ctx.analyst is not None else "none"),
     ]
     r = 6
@@ -3187,10 +3203,13 @@ def write_cover(wb, ctx: Ctx):
     for t in notes:
         r += 1
         ws.cell(r, 2, "- " + t)
-    if ctx.flags:
+    for heading, family in ((CATEGORY_TITLES["model"], model_flags(ctx.flags)),
+                            (CATEGORY_TITLES[COMPANY], company_flags(ctx.flags))):
+        if not family:
+            continue
         r += 2
-        ws.cell(r, 2, "Model credibility flags").font = Font(size=13, bold=True, color="C00000")
-        for fl in ctx.flags:
+        ws.cell(r, 2, heading).font = Font(size=13, bold=True, color="C00000")
+        for fl in family:
             r += 1
             ws.cell(r, 2, f"[{fl.severity.upper()}] {flag_title(fl.code)}").font = Font(bold=fl.severity == "high",
                                                                             color="C00000" if fl.severity == "high" else BLACK)
