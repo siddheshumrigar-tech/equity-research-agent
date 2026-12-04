@@ -55,29 +55,59 @@ def test_forecast_lines_follow_the_documented_formulas():
 
 
 @pytest.mark.parametrize("sym", LENDERS)
-def test_long_run_anchors_are_the_companys_own_ten_year_medians(sym):
+def test_long_run_anchors_are_the_companys_own_anchor_window_medians(sym):
     res = lender_result(sym)
     f, d = res.fin, res.drivers
     h = history_ratios(f)
     an = d.bank_anchors
-    assert len(an.years) == 10 and an.years[-1] == "FY26"
+    expected_span = {"HDFCBANK": 3, "SBIN": 4}.get(sym, 10)
+    assert len(an.years) == expected_span and an.years[-1] == "FY26"
     for key in ("nii_ratio", "other_income_ratio", "expense_ratio"):
-        last10 = h[key][-10:]
-        assert d.items[key].base == pytest.approx(statistics.median(last10))
+        win = h[key][-expected_span:]
+        assert d.items[key].base == pytest.approx(statistics.median(win))
         assert d.value(key, "base", 4) == pytest.approx(d.items[key].base)  # reached in forecast year 5
         # straight line from FY1 to the anchor
         v = [d.value(key, "base", t) for t in range(5)]
         steps = [v[t + 1] - v[t] for t in range(4)]
         assert max(steps) - min(steps) < 1e-12
-    g10, g3 = statistics.median(h["asset_growth"][-10:]), statistics.median(h["asset_growth"][-3:])
+    g_win, g3 = statistics.median(h["asset_growth"][-expected_span:]), statistics.median(h["asset_growth"][-3:])
     cfg = lender_cfg()
-    assert d.items["asset_growth"].base == pytest.approx(min(max(min(g10, g3), cfg["terminal_growth"]), 0.20))
+    assert d.items["asset_growth"].base == pytest.approx(min(max(min(g_win, g3), cfg["terminal_growth"]), 0.20))
 
 
-def test_expense_ratio_scenarios_use_the_own_ten_year_percentiles_not_an_offset():
+def test_regime_shift_shortens_hdfcbank_and_sbin_only():
+    hd = lender_result("HDFCBANK").drivers
+    an_h = hd.bank_anchors
+    assert an_h.years == ["FY24", "FY25", "FY26"]
+    assert an_h.regime_shift["break_year"] == "FY24" and an_h.regime_shift["trigger_ratio"] == "other_income_ratio"
+    assert an_h.regime_shift["z"] > 30.0
+    assert set(an_h.regime_shift["triggered_ratios"]) >= {"other_income_ratio", "expense_ratio"}
+    assert any("shortened from FY17-FY26 (10 years) to FY24-FY26 (3 years)" in n for n in hd.notes)
+    assert an_h.to_dict()["regime_shift"]["break_year"] == "FY24"
+
+    sb = lender_result("SBIN").drivers
+    an_s = sb.bank_anchors
+    assert an_s.years == ["FY23", "FY24", "FY25", "FY26"]
+    assert an_s.regime_shift["break_year"] == "FY23" and an_s.regime_shift["trigger_ratio"] == "expense_ratio"
+    assert an_s.regime_shift["z"] > 11.0
+    assert any("shortened from FY17-FY26 (10 years) to FY23-FY26 (4 years)" in n for n in sb.notes)
+
+    for sym in ("AUBANK", "LICHSGFIN", "BAJFINANCE"):
+        an = lender_result(sym).drivers.bank_anchors
+        assert an.regime_shift is None and len(an.years) == 10
+
+    # disabling regime_shift restores the full 10-year window
+    cfg_off = lender_cfg()
+    cfg_off["bank"]["anchors"]["regime_shift"]["enabled"] = False
+    d_off = build_bank_drivers(lender_result("HDFCBANK").fin, cfg_off)
+    assert d_off.bank_anchors.regime_shift is None and len(d_off.bank_anchors.years) == 10
+
+
+def test_expense_ratio_scenarios_use_the_own_anchor_window_percentiles_not_an_offset():
     for sym in LENDERS:
         res = lender_result(sym)
-        h = history_ratios(res.fin)["expense_ratio"][-10:]
+        span = len(res.drivers.bank_anchors.years)
+        h = history_ratios(res.fin)["expense_ratio"][-span:]
         e = res.drivers.items["expense_ratio"]
         assert e.bull == pytest.approx(quartile(h, 0.25)) and e.bear == pytest.approx(quartile(h, 0.75))
         assert e.bull <= e.base <= e.bear

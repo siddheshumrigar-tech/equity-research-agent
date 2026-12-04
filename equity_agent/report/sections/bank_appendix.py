@@ -28,10 +28,11 @@ def methodology(res) -> list:
         "the combined expense ratio are shares of average total assets. FY1 = year to date + last year's remaining "
         "quarters x (1 + year-to-date growth), and asset growth from the latest half-year balance sheet, "
         "annualised; each ratio then moves in a straight line to its long-run anchor by year 5 (the 10-year median "
-        "of the lender's own yearly ratio; asset growth the lower of the 10-year and 3-year medians, between "
-        "terminal growth and 20%). Tax rate = 3-year median; payout and balance-sheet shares from the last "
-        "reported years. Net worth = opening + attributable profit - dividends; funding balances the balance "
-        "sheet. No new equity is issued and growth is not capped: leverage is an output, checked against a bound.",
+        "of the lender's own yearly ratio, shortened to the post-shift years when a structural break is detected; "
+        "asset growth the lower of the anchor-window and 3-year medians, between terminal growth and 20%). Tax "
+        "rate = 3-year median; payout and balance-sheet shares from the last reported years. Net worth = opening + "
+        "attributable profit - dividends; funding balances the balance sheet. No new equity is issued and growth is "
+        "not capped: leverage is an output, checked against a bound.",
         "Bank build (when supplied, each KPI sourced): loan growth, net interest margin x a base-year calibration "
         "to total assets, cost to income and credit cost on average advances replace the core growth, spread and "
         "expense drivers. The base year must reconcile with reported figures or the run stops.",
@@ -97,8 +98,9 @@ def data_notes(r: R, num: int) -> list:
     limits = [
         "Without a bank build the model cannot separate provisions from operating costs, so its bear case "
         "understates a credit shock.",
-        "Long-run anchors are 10-year medians of the lender's own ratios; where the business changed inside the "
-        "window (a merger, a bad-loan cycle) the forecast moves toward the older level.",
+        "Long-run anchors are medians of up to 10 years of the lender's own ratios, shortened automatically when a "
+        "large persistent regime shift (a merger, a change of consolidation or a credit-cycle cleanup) is detected; "
+        "gradual shifts inside the window still pull the forecast toward the historical median.",
         "Residual income values a franchise at the configured cost of equity with excess returns fading; for "
         "lenders the market pays a large premium for, it sits well below the price.",
     ]

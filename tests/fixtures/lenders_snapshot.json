@@ -4,22 +4,22 @@
   "view": "consolidated",
   "price": 862.0,
   "cost_of_equity": 0.128908,
-  "residual_income_value_12m": 635.58,
-  "pb_value": 1114.31,
-  "pe_value": 1143.93,
-  "target_price": 831.52,
-  "upside": -0.0354,
-  "rating": "REDUCE",
+  "residual_income_value_12m": 571.63,
+  "pb_value": 1112.08,
+  "pe_value": 1121.64,
+  "target_price": 789.24,
+  "upside": -0.0844,
+  "rating": "SELL",
   "bear_base_bull": [
-   520.22,
-   831.52,
-   1167.75
+   571.58,
+   789.24,
+   1062.65
   ],
   "eps_fy1_fy2": [
    57.91,
-   65.91
+   64.09
   ],
-  "roe_fy5": 0.1562,
+  "roe_fy5": 0.1432,
   "flags": [
    "high:BANK_GROUP_NO_SOTP",
    "medium:LENDER_CORE_FORECAST"
@@ -30,25 +30,24 @@
   "view": "consolidated",
   "price": 1127.0,
   "cost_of_equity": 0.121654,
-  "residual_income_value_12m": 710.93,
-  "pb_value": 1175.11,
-  "pe_value": 1120.91,
-  "target_price": 888.47,
-  "upside": -0.2117,
-  "rating": "SELL",
+  "residual_income_value_12m": 1071.17,
+  "pb_value": 1186.96,
+  "pe_value": 1228.6,
+  "target_price": 1123.73,
+  "upside": -0.0029,
+  "rating": "REDUCE",
   "bear_base_bull": [
-   680.92,
-   888.47,
-   1302.75
+   877.55,
+   1123.73,
+   1569.9
   ],
   "eps_fy1_fy2": [
    103.92,
-   99.61
+   113.89
   ],
-  "roe_fy5": 0.08,
+  "roe_fy5": 0.1428,
   "flags": [
    "high:BANK_GROUP_NO_SOTP",
-   "medium:ANCHOR_VS_RECENT",
    "medium:LENDER_CORE_FORECAST"
   ]
  },

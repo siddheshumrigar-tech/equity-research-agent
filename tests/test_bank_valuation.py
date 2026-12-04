@@ -261,10 +261,46 @@ def test_extreme_upside_and_bear_above_price_reuse_the_industrial_rules():
     assert "SCENARIO_ORDER" in codes
 
 
-def test_anchor_flag_on_sbin():
-    f = {x.code: x for x in lender_result("SBIN").flags}["ANCHOR_VS_RECENT"]
-    assert f.severity == "medium" and f.metric < -0.25
-    assert "ANCHOR_VS_RECENT" not in {x.code for x in lender_result("HDFCBANK").flags}
+def test_anchor_flag_per_ratio_and_combined():
+    from equity_agent.bank.checks import _anchor_vs_recent
+    from equity_agent.bank.drivers import build_bank_drivers
+    from equity_agent.bank.forecast import run_bank_forecast
+
+    # With regime_shift enabled (default), post-shift anchors align with recent years on all five fixtures
+    for sym in LENDERS:
+        assert "ANCHOR_VS_RECENT" not in {x.code for x in lender_result(sym).flags}, sym
+
+    # With regime_shift disabled, HDFCBANK's offsetting merger jump fires HIGH naming other_income_ratio & expense_ratio
+    cfg_off = lender_cfg()
+    cfg_off["bank"]["anchors"]["regime_shift"]["enabled"] = False
+    hd = lender_result("HDFCBANK")
+    d_hd = build_bank_drivers(hd.fin, cfg_off)
+    fc_hd = run_bank_forecast(hd.fin, d_hd, "base", 5)
+    v_hd = compute_bank_valuation(hd.fin, d_hd, fc_hd, hd.market, cfg_off, peers=hd.peers, compute_extras=False)
+    flags_hd = {x.code: x for x in run_bank_checks(hd.fin, d_hd, fc_hd, v_hd, hd.market, cfg_off,
+                                                   peers=hd.peers, snapshot=hd.snapshot, detection=hd.detection)}
+    assert "ANCHOR_VS_RECENT" in flags_hd
+    f_hd = flags_hd["ANCHOR_VS_RECENT"]
+    assert f_hd.severity == "high"
+    assert "other_income_ratio" in f_hd.message and "expense_ratio" in f_hd.message
+
+    # And SBIN with regime_shift disabled fires MEDIUM on combined pre-tax ROA (-45%)
+    sb = lender_result("SBIN")
+    d_sb = build_bank_drivers(sb.fin, cfg_off)
+    f_sb = _anchor_vs_recent(d_sb.bank_anchors, cfg_off["bank"]["checks"])
+    assert f_sb is not None and f_sb.severity == "medium" and f_sb.metric < -0.25
+
+    # Severe combined pre-tax ROA gap (>= 50% relative and >= 50 bps) escalates to HIGH
+    an_sev = copy.deepcopy(d_sb.bank_anchors)
+    an_sev.median["expense_ratio"] = an_sev.recent["expense_ratio"] + 0.0085
+    f_sev = _anchor_vs_recent(an_sev, cfg_off["bank"]["checks"])
+    assert f_sev is not None and f_sev.severity == "high"
+
+    # Tiny NBFC other-income ratio with large relative swing (< 35 bps abs) does not false-positive
+    an_tiny = copy.deepcopy(lender_result("LICHSGFIN").drivers.bank_anchors)
+    an_tiny.median["other_income_ratio"] = 0.0001
+    an_tiny.recent["other_income_ratio"] = 0.0005  # -80% relative, only 4 bps abs
+    assert _anchor_vs_recent(an_tiny, cfg_off["bank"]["checks"]) is None
 
 
 def test_every_flag_has_a_title_and_a_family():
