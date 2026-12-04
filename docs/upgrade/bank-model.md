@@ -92,7 +92,9 @@ balance-sheet totals):
 5. `equity_capital + reserves + deposits + borrowings + other_liabilities = total_liabilities`
 
 A missing required row, a blank required cell, fewer than 3 or non-consecutive annual years, no price, or net
-worth <= 0 also stop the run (exit 4).
+worth <= 0 also stop the run (exit 4). If hard per-year identity errors occur strictly before the trailing
+5-year clean window ending in FY0 (leaving at least 5 consecutive clean years, e.g. FY19-FY26 on SBIN
+standalone after dropping FY15-FY18), those earlier years are dropped with a warning.
 
 View: consolidated, unless Screener's consolidated figures end earlier than the standalone ones (AU Small Finance
 Bank: consolidated stops in FY17), then standalone. With a sourced `bank_group`: standalone.
@@ -113,7 +115,12 @@ History ratio of year k (AA_k = (TA_k + TA_{k-1}) / 2), `bank.drivers.history_ra
     other_income_ratio_k  = other_income_normal_k / AA_k
     expense_ratio_k       = operating_cost_k / AA_k
 
-Window W = the last 10 of these yearly values (FY17..FY26 on today's fixtures; `drivers.bank_anchors.history`).
+Window W = up to the last 10 of these yearly values (`drivers.bank_anchors.history`). When `bank.anchors.regime_shift`
+is enabled (default) and W has at least `2 x min_regime_years` (6) years, candidate splits with at least 3 years on
+each side are tested across `nii_ratio`, `other_income_ratio`, `expense_ratio` and `pre_tax_roa`: if the median shift
+is at least `abs_min` (50 bps) and at least `mad_mult` (6.0x) the average pre/post median absolute deviation (floored
+at `mad_floor` = 5 bps), W shortens to the post-shift regime (`FY24..FY26` for `HDFCBANK`, `FY23..FY26` for `SBIN`)
+and `drivers.bank_anchors.regime_shift` records the break.
 
 ### 3.1 Path drivers: FY1 value, then a straight line to the long-run value in FY5
 
@@ -282,9 +289,11 @@ Exactly the industrial method: `valuation.historical_pe`, `current_pe` (market c
 ### 6.4 Target, rating, scenarios
 
     weights          banks 60 / 25 / 15, NBFCs 50 / 20 / 30 (residual income 12m / P/B / P/E), renormalised over
-                     the legs that have a value (P/B needs bvps_12m > 0, P/E needs ntm_eps > 0)
+                     the legs that have a positive value (`usable_values`: non-positive legs are excluded and emit
+                     `METHOD_NOT_MEANINGFUL`)
     core_value       = SUM(weight x leg)
     target_price     = core_value + subsidiaries_value            (subsidiaries only with a sum of the parts)
+    target guard     if no valuation leg is positive or target_price <= 0 -> `DataValidationError` (exit 4)
     upside           = target / price - 1;  expected total return = upside + dy
     rating           BUY >= 15%, ADD >= 5%, REDUCE >= -5%, else SELL (config rating_thresholds)
 
@@ -294,8 +303,9 @@ Scenario s: forecast with `value(key, s, t)`, Ke_s, `excess_return_share_s`, the
 
 ## 7. Bank groups (`detect_group`, `GroupSOTP`; `analyst_inputs.json` -> `bank_group`)
 
-Detection: `Net Profit` of the last year on the consolidated page / on the standalone page - 1 > 5% (config
-`bank.group.profit_excess_min`; see the decisions). Not measurable when one page is missing or out of date.
+Detection: attributable profit (`Profit for EPS` in the Net Profit schedule, falling back to `Net Profit + Minority
+share`, else `Net Profit`) of the last year on the consolidated page / on the standalone page - 1 > 1.5% (config
+`bank.group.profit_excess_min`). Not measurable when one page is missing or out of date.
 Detected and no `bank_group`: valued on consolidated figures, HIGH flag `BANK_GROUP_NO_SOTP`.
 
 With `bank_group` (also accepted when not detected) the model runs on Screener's **standalone** figures and:
@@ -325,20 +335,22 @@ Identity tests (`tests/test_bank_build.py`):
    counted twice the value would be C higher.
 3. At 1.0x book, `B'_0 + C = B_0`.
 
-Known gap: Screener's standalone page for State Bank of India is inconsistent (FY17 and FY18 borrowings include
-deposits, so liabilities do not add up); a `bank_group` for SBIN therefore stops with exit 4.
+Screener's standalone page for State Bank of India double-counts deposits in FY17 and FY18, while FY19-FY26 (8
+consecutive years) pass every check: `validate()` drops FY15-FY18 with a warning so `bank_group` SOTP runs cleanly
+on FY19-FY26.
 
 ## 8. Flags (`bank/checks.py`; titles in `checks.FLAG_TITLES`)
 
 | Code | Family | Severity | Rule |
 |---|---|---|---|
 | `RI_MULTIPLES_DIVERGENCE` | model | high | `ri_value_12m` vs AVERAGE(P/B value, P/E value) differ more than 2x, or residual income <= 0 |
+| `METHOD_NOT_MEANINGFUL` | model | high (`residual_income`) / medium (`pb`, `pe`) | A valuation leg is <= 0 and left out of the blend |
 | `EXTREME_UPSIDE`, `BEAR_ABOVE_PRICE` | model | high | Industrial rules |
 | `SCENARIO_ORDER` | model | high | Not bear <= base <= bull |
 | `FORECAST_LEVERAGE` | model | medium; high above the absolute ceiling | Section 4 |
 | `BANK_GROUP_NO_SOTP` | model | high | Section 7 |
 | `LENDER_CORE_FORECAST` | model | medium | No bank build: the combined expense ratio understates a credit shock |
-| `ANCHOR_VS_RECENT` | model | medium | (NII + other income - expense) ratio at the anchors vs the 3-year average differs more than 25% |
+| `ANCHOR_VS_RECENT` | model | medium / high | Per-ratio gap (`>= 25%` & `>= 35 bps` medium; `>= 40%` & `>= 75 bps` high) or combined pre-tax ROA gap (`> 25%` medium; `>= 50%` & `>= 50 bps` high) |
 | `PB_PEER_DIVERGENCE` / `LENDER_PEERS_MISSING` | model | medium / low | Section 6.2 |
 | `DRIVER_CLAMPED`, `STALE_MARKET_INPUTS`, `PRICE_DATE_LAG`, `BETA_DEFAULT` | model | as industrial | |
 | `ROE_BELOW_COE_PREMIUM` | company | medium; high when persistent | ROE (attributable profit / average net worth) below Ke_base in the last year while P/B > 1; high when below in each of the last 3 years and in FY1 and FY2 |
@@ -366,7 +378,7 @@ build with its reconciliation, group detection and sum of the parts). `valuation
 for a final render appends the history record. The pack also carries `writing_rules`, `narrative_schema` and
 `narrative_rules` (lender exhibit keys and risk-shock drivers).
 
-Not built: a Dashboard sheet for lenders.
+The Excel workbook includes an executive `Dashboard` sheet (`excel/bank_dashboard.py`) right after `Cover Page`.
 
 ## 10. Decisions taken in this run (for the reviewer)
 
@@ -421,6 +433,7 @@ reported year, then one column per year (reported, then FY1..FY5); Drivers G:K =
 
 | Sheet | Row block (keys in `lender_map["rows"][sheet]`) | Formula (section of this document) |
 |---|---|---|
+| Dashboard | `kpi_*` (C), `perf_*` (5 reported + 5 forecast columns B:K), `gross_npa` / `net_npa` (B:I), 4 charts | Live formulas linking Valuation Summary, Cost of Equity, Residual Income, Drivers, Capital & Returns, Income Statement, Balance Sheet, Quarterly and Checks |
 | Drivers | driver table, rows 7.. (`drow[key]`): Historical B, Base C, Bull D, Bear E, Active F, FY1..FY5 G:K | Section 3. Path drivers: G = start + (F - C) x scale; H:K = G + (F - G) x t / (glide year - 1). Flat drivers: `=$F`. With a build: Bank Build cell + (F - C) |
 | Drivers | input block (`drv[key]`, column C): `rf`, `erp`, `beta`, `g`, `w_ri`, `w_pb`, `w_pe`, `ntm_w`, `div_yield`, `price`, `mcap`, `shares`, `growth_off`, `spread_share`, `pct_bull`, `pct_bear`, `ci_off`, `lev_headroom`, `lev_ceiling`, `vdate`, `fy1_end`, `min_spread`, `rating_0..2`, `share_lo`, `share_hi`, `stale_tol` | Inputs of sections 3, 4 and 6; `ntm_w` = s (YEARFRAC); shares = attributable profit / EPS of FY0 |
 | Drivers | scenario valuation inputs `sc_ke`, `sc_pb`, `sc_pe` (C:F) | Section 6: Ke offset; P/B and P/E base / bull / bear linked from the Valuation Summary |

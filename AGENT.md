@@ -311,26 +311,29 @@ work as usual; for a lender only `net_profit` and `tax_rate` guidance is scored.
   build, bull / bear stress cost to income (-/+ 2 points) and credit cost (x 0.75 / x 1.5) separately, and the
   flag `LENDER_CORE_FORECAST` goes away.
 * `bank_group` (for a bank with large subsidiaries; needed to clear the high flag `BANK_GROUP_NO_SOTP`, raised
-  when consolidated profit exceeds standalone profit by more than 5%): `investment_in_subsidiaries_cost_cr`,
-  `subsidiary_dividends_cr` (the last reported year) and `holding_company_discount`, each `{"value", "source"}`,
-  and `subsidiaries[]` with `name`, `stake` (0-1), `listed`, `value_cr` (the value of 100% of the subsidiary: its
-  market capitalisation on the valuation date when listed, which you look up and source, because the engine does
-  not fetch it; a sourced estimate with `method` when unlisted) and `source`. The bank is then valued on Screener's
-  STANDALONE figures: the cost comes out of net worth, the dividends out of profit, the bank's own multiples are
-  scaled to the bank alone, and the subsidiaries are added at stake x value x (1 - discount). A `bank_build`
-  supplied with a `bank_group` must be on the `standalone` basis. Known gap: Screener's standalone page for SBIN
-  is inconsistent in FY17-FY18, so a `bank_group` for SBIN stops with exit 4.
+  when consolidated attributable profit exceeds standalone attributable profit by more than 1.5%):
+  `investment_in_subsidiaries_cost_cr`, `subsidiary_dividends_cr` (the last reported year) and
+  `holding_company_discount`, each `{"value", "source"}`, and `subsidiaries[]` with `name`, `stake` (0-1),
+  `listed`, `value_cr` (the value of 100% of the subsidiary: its market capitalisation on the valuation date when
+  listed, which you look up and source, because the engine does not fetch it; a sourced estimate with `method`
+  when unlisted) and `source`. The bank is then valued on Screener's STANDALONE figures: the cost comes out of net
+  worth, the dividends out of profit, the bank's own multiples are scaled to the bank alone, and the subsidiaries
+  are added at stake x value x (1 - discount). A `bank_build` supplied with a `bank_group` must be on the
+  `standalone` basis and its history years are checked against the standalone view's kept years (pre-window
+  Screener years outside the trailing 5-year window that fail accounting identities, such as SBIN standalone
+  FY17-FY18, are dropped automatically with a warning).
 
 **Flags** (answer every high one in `flag_responses`; thresholds in `config/market.json` under `bank`):
 
 | Code | Family | Severity | Meaning |
 |---|---|---|---|
 | `RI_MULTIPLES_DIVERGENCE` | model | high | Residual income and the average of the price-to-book and P/E values are more than 2x apart |
+| `METHOD_NOT_MEANINGFUL` | model | high (`residual_income`) / medium (`pb`, `pe`) | A valuation leg is not positive and is excluded from the blend (when no leg is positive or the target <= 0, the run stops with exit 4) |
 | `EXTREME_UPSIDE`, `BEAR_ABOVE_PRICE`, `SCENARIO_ORDER` | model | high | As for other companies |
 | `BANK_GROUP_NO_SOTP` | model | high | A bank group valued on consolidated figures; supply `bank_group` or explain |
 | `FORECAST_LEVERAGE` | model | medium; high above the absolute ceiling | The forecast needs more leverage than the bound; the message states the net-worth shortfall |
 | `LENDER_CORE_FORECAST` | model | medium | No bank build: provisions are inside the expense ratio, which understates a credit shock |
-| `ANCHOR_VS_RECENT` | model | medium | The long-run anchors imply a return on assets far from the last 3 years |
+| `ANCHOR_VS_RECENT` | model | medium / high | Individual anchor ratios (`nii_ratio`, `other_income_ratio`, `expense_ratio`) or combined pre-tax ROA diverge from the last 3 years |
 | `PB_PEER_DIVERGENCE`, `LENDER_PEERS_MISSING` | model | medium / low | Own price to book against peers adjusted for ROE |
 | `ROE_BELOW_COE_PREMIUM` | company | medium; high when persistent | ROE below the cost of equity while the stock trades above book |
 | `GROSS_NPA_RISING` | company | medium / high | Gross NPA % rising over the last 4 to 8 quarters |
@@ -338,7 +341,8 @@ work as usual; for a lender only `net_profit` and `tax_rate` guidance is scored.
 
 **What to research for a lender** (none of it is on Screener; cite it): advances and their mix, deposits and CASA,
 net interest margin, cost to income, credit cost, slippages and provision coverage, capital adequacy, and for a
-group the subsidiaries. Say in the narrative when the report runs on the automatic core.
+group the subsidiaries. Say in the narrative when the report runs on the automatic core. The Excel workbook
+includes an executive `Dashboard` sheet (all live formulas and four charts) right after `Cover Page`.
 
 **Result.** `summary.json` has the usual keys plus `company_type` and `lender` (classification, view modelled,
 history ratios, anchors, leverage bound, asset quality, the bank build with its reconciliation, group detection and
