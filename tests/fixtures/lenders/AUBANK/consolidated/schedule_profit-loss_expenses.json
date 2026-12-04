@@ -1,0 +1,27 @@
+{
+ "Employee Cost %": {
+  "Mar 2014": "12.38%",
+  "Mar 2015": "13.80%",
+  "Mar 2016": "15.93%",
+  "Mar 2017": "14.07%",
+  "tooltips": {
+   "Mar 2014": "₹83 Cr",
+   "Mar 2015": "₹112 Cr",
+   "Mar 2016": "₹192 Cr",
+   "Mar 2017": "₹201 Cr"
+  }
+ },
+ "Other Expenses %": {
+  "Mar 2014": "17.78%",
+  "Mar 2015": "14.13%",
+  "Mar 2016": "12.17%",
+  "Mar 2017": "15.46%",
+  "tooltips": {
+   "Mar 2014": "₹119 Cr",
+   "Mar 2015": "₹115 Cr",
+   "Mar 2016": "₹147 Cr",
+   "Mar 2017": "₹221 Cr"
+  },
+  "isExpandable": "Company.showSchedule(\"Other Expenses %\", \"profit-loss\", this)"
+ }
+}

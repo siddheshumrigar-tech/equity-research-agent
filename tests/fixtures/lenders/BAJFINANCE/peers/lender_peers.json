@@ -1,0 +1,92 @@
+{
+ "subject": "BAJFINANCE",
+ "source": "Screener.in peer table (same industry, by market cap)",
+ "fetched_at": "2026-12-04 18:46",
+ "warnings": [],
+ "peers": [
+  {
+   "symbol": "CHOLAFIN",
+   "name": "Cholamandalam Investment & Finance Company Ltd",
+   "consolidated": true,
+   "price": 1733.0,
+   "market_cap": 149176.0,
+   "book_value": 403.0,
+   "pb": 4.300248138957817,
+   "pe": 24.0,
+   "roe": 0.19336363300447104,
+   "roe_year": "Mar 2026",
+   "industry": "Non Banking Financial Company (NBFC)",
+   "notes": []
+  },
+  {
+   "symbol": "TATACAP",
+   "name": "Tata Capital Ltd",
+   "consolidated": true,
+   "price": 338.0,
+   "market_cap": 143181.0,
+   "book_value": 115.0,
+   "pb": 2.9391304347826086,
+   "pe": 23.9,
+   "roe": 0.12396715161960764,
+   "roe_year": "Mar 2026",
+   "industry": "Non Banking Financial Company (NBFC)",
+   "notes": []
+  },
+  {
+   "symbol": "LTF",
+   "name": "L&T Finance Ltd",
+   "consolidated": true,
+   "price": 263.0,
+   "market_cap": 66198.0,
+   "book_value": 117.0,
+   "pb": 2.247863247863248,
+   "pe": 19.2,
+   "roe": 0.11141613909275963,
+   "roe_year": "Mar 2026",
+   "industry": "Non Banking Financial Company (NBFC)",
+   "notes": []
+  },
+  {
+   "symbol": "HDBFS",
+   "name": "HDB Financial Services Ltd",
+   "consolidated": false,
+   "price": 511.0,
+   "market_cap": 42527.0,
+   "book_value": 267.0,
+   "pb": 1.9138576779026217,
+   "pe": 14.4,
+   "roe": 0.13945839272009647,
+   "roe_year": "Mar 2026",
+   "industry": "Non Banking Financial Company (NBFC)",
+   "notes": []
+  },
+  {
+   "symbol": "IIFL",
+   "name": "IIFL Finance Ltd",
+   "consolidated": true,
+   "price": 541.0,
+   "market_cap": 23097.0,
+   "book_value": 362.0,
+   "pb": 1.4944751381215469,
+   "pe": 9.27,
+   "roe": 0.13800698769557954,
+   "roe_year": "Mar 2026",
+   "industry": "Non Banking Financial Company (NBFC)",
+   "notes": []
+  },
+  {
+   "symbol": "CGCL",
+   "name": "Capri Global Capital Ltd",
+   "consolidated": true,
+   "price": 215.0,
+   "market_cap": 20720.0,
+   "book_value": 82.7,
+   "pb": 2.599758162031439,
+   "pe": 15.8,
+   "roe": 0.16492874522071602,
+   "roe_year": "Mar 2026",
+   "industry": "Non Banking Financial Company (NBFC)",
+   "notes": []
+  }
+ ]
+}
