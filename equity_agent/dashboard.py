@@ -31,8 +31,8 @@ from openpyxl.utils.units import pixels_to_EMU
 from openpyxl.worksheet.datavalidation import DataValidation
 
 from .brand import text_on
-from .excel_writer import (F_NUM, INPUT_FILL, S_BS, S_CALC, S_CB, S_CF, S_DASH, S_DRV, S_IS, S_WC, Ctx, _fill,
-                           mark_input, q)
+from .excel.base import (F_NUM, INPUT_FILL, S_BS, S_CALC, S_CB, S_CF, S_DASH, S_DRV, S_IS, S_WC, Ctx, _fill,
+                         mark_input, q)
 
 RED = "C00000"
 GREEN = "00B050"
