@@ -1,0 +1,136 @@
+{
+ "HDFCBANK": {
+  "kind": "bank",
+  "view": "consolidated",
+  "price": 862.0,
+  "cost_of_equity": 0.128908,
+  "residual_income_value_12m": 635.58,
+  "pb_value": 1114.31,
+  "pe_value": 1143.93,
+  "target_price": 831.52,
+  "upside": -0.0354,
+  "rating": "REDUCE",
+  "bear_base_bull": [
+   520.22,
+   831.52,
+   1167.75
+  ],
+  "eps_fy1_fy2": [
+   57.91,
+   65.91
+  ],
+  "roe_fy5": 0.1562,
+  "flags": [
+   "high:BANK_GROUP_NO_SOTP",
+   "medium:LENDER_CORE_FORECAST"
+  ]
+ },
+ "SBIN": {
+  "kind": "bank",
+  "view": "consolidated",
+  "price": 1127.0,
+  "cost_of_equity": 0.121654,
+  "residual_income_value_12m": 710.93,
+  "pb_value": 1175.11,
+  "pe_value": 1120.91,
+  "target_price": 888.47,
+  "upside": -0.2117,
+  "rating": "SELL",
+  "bear_base_bull": [
+   680.92,
+   888.47,
+   1302.75
+  ],
+  "eps_fy1_fy2": [
+   103.92,
+   99.61
+  ],
+  "roe_fy5": 0.08,
+  "flags": [
+   "high:BANK_GROUP_NO_SOTP",
+   "medium:ANCHOR_VS_RECENT",
+   "medium:LENDER_CORE_FORECAST"
+  ]
+ },
+ "AUBANK": {
+  "kind": "bank",
+  "view": "standalone",
+  "price": 963.0,
+  "cost_of_equity": 0.122361,
+  "residual_income_value_12m": 714.86,
+  "pb_value": 1163.61,
+  "pe_value": 1395.37,
+  "target_price": 929.12,
+  "upside": -0.0352,
+  "rating": "REDUCE",
+  "bear_base_bull": [
+   509.43,
+   929.12,
+   1554.24
+  ],
+  "eps_fy1_fy2": [
+   51.86,
+   62.05
+  ],
+  "roe_fy5": 0.1779,
+  "flags": [
+   "medium:LENDER_CORE_FORECAST",
+   "medium:PB_PEER_DIVERGENCE",
+   "medium:PROMOTER_STAKE_FALLING"
+  ]
+ },
+ "LICHSGFIN": {
+  "kind": "nbfc",
+  "view": "consolidated",
+  "price": 604.0,
+  "cost_of_equity": 0.13282,
+  "residual_income_value_12m": 773.27,
+  "pb_value": 716.75,
+  "pe_value": 656.57,
+  "target_price": 726.95,
+  "upside": 0.2036,
+  "rating": "BUY",
+  "bear_base_bull": [
+   569.7,
+   726.95,
+   882.6
+  ],
+  "eps_fy1_fy2": [
+   113.34,
+   109.05
+  ],
+  "roe_fy5": 0.0815,
+  "flags": [
+   "medium:LENDER_CORE_FORECAST",
+   "medium:PB_PEER_DIVERGENCE"
+  ]
+ },
+ "BAJFINANCE": {
+  "kind": "nbfc",
+  "view": "consolidated",
+  "price": 1060.0,
+  "cost_of_equity": 0.144604,
+  "residual_income_value_12m": 599.72,
+  "pb_value": 1371.38,
+  "pe_value": 1466.92,
+  "target_price": 1014.21,
+  "upside": -0.0432,
+  "rating": "REDUCE",
+  "bear_base_bull": [
+   658.41,
+   1014.21,
+   1444.17
+  ],
+  "eps_fy1_fy2": [
+   40.12,
+   52.53
+  ],
+  "roe_fy5": 0.2451,
+  "flags": [
+   "high:BANK_GROUP_NO_SOTP",
+   "high:RI_MULTIPLES_DIVERGENCE",
+   "medium:LENDER_CORE_FORECAST",
+   "medium:PB_PEER_DIVERGENCE"
+  ]
+ }
+}
