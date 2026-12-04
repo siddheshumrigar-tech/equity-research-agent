@@ -98,6 +98,9 @@ def test_bank_layout_detection(raw_tata):
     (["Insurance", "Life Insurance"], "an insurer"),
     (["Insurance", "General Insurance"], "an insurer"),
     (["Financial Services", "Financial Services", "Insurance", "Life Insurance"], "an insurer"),
+    (["Insurance", "Other Insurance Companies"], "an insurer"),
+    (["Insurance", "Insurance Distributors"], None),  # a fee business (Medi Assist), not an underwriter
+    (["Financial Technology (Fintech)", "Financial Technology (Fintech)"], None),  # PB Fintech (Policybazaar)
     (["Finance", "Holding Company"], "a financial holding company"),
     (["Finance", "Investment Company"], "an investment company"),
     (["Finance", "Non Banking Financial Company (NBFC)"], None),
@@ -150,3 +153,13 @@ def test_classification_read_from_standalone_when_consolidated_has_none(monkeypa
 def test_operating_company_not_rejected(monkeypatch, fixtures_dir):
     c = _client_with_path(monkeypatch, fixtures_dir, [], [])
     assert c.fetch_company("TCS").name
+
+
+@pytest.mark.parametrize("path, kept", [(["Insurance", "Life Insurance"], False), (["Finance", "Holding Company"], False),
+                                         (["Insurance", "Insurance Distributors"], True), ([], True)])
+def test_peer_snapshot_drops_unsupported_financials(monkeypatch, fixtures_dir, path, kept):
+    from equity_agent import peers, screener_client as sc
+
+    c = _client_with_path(monkeypatch, fixtures_dir, path, path)
+    monkeypatch.setattr(peers, "parse_company_page", sc.parse_company_page)  # peers imported the name; use the patched one
+    assert (peers.fetch_peer_snapshot(c, "TCS", True) is not None) == kept

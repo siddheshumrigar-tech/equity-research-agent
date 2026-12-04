@@ -253,6 +253,9 @@ def is_bank_layout(tables: Dict[str, Table]) -> bool:
 
 # Financial companies that do not use the bank statement layout but still cannot be valued as an operating
 # company (no meaningful EBITDA, capex or enterprise value). Matched on Screener's classification path.
+# Industries inside Screener's "Insurance" group that are fee businesses, not underwriters (e.g. Medi Assist,
+# "Insurance Distributors"); they run through the normal model.
+INSURANCE_SERVICES = ("distributor", "broker")
 UNSUPPORTED_INDUSTRIES = {"holding company": "a financial holding company",
                           "investment company": "an investment company"}
 
@@ -263,7 +266,7 @@ def unsupported_financial(sector_path: List[str]) -> Optional[str]:
     Screener has shown the path with four levels (broad sector, sector, broad industry, industry) and with the last
     two only, so every level is checked."""
     levels = [x.strip().lower() for x in sector_path or []]
-    if any("insurance" in x for x in levels):
+    if any("insurance" in x for x in levels) and not any(k in levels[-1] for k in INSURANCE_SERVICES):
         return "an insurer"
     for x in levels:
         if x in UNSUPPORTED_INDUSTRIES:
@@ -413,17 +416,22 @@ class ScreenerClient:
         return data.decode("utf-8", errors="replace")
 
     # -- high level --------------------------------------------------------- #
-    def _reject_unsupported_financial(self, symbol: str, parsed: dict, consolidated: bool) -> None:
-        """Insurers and financial holding / investment companies exit like banks (code 3)."""
+    def classification_path(self, symbol: str, parsed: dict, consolidated: bool) -> List[str]:
+        """Screener's classification for a parsed page. Screener leaves it off some consolidated pages; the
+        standalone page then has it (not fetched when offline or unreachable)."""
         path = parsed["sector_path"]
         if not path and consolidated:
-            # Screener leaves the classification off some consolidated pages; the standalone page has it.
             try:
                 html = self.fetch_page(symbol, consolidated=False)
             except NetworkError:
                 html = None
             if html is not None:
                 path = parse_company_page(html, symbol)["sector_path"]
+        return path
+
+    def _reject_unsupported_financial(self, symbol: str, parsed: dict, consolidated: bool) -> None:
+        """Insurers and financial holding / investment companies exit like banks (code 3)."""
+        path = self.classification_path(symbol, parsed, consolidated)
         kind = unsupported_financial(path)
         if kind:
             raise BankNotSupported(f"{parsed['name']} ({symbol}) is {kind} ({' / '.join(path)}); "

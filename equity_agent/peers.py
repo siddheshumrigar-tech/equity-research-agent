@@ -29,7 +29,8 @@ from bs4 import BeautifulSoup
 
 from .errors import EquityAgentError
 from .ratios import enterprise_value
-from .screener_client import BASE_URL, ScreenerClient, is_bank_layout, parse_company_page, parse_number, parse_schedule
+from .screener_client import (BASE_URL, ScreenerClient, is_bank_layout, parse_company_page, parse_number, parse_schedule,
+                              unsupported_financial)
 
 METRICS = ("pe", "ev_ebitda", "pb", "roe", "roce", "sales_growth_3y", "ebitda_margin", "net_margin", "div_yield")
 # Multi-year history, computed from each company's Screener annual P&L and balance sheet on one set of definitions
@@ -437,6 +438,8 @@ def fetch_peer_snapshot(client: ScreenerClient, sym: str, consolidated: bool) ->
         parsed = parse_company_page(html, sym)
     if is_bank_layout(parsed["tables"]):
         return None
+    if unsupported_financial(client.classification_path(sym, parsed, consolidated)):
+        return None  # insurers and financial holding / investment companies have no comparable EV/EBITDA
     bs = parsed["tables"].get("balance-sheet")
 
     def latest_item(parent_name: str, item: str, absent: Optional[float]) -> Optional[float]:
@@ -501,7 +504,7 @@ def get_peers(client: ScreenerClient, raw, cfg: dict, symbols: Optional[List[str
             warnings.append(f"Peer {r['symbol']} skipped ({exc.__class__.__name__}).")
             continue
         if p is None:
-            warnings.append(f"Peer {r['symbol']} skipped (no usable Screener page or a bank layout).")
+            warnings.append(f"Peer {r['symbol']} skipped (no usable Screener page, a bank layout or an unsupported financial company).")
             continue
         peers.append(p)
     ps = PeerSet(subject=raw.symbol, peers=peers, source=source, fetched_at=time.strftime("%Y-%m-%d %H:%M"),
