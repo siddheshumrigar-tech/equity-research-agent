@@ -53,6 +53,9 @@ DEFAULTS = {
                            "other_income_share_max": 0.25, "other_income_share_high": 0.50, "other_income_years": 2,
                            "pledge_medium": 0.10, "pledge_high": 0.25, "pledge_rise_pp": 0.02}},
     "max_peers": 6,
+    # guidance scoring (equity_agent/guidance_score.py): a point value is met within 0.5 pp (% metrics) or 2% of
+    # the value (₹ Cr metrics); a range is met inside it
+    "guidance_scoring": {"point_tolerance_pp": 0.005, "point_tolerance_rel": 0.02},
 }
 
 

@@ -29,6 +29,13 @@ equity_agent/
   draft_inputs.py           <SYMBOL>_analyst_inputs.draft.json pre-filled from filings (never read by the engine)
   market_refresh.py         explicit refresh of the 10-year G-sec yield in config/market.json (not run by a report)
   history.py                output/history/<SYMBOL>.jsonl, change in estimates, guidance log; run log (learnings.json)
+  batch.py                  coverage mode: sequential, resumable batch of drafts; coverage.json; exit-code rule
+  coverage.py               coverage.xlsx and the one-page coverage.pdf (ranking, changes, guidance, track record)
+  retry.py                  retry policy: exponential back-off, jitter, Retry-After (used by ScreenerClient._http_get)
+  guidance_score.py         recorded guidance scored against reported figures; management track record
+  results_day.py            new-quarter check and the <SYMBOL>_what_changed note
+  track_record.py           past reports in the history file against the share price since
+  layout_check.py           the tables and rows the parser depends on (scripts/canary.py runs it live)
   brand.py                  logo and brand colour (WCAG contrast)
   excel/                    workbook package: one module per sheet or group of sheets, live formulas
     base.py                 sheet names, formats, colours, Ctx (build context), cell helpers; imports no sheet module
@@ -55,7 +62,7 @@ equity_agent/
   server/                   tool server (MCP over HTTP): security, config, jobs, service, http, app
 config/market.json          market inputs with sources and as-of date
 scripts/                    capture_fixture, snapshot_results, baseline_report, compare_workbooks, refresh_market_inputs,
-                            trim_filing_sample
+                            trim_filing_sample, canary (live layout check; not a test)
 tests/                      offline tests; fixtures/screener/<SYMBOL>/, fixtures/agent/, fixtures/filings/, fixtures/market/
 docs/superpowers/specs/     design docs, plans, baseline and HANDOFF tracker
 legacy/                     previous single-file generator (kept for the banking code)
@@ -72,3 +79,6 @@ output/                     generated files (git-ignored); output/agent/ holds h
   must answer it.
 * A new narrative field: schema and validation in `narrative.py`, rendering in `report/sections/research.py`,
   documentation in `AGENT.md`.
+* A new table or row the parser reads from Screener: add it to `layout_check.py` so the canary watches it.
+* Coverage mode: `batch.py` runs tickers through the CLI's own single-ticker run; the coverage table is a view of
+  the per-ticker summaries and computes no valuation number of its own.

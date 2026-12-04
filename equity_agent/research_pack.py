@@ -194,7 +194,9 @@ def build_research_pack(res) -> dict:
                         "source). It changes no number; it is stored with each final render in the history file "
                         "and scored against reported figures later. Metrics the engine reports (revenue_growth, "
                         "ebitda_margin, tax_rate, capex, revenue, ebitda, net_profit) are scoreable; 'other' with "
-                        "a label is stored and shown as not scored.",
+                        "a label is stored and shown as not scored. 'guidance_scoring' holds the score of every recorded "
+                        "entry (met / beaten / missed / not_scored with the reason) and the management track "
+                        "record; it never changes the model.",
             "guidance_id": "A driver override may name guidance_id instead of repeating the source. For a "
                            "full-year point value of revenue_growth, ebitda_margin or tax_rate it may also leave "
                            "out 'years' (the guided value is used for that year); for a range, give 'years'.",
@@ -204,6 +206,7 @@ def build_research_pack(res) -> dict:
         },
         "analyst_inputs_applied": res.analyst.entries() if res.analyst else [],
         "guidance_recorded": res.analyst.guidance_record() if res.analyst else [],
+        "guidance_scoring": getattr(res, "guidance_scoring", None),
         "revenue_build": _revenue_build(res),
         "documents": research_pack_block(res.documents),
         "segments_reported": _segments_reported(res),

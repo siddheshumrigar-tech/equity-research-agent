@@ -27,6 +27,8 @@ Turns an NSE symbol into three outputs built from reported Screener.in financial
   analyst inputs.
 * Step 1 (`--ticker X`) writes a watermarked draft. Step 2 (`--ticker X --render`) reuses the cached data and writes
   the final report.
+* Coverage mode (`--tickers A,B,C` or `--watchlist FILE`) runs drafts for a list and ranks them in `coverage.json`,
+  `coverage.xlsx` and `coverage.pdf`. An unattended batch never produces a final report: that still needs a narrative.
 
 ## Non-negotiable product rules
 
@@ -44,4 +46,5 @@ Turns an NSE symbol into three outputs built from reported Screener.in financial
 * CLI flags in `generate_equity_report.py` and the exit codes: 0 ok, 1 other, 2 symbol not found, 3 bank / financial company, 4 data
   validation, 5 network, 6 narrative / analyst inputs invalid.
 * Output file names under `output/` and `pdf_report.write_pdf(path, res)`.
+* `coverage.json` (per-ticker keys and the batch exit-code rule) and the `<SYMBOL>_what_changed.json` note.
 * The host-agent contract in `AGENT.md`.
