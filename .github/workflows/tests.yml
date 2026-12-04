@@ -1,0 +1,84 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Python ${{ matrix.python }} (${{ matrix.engine }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # LibreOffice is the engine closest to Excel, so one job recalculates every workbook with it.
+          - python: "3.11"
+            engine: libreoffice
+          # The other versions use the pure-Python 'formulas' engine: faster, and it covers the fallback path.
+          - python: "3.10"
+            engine: formulas
+          - python: "3.12"
+            engine: formulas
+    env:
+      MPLBACKEND: Agg
+      # A missing recalculation engine fails the run instead of skipping the Excel-vs-Python parity tests.
+      EQUITY_AGENT_REQUIRE_RECALC: ${{ matrix.engine == 'libreoffice' && 'libreoffice' || '1' }}
+      # Skips allowed: the Microsoft Excel rendering test (Windows only) and, without LibreOffice, its two tests.
+      MAX_SKIPPED: ${{ matrix.engine == 'libreoffice' && '1' || '3' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+
+      - name: Install LibreOffice
+        if: matrix.engine == 'libreoffice'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libreoffice-calc
+          soffice --version
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip freeze
+
+      - name: Run tests
+        run: python -m pytest -q -rs --junitxml=junit.xml
+
+      - name: No unexpected skips
+        if: always()
+        run: |
+          python - <<'PY'
+          import os, sys
+          import xml.etree.ElementTree as ET
+
+          root = ET.parse("junit.xml").getroot()
+          suites = [root] if root.tag == "testsuite" else list(root)
+          skipped = sum(int(s.get("skipped", 0)) for s in suites)
+          tests = sum(int(s.get("tests", 0)) for s in suites)
+          limit = int(os.environ["MAX_SKIPPED"])
+          print(f"{tests} tests, {skipped} skipped (limit {limit})")
+          sys.exit(1 if skipped > limit else 0)
+          PY
+
+      - name: Upload test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit-${{ matrix.python }}-${{ matrix.engine }}
+          path: junit.xml
