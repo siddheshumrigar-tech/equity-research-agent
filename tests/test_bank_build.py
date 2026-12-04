@@ -295,9 +295,46 @@ def test_group_inputs_need_sources_and_standalone_data(tmp_path):
     del g["investment_in_subsidiaries_cost_cr"]
     with pytest.raises(InputValidationError, match="investment_in_subsidiaries_cost_cr"):
         analyse_with("HDFCBANK", _inputs("HDFCBANK", bank_group=g), tmp_path)
-    # SBI: Screener's standalone balance sheet is inconsistent (FY17, FY18), so the run stops (exit 4)
-    with pytest.raises(DataValidationError, match="standalone page is needed for the sum of the parts"):
-        analyse_with("SBIN", _inputs("SBIN", bank_group=synthetic_group()), tmp_path)
+
+
+def test_sbin_sum_of_the_parts_succeeds_and_recalculates_in_excel(tmp_path):
+    """H2 + L5: SBIN standalone drops FY15-FY18 with a warning, models FY19-FY26, clears BANK_GROUP_NO_SOTP,
+    validates bank_build against standalone's kept years, and passes Excel recalculation parity."""
+    import recalc
+    from equity_agent.excel.bank_workbook import write_lender_model, build_lender_workbook
+    from lender_workbook_utils import compare, expected_cells
+
+    sbin_sotp = synthetic_group(
+        cost=18500.0, dividends=2200.0, discount=0.20,
+        subs=[{"name": "SBI Life Insurance", "stake": 0.554, "listed": True, "value_cr": 165000.0, "source": dict(SRC)},
+              {"name": "SBI Cards", "stake": 0.686, "listed": True, "value_cr": 68000.0, "source": dict(SRC)},
+              {"name": "SBI Funds Management", "stake": 0.620, "listed": False, "value_cr": 95000.0,
+               "method": "28x FY26 PAT", "source": dict(SRC)}],
+    )
+    res = analyse_with("SBIN", _inputs("SBIN", bank_group=sbin_sotp), tmp_path)
+    assert not res.fin.consolidated and res.fin.years == list(range(2019, 2027))
+    assert "BANK_GROUP_NO_SOTP" not in {f.code for f in res.flags}
+    assert res.valuation.target_method == "sotp" and res.valuation.target_price > 0
+    assert any("FY2017" in w and "FY2018" in w for w in res.warnings)
+
+    # L5: bank_build history years are validated against standalone SBIN's kept years (FY19..FY26), so FY17 is rejected
+    fin_alone = standalone_fin("SBIN")
+    bad_build = synthetic_build(fin_alone)
+    bad_build["kpis"]["advances"]["history"]["FY17"] = 1500000.0  # present on consolidated, dropped on standalone
+    with pytest.raises(InputValidationError, match="FY17"):
+        analyse_with("SBIN", _inputs("SBIN", bank_group=sbin_sotp, bank_build=bad_build), tmp_path)
+
+    # Excel model writes cleanly and passes full recalculation parity
+    xlsx_path = tmp_path / "SBIN_SOTP.xlsx"
+    write_lender_model(xlsx_path, res, cache_values=False)
+    assert xlsx_path.exists()
+    if recalc.available():
+        wb = build_lender_workbook(res)
+        p = tmp_path / "SBIN_SOTP_recalc.xlsx"
+        wb.save(p)
+        vals = recalc.recalc(p)
+        bad, n_checked, worst = compare(vals, expected_cells(res, wb.lender_map, "base"))
+        assert not bad and n_checked >= 500 and worst < 1e-9
 
 
 def test_build_and_group_together_use_the_standalone_basis(tmp_path):

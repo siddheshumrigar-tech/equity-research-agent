@@ -255,13 +255,17 @@ def test_blank_required_year_stops_the_run():
         build_bank_financials(raw, "nbfc")
 
 
-def test_totals_that_do_not_add_up_stop_the_run():
+def test_totals_that_do_not_add_up_in_recent_window_stop_the_run():
     raw = _raw()
-    raw.tables["balance-sheet"].rows["Borrowing"][-2] *= 1.5
+    raw.tables["balance-sheet"].rows["Borrowing"][-2] *= 1.5  # Mar 2026 (FY0)
     with pytest.raises(DataValidationError, match="Liability components"):
         build_bank_financials(raw, "nbfc")
     raw = _raw()
-    raw.tables["profit-loss"].rows["Profit before tax"][3] *= 2
+    raw.tables["balance-sheet"].rows["Borrowing"][-3] *= 1.5  # Mar 2025 (FY-1)
+    with pytest.raises(DataValidationError, match="Liability components"):
+        build_bank_financials(raw, "nbfc")
+    raw = _raw()
+    raw.tables["profit-loss"].rows["Profit before tax"][-3] *= 2  # Mar 2025 (inside trailing 5-year window)
     with pytest.raises(DataValidationError, match="vs PBT"):
         build_bank_financials(raw, "nbfc")
 
@@ -274,12 +278,26 @@ def test_small_gap_is_a_warning_not_a_stop():
     assert any("FY2026: Financing Profit + Other Income - Depreciation vs PBT" in w for w in fin.warnings)
 
 
-def test_sbin_standalone_page_is_inconsistent_and_stops():
-    """Screener's standalone SBI balance sheet shows borrowings of Rs 23.6 lakh Cr in FY17 (deposits counted
-    twice): the liabilities do not add up, so that page cannot be modelled."""
-    with pytest.raises(DataValidationError, match="FY2017: Liability components"):
-        standalone_fin("SBIN")
-    assert lender_result("SBIN").fin.consolidated  # the consolidated page is consistent
+def test_sbin_standalone_drops_pre_fy19_inconsistent_years_with_warning():
+    """Screener's standalone SBI balance sheet double-counts deposits in FY17 and FY18, while FY19-FY26 (8
+    consecutive years ending in FY0) pass every check: earlier years drop with a warning."""
+    fin = standalone_fin("SBIN")
+    assert not fin.consolidated
+    assert fin.years == [2019, 2020, 2021, 2022, 2023, 2024, 2025, 2026] and fin.n == 8
+    assert len(fin.period_labels) == 8 and len(fin.eps) == 8 and len(fin.reported_roe) == 8
+    assert all(len(v) == 8 for v in fin.lines.values())
+    warn = [w for w in fin.warnings if "Dropped earlier Screener years" in w]
+    assert len(warn) == 1 and "FY2017" in warn[0] and "FY2018" in warn[0]
+    assert lender_result("SBIN").fin.consolidated and lender_result("SBIN").fin.n == 12
+
+    # Corrupting FY26 or FY25 on standalone SBIN still stops the run with DataValidationError (exit 4)
+    for header in ("Mar 2026", "Mar 2025"):
+        bad = copy.deepcopy(lender_raw("SBIN").view(False))
+        idx = bad.tables["balance-sheet"].headers.index(header)
+        bad.tables["balance-sheet"].rows["Deposits"][idx] *= 1.5
+        with pytest.raises(DataValidationError) as exc:
+            build_bank_financials(bad, "bank", lender_raw("SBIN").view(True))
+        assert exc.value.exit_code == 4 and "Liability components" in str(exc.value)
 
 
 def test_fixture_size_is_reasonable():

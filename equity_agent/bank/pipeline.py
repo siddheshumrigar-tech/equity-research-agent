@@ -24,7 +24,8 @@ from ..market_data import MarketData, MarketSnapshot, apply_snapshot, build_snap
 from ..screener_client import ScreenerClient
 from ..technicals import Technicals, compute_technicals
 from .build import (INFO_KPIS, MODEL_KPIS, BankBuild, GroupDetection, GroupSOTP, LenderInputs, apply_bank_build,
-                    detect_group, load_lender_inputs, make_build, make_group)
+                    detect_group, load_lender_inputs, make_build, make_group, parse_lender_inputs,
+                    validate_bank_group)
 from .checks import gross_npa_series, leverage_bound, run_bank_checks
 from .data import KIND_LABELS, Classification, LenderRaw, fetch_lender
 from .drivers import BankDrivers, build_bank_drivers, history_ratios
@@ -98,32 +99,50 @@ def analyse_lender(symbol: str, cache_dir: str | Path = "cache", offline: bool =
     detection = detect_group(lr, cfg)
     n_years = int(cfg.get("forecast_years", 5))
 
-    def labels_of(raw):
-        pl = raw.tables["profit-loss"]
-        ys = sorted({int(h.split()[-1]) for h in pl.headers if h.upper() != "TTM" and h.split()[-1].isdigit()})
-        return ([f"FY{y % 100:02d}" for y in ys], [f"FY{(ys[-1] + i) % 100:02d}" for i in range(1, n_years + 1)])
-
-    analyst = None
+    raw_ai = None
+    ai_path_str = ""
     if analyst_inputs_path:
-        hist_labels, fc_plain = labels_of(lr.primary)
-        analyst = load_lender_inputs(analyst_inputs_path, sym, hist_labels, fc_plain,
-                                     int(cfg["bank"]["build"]["min_history_years"]))
-    group = None
+        p_ai = Path(analyst_inputs_path)
+        if p_ai.exists():
+            if p_ai.name.lower().endswith(".draft.json"):
+                raise InputValidationError(f"{p_ai.name} is a draft and is never read as analyst inputs.")
+            try:
+                raw_ai = json.loads(p_ai.read_text(encoding="utf-8"))
+            except ValueError as exc:
+                raise InputValidationError(f"{p_ai.name} is not valid JSON: {exc}") from exc
+            if not isinstance(raw_ai, dict):
+                raise InputValidationError("analyst_inputs must be a JSON object.")
+            ai_path_str = str(p_ai)
+
     raw, npa_from = lr.primary, lr.other
-    if analyst is not None and analyst.bank_group:
+    wants_group = bool(raw_ai is not None and raw_ai.get("bank_group") is not None)
+    if wants_group:
+        grp_errs = validate_bank_group(raw_ai["bank_group"])
+        if grp_errs:
+            raise InputValidationError("analyst_inputs.json failed validation:\n  - " + "\n  - ".join(grp_errs))
         alone = lr.view(False)
         if alone is None:
             raise InputValidationError(f"analyst_inputs.json bank_group: Screener has no standalone figures for "
                                        f"{sym}, and a sum of the parts values the bank on standalone figures.")
         raw, npa_from = alone, lr.view(True)
-        group = make_group(analyst.bank_group)
+
     try:
         fin = build_bank_financials(raw, lr.kind, npa_from)
     except DataValidationError as exc:
-        if group is not None:
+        if wants_group:
             raise DataValidationError(f"{exc} (the standalone page is needed for the sum of the parts in "
                                       "bank_group; it cannot be used)") from exc
         raise
+
+    analyst = None
+    group = None
+    if raw_ai is not None:
+        hist_labels = [f"FY{y % 100:02d}" for y in fin.years]
+        fc_plain = [f"FY{(fin.years[-1] + i) % 100:02d}" for i in range(1, n_years + 1)]
+        analyst = parse_lender_inputs(raw_ai, sym, hist_labels, fc_plain,
+                                      int(cfg["bank"]["build"]["min_history_years"]), ai_path_str)
+        if analyst.bank_group:
+            group = make_group(analyst.bank_group)
     drivers = build_bank_drivers(fin, cfg, terminal_growth=analyst.terminal_growth if analyst else None)
     labels = [f"FY{(fin.years[-1] + i) % 100:02d}E" for i in range(1, n_years + 1)]
     build = None
