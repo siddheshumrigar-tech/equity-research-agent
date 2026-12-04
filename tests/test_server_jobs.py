@@ -50,13 +50,13 @@ class Gate:
         return code, "log line"
 
 
-def _wait_status(mgr, job_id, status, timeout=10):
+def _wait_status(mgr, job_id, status, timeout=10, token_id="default"):
     end = time.time() + timeout
     while time.time() < end:
-        if mgr.get(job_id).status == status:
+        if mgr.get(job_id, token_id=token_id).status == status:
             return
         time.sleep(0.01)
-    raise AssertionError(f"job did not reach {status}: {mgr.get(job_id).status}")
+    raise AssertionError(f"job did not reach {status}: {mgr.get(job_id, token_id=token_id).status}")
 
 
 @pytest.fixture()
@@ -272,6 +272,76 @@ def test_rate_limit_on_job_starts_per_token(tmp_path):
         assert c.id not in (a.id, b.id)
         assert len(mgr.jobs()) == 3
     finally:
+        mgr.shutdown()
+
+
+def test_queue_caps_per_token_and_global_and_queue_position(tmp_path):
+    block_events = {}
+    entered = {}
+    lock = threading.Lock()
+
+    def step_runner(job, cmd, env, manager):
+        with lock:
+            ev = block_events.setdefault(job.id, threading.Event())
+            st = entered.setdefault(job.id, threading.Event())
+        st.set()
+        assert ev.wait(30)
+        return 0, ""
+
+    cfg = _cfg(tmp_path / "out", max_parallel=1, max_queued_per_token=2, max_queued=3, rate_limit=4)
+    mgr = JobManager(cfg, runner=step_runner)
+    try:
+        # 1. Start running job for tok-a (max_parallel=1)
+        running, _ = mgr.start_draft("TCS", token_id="tok-a")
+        _wait_status(mgr, running.id, RUNNING, token_id="tok-a")
+        assert running.public()["queue_position"] is None
+
+        # 2. Queue 2 jobs for tok-a -> hits max_queued_per_token=2
+        q1, _ = mgr.start_draft("RELIANCE", token_id="tok-a")
+        q2, _ = mgr.start_draft("MARUTI", token_id="tok-a")
+        assert q1.status == QUEUED and q1.public()["queue_position"] == 1
+        assert q2.status == QUEUED and q2.public()["queue_position"] == 2
+
+        # 3. 3rd queued job for tok-a is rejected with queue_full without consuming the 4th rate_limit slot
+        assert len(mgr.limiter._events["tok-a"]) == 3
+        with pytest.raises(SecurityError) as exc:
+            mgr.start_draft("TATATECH", token_id="tok-a")
+        assert exc.value.code == "queue_full"
+        with pytest.raises(SecurityError) as exc:
+            mgr.start_render("TATATECH", "{}", token_id="tok-a")
+        assert exc.value.code == "queue_full"
+        assert len(mgr.limiter._events["tok-a"]) == 3  # no slot burned on queue_full
+
+        # Returning an already active job still works while the queue is full
+        same, note = mgr.start_draft("TCS", token_id="tok-a")
+        assert same.id == running.id and "already" in note
+
+        # 4. tok-b queues 1 job -> queue_position=3, hitting global max_queued=3
+        q3, _ = mgr.start_draft("TCS", token_id="tok-b")
+        assert q3.status == QUEUED and q3.public()["queue_position"] == 3
+
+        # 5. Global queue_full rejects tok-c WITHOUT consuming tok-c's rate_limit slot
+        with pytest.raises(SecurityError) as exc:
+            mgr.start_draft("TCS", token_id="tok-c")
+        assert exc.value.code == "queue_full"
+        assert len(mgr.limiter._events.get("tok-c", ())) == 0
+
+        # 6. Finish `running`: `q1` becomes RUNNING (queue_position=None), `q2` shifts to 1, `q3` shifts to 2
+        block_events[running.id].set()
+        mgr.wait(running.id, 10)
+        _wait_status(mgr, q1.id, RUNNING, token_id="tok-a")
+        assert q1.public()["queue_position"] is None
+        assert q2.public()["queue_position"] == 1
+        assert q3.public()["queue_position"] == 2
+
+        for j in (q1, q2, q3):
+            with lock:
+                block_events.setdefault(j.id, threading.Event()).set()
+        for j in (q1, q2, q3):
+            assert mgr.wait(j.id, 10).public()["queue_position"] is None
+    finally:
+        for ev in list(block_events.values()):
+            ev.set()
         mgr.shutdown()
 
 

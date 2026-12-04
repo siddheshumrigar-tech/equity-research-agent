@@ -233,6 +233,55 @@ def test_content_size_cap(tmp_path):
         service.jobs.shutdown()
 
 
+def test_validate_inputs_rate_limit_and_nonblocking_busy_guard(tmp_path):
+    import threading
+    import time
+
+    service = _service(tmp_path / "out", max_validates_per_hour=2)
+    try:
+        # 1. Per-token rate limit on validate_inputs returns rate_limited with retry_after
+        assert service.validate_inputs("TATATECH", NARRATIVE, token_id="tok-a")["ok"]
+        assert service.validate_inputs("TATATECH", NARRATIVE, token_id="tok-a")["ok"]
+        limited = service.validate_inputs("TATATECH", NARRATIVE, token_id="tok-a")
+        assert not limited["ok"] and limited["error"]["code"] == "rate_limited"
+        assert limited["error"]["retry_after"] >= 1
+        # Another token has its own validation allowance
+        assert service.validate_inputs("TATATECH", NARRATIVE, token_id="tok-b")["ok"]
+
+        # 2. Concurrent validation returns busy + retry_after=2 immediately without blocking threads
+        in_analyse = threading.Event()
+        release_analyse = threading.Event()
+        real_analyse = service._analyse
+
+        def slow_analyse(analyse_fn, sym, analyst_path):
+            in_analyse.set()
+            assert release_analyse.wait(10)
+            return real_analyse(analyse_fn, sym, analyst_path)
+
+        service._analyse = slow_analyse
+        holder_res = {}
+        t = threading.Thread(
+            target=lambda: holder_res.setdefault("r", service.validate_inputs("TATATECH", NARRATIVE, token_id="tok-c"))
+        )
+        t.start()
+        assert in_analyse.wait(5)
+        t0 = time.monotonic()
+        busy = service.validate_inputs("TATATECH", NARRATIVE, token_id="tok-d")
+        elapsed = time.monotonic() - t0
+        assert elapsed < 0.5
+        assert busy == {"ok": False, "error": {"code": "busy", "message": "Validation is currently busy; retry shortly.",
+                                               "retry_after": 2}}
+        # busy did NOT burn tok-d's validation allowance (max_validates_per_hour=2)
+        release_analyse.set()
+        t.join(10)
+        assert holder_res["r"]["ok"]
+        service._analyse = real_analyse
+        assert service.validate_inputs("TATATECH", NARRATIVE, token_id="tok-d")["ok"]
+        assert service.validate_inputs("TATATECH", NARRATIVE, token_id="tok-d")["ok"]
+    finally:
+        service.jobs.shutdown()
+
+
 # --------------------------------------------------------------------------- #
 # render, summary and files
 # --------------------------------------------------------------------------- #

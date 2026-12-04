@@ -155,7 +155,7 @@ def test_rate_limit_sliding_window_per_key():
     rl.hit("a")
     with pytest.raises(SecurityError) as exc:
         rl.hit("a")
-    assert exc.value.code == "rate_limited"
+    assert exc.value.code == "rate_limited" and exc.value.extra["retry_after"] == 60
     assert rl.retry_after("a") == pytest.approx(60)
     rl.hit("b")  # another token has its own allowance
     now[0] += 59
@@ -216,6 +216,17 @@ def test_config_from_env_and_flags(tmp_path):
     assert cfg.tokens == (TOKEN, OTHER) and cfg.allowed_hosts == ("a.example", "b.example")
     assert cfg.output_dir == (tmp_path / "o").resolve() and cfg.output_dir.is_dir() and cfg.cache_dir.is_dir()
     assert cfg.max_request_bytes == 2 * cfg.max_input_bytes + 65536
+    assert (cfg.max_validates_per_hour, cfg.max_queued_per_token, cfg.max_queued) == (120, 5, 10)
+    cfg_limits = ServerConfig.from_env({
+        **env,
+        "EQUITY_AGENT_SERVER_MAX_VALIDATES_PER_HOUR": "45",
+        "EQUITY_AGENT_SERVER_MAX_QUEUED_PER_TOKEN": "2",
+        "EQUITY_AGENT_SERVER_MAX_QUEUED": "4",
+    }).validate()
+    assert (cfg_limits.max_validates_per_hour, cfg_limits.max_queued_per_token, cfg_limits.max_queued) == (45, 2, 4)
+    for bad_kw in ({"max_validates_per_hour": 0}, {"max_queued_per_token": 0}, {"max_queued": 0}):
+        with pytest.raises(ConfigError):
+            _cfg(tmp_path, **bad_kw).validate()
     cfg_in = ServerConfig.from_env({**env, "EQUITY_AGENT_SERVER_MAX_INPUT_BYTES": "1000"}).validate()
     assert cfg_in.max_request_bytes == 2 * 1000 + 65536
     cfg_req = ServerConfig.from_env({**env, "EQUITY_AGENT_SERVER_MAX_REQUEST_BYTES": "4096"}).validate()

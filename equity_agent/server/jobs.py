@@ -86,9 +86,17 @@ class Job:
         names = cls.__dataclass_fields__  # ignore keys written by a newer version
         return cls(**{k: v for k, v in data.items() if k in names})
 
-    def public(self) -> dict:
+    def public(self, queue_position: Optional[int] = None) -> dict:
         """What a tool returns about the job."""
+        if self.status != QUEUED:
+            pos = None
+        elif queue_position is not None:
+            pos = queue_position
+        else:
+            fn = getattr(self, "_queue_position_fn", None)
+            pos = fn(self.id) if fn is not None else 1
         out = {"job_id": self.id, "kind": self.kind, "ticker": self.ticker, "status": self.status,
+               "queue_position": pos,
                "created_at": self.created_at, "started_at": self.started_at, "finished_at": self.finished_at,
                "exit_code": self.exit_code, "error": self.error, "interrupted": self.interrupted,
                "report_stage": self.report_stage}
@@ -111,6 +119,8 @@ class JobManager:
         self.cache = Path(cfg.cache_dir).resolve()
         self.out.mkdir(parents=True, exist_ok=True)
         self.limiter = limiter or RateLimiter(cfg.rate_limit, cfg.rate_window)
+        self.max_queued_per_token = int(cfg.max_queued_per_token)
+        self.max_queued = int(cfg.max_queued)
         self._runner = runner or _run_cli
         self._lock = threading.RLock()
         self._jobs: Dict[str, Job] = {}
@@ -239,6 +249,20 @@ class JobManager:
         job = self.get(job_id, token_id=token_id)
         return job.public() if job is not None else None
 
+    def queue_position(self, job_id: str) -> Optional[int]:
+        """1-based FIFO position among currently queued jobs, or None when the job is not queued."""
+        with self._lock:
+            job = self._jobs.get(str(job_id))
+            if job is None or job.status != QUEUED:
+                return None
+            pos = 0
+            for candidate in self._jobs.values():
+                if candidate.status == QUEUED:
+                    pos += 1
+                    if candidate.id == job.id:
+                        return pos
+            return None
+
     def jobs(self, token_id: Optional[str] = None) -> List[Job]:
         tid = normalise_token_id(token_id) if token_id is not None else None
         with self._lock:
@@ -291,6 +315,7 @@ class JobManager:
                 if fresh is not None:
                     return fresh, (f"A finished draft for {sym} from {fresh.finished_at} is still fresh; pass "
                                    f"refresh=true to download new data.")
+            self._check_queue(tid)
             self.limiter.hit(tid)
             self.workspace(tid).mkdir(parents=True, exist_ok=True)
             job = Job(id=uuid.uuid4().hex, kind=DRAFT, ticker=sym, refresh=bool(refresh), token_id=tid)
@@ -308,6 +333,7 @@ class JobManager:
             if running is not None:
                 return running, (f"A {running.kind} job for {sym} is already {running.status}; this render was NOT "
                                  f"started. Wait for that job, then call start_render again.")
+            self._check_queue(tid)
             self.limiter.hit(tid)
             self.workspace(tid).mkdir(parents=True, exist_ok=True)
             job = Job(id=uuid.uuid4().hex, kind=RENDER, ticker=sym, token_id=tid,
@@ -322,7 +348,23 @@ class JobManager:
         if self._closed:
             raise SecurityError("server_stopping", "The server is shutting down; no new jobs are accepted.")
 
+    def _check_queue(self, tid: str) -> None:
+        queued = [j for j in self._jobs.values() if j.status == QUEUED]
+        token_queued = sum(1 for j in queued if j.token_id == tid)
+        if token_queued >= self.max_queued_per_token:
+            raise SecurityError(
+                "queue_full",
+                f"Per-token queue limit reached ({token_queued}/{self.max_queued_per_token} queued jobs); "
+                f"wait for queued jobs to finish.",
+            )
+        if len(queued) >= self.max_queued:
+            raise SecurityError(
+                "queue_full",
+                f"Server job queue is full ({len(queued)}/{self.max_queued} queued jobs); try again shortly.",
+            )
+
     def _enqueue(self, job: Job) -> None:
+        job._queue_position_fn = self.queue_position
         self._jobs[job.id] = job
         self._save(job)
         self._pool.submit(self._work, job.id)

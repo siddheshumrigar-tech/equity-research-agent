@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import math
 import re
 import threading
 import time
@@ -21,10 +22,11 @@ from typing import Callable, Deque, Dict, Iterable, Optional, Tuple
 class SecurityError(Exception):
     """A request broke an access rule. ``code`` is the machine-readable error code returned to the caller."""
 
-    def __init__(self, code: str, message: str):
+    def __init__(self, code: str, message: str, **extra):
         super().__init__(message)
         self.code = code
         self.message = message
+        self.extra = extra
 
 
 # --------------------------------------------------------------------------- #
@@ -156,9 +158,11 @@ class TokenSet:
 class RateLimiter:
     """At most ``limit`` events per ``window`` seconds for each key (sliding window, in memory, thread-safe)."""
 
-    def __init__(self, limit: int, window: float, clock: Callable[[], float] = time.monotonic):
+    def __init__(self, limit: int, window: float, clock: Callable[[], float] = time.monotonic,
+                 label: str = "job-start"):
         self.limit = int(limit)
         self.window = float(window)
+        self.label = label
         self._clock = clock
         self._events: Dict[str, Deque[float]] = {}
         self._lock = threading.Lock()
@@ -184,6 +188,7 @@ class RateLimiter:
             if len(q) >= self.limit:
                 wait = max(0.0, self.window - (now - q[0]))
                 raise SecurityError("rate_limited",
-                                    f"job-start limit reached ({self.limit} per {self.window:.0f} s); "
-                                    f"try again in {wait:.0f} s.")
+                                    f"{self.label} limit reached ({self.limit} per {self.window:.0f} s); "
+                                    f"try again in {wait:.0f} s.",
+                                    retry_after=max(1, int(math.ceil(wait))))
             q.append(now)

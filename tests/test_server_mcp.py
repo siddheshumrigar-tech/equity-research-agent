@@ -330,6 +330,104 @@ def test_mcp_rejects_oversized_content_length_and_chunked_bodies(tmp_path):
         service.jobs.shutdown()
 
 
+def test_mcp_validate_limits_and_queue_caps(tmp_path):
+    import uvicorn
+    from equity_agent.server.jobs import JobManager
+    from equity_agent.server.service import ToolService
+
+    tok_a = "token-alpha-0123456789abcdef"
+    tok_b = "token-bravo-0123456789abcdef"
+    tok_c = "token-charlie-0123456789abcd"
+    narrative = (AGENT / "TATATECH_narrative.json").read_text(encoding="utf-8")
+
+    job_gate = threading.Event()
+    job_started = threading.Event()
+
+    def runner(job, cmd, env, manager):
+        job_started.set()
+        assert job_gate.wait(20)
+        return 0, ""
+
+    cfg = ServerConfig(tokens=(tok_a, tok_b, tok_c), output_dir=tmp_path / "out", cache_dir=FIXTURES,
+                       offline=True, max_parallel=1, max_queued_per_token=2, max_queued=3,
+                       max_validates_per_hour=1, rate_limit=10).validate()
+    service = ToolService(cfg, JobManager(cfg, runner=runner))
+    app, _ = build_app(cfg, service=service)
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    srv = uvicorn.Server(uvicorn.Config(app, log_level="warning", access_log=False))
+    thread = threading.Thread(target=lambda: srv.run(sockets=[sock]), daemon=True)
+    thread.start()
+    try:
+        end = time.time() + 20
+        while not srv.started and time.time() < end:
+            time.sleep(0.02)
+        assert srv.started
+        base = f"http://127.0.0.1:{port}"
+
+        # 1. Queue caps (per-token and global) and queue_position via MCP job_status
+        async def queue_a(session):
+            r0 = await _call(session, "start_draft", ticker="TCS")
+            for _ in range(100):
+                if (await _call(session, "job_status", job_id=r0["job"]["job_id"]))["job"]["status"] == "running":
+                    break
+                await asyncio.sleep(0.02)
+            r1 = await _call(session, "start_draft", ticker="RELIANCE")
+            r2 = await _call(session, "start_draft", ticker="MARUTI")
+            r_full = await _call(session, "start_draft", ticker="TATATECH")
+            s0 = await _call(session, "job_status", job_id=r0["job"]["job_id"])
+            s1 = await _call(session, "job_status", job_id=r1["job"]["job_id"])
+            s2 = await _call(session, "job_status", job_id=r2["job"]["job_id"])
+            return r0, r1, r2, r_full, s0, s1, s2
+
+        r0, r1, r2, r_full, s0, s1, s2 = _session(base, queue_a, token=tok_a)
+        assert s0["job"]["status"] == "running" and s0["job"]["queue_position"] is None
+        assert s1["job"]["status"] == "queued" and s1["job"]["queue_position"] == 1
+        assert s2["job"]["status"] == "queued" and s2["job"]["queue_position"] == 2
+        assert not r_full["ok"] and r_full["error"]["code"] == "queue_full"
+
+        async def queue_b(session):
+            rb = await _call(session, "start_draft", ticker="TCS")
+            sb = await _call(session, "job_status", job_id=rb["job"]["job_id"])
+            return rb, sb
+
+        rb, sb = _session(base, queue_b, token=tok_b)
+        assert sb["job"]["status"] == "queued" and sb["job"]["queue_position"] == 3
+
+        # Global queue cap (3 queued total) rejects tok_c
+        rc = _session(base, lambda s: _call(s, "start_draft", ticker="TCS"), token=tok_c)
+        assert not rc["ok"] and rc["error"]["code"] == "queue_full"
+
+        # 2. Concurrent validate_inputs returns busy + retry_after=2 over MCP without stalling job_status
+        assert service._validate_lock.acquire(blocking=False)
+        try:
+            busy = _session(base, lambda s: _call(s, "validate_inputs", ticker="TATATECH", narrative=narrative),
+                            token=tok_a)
+            assert not busy["ok"] and busy["error"]["code"] == "busy" and busy["error"]["retry_after"] == 2
+            st_check = _session(base, lambda s: _call(s, "job_status", job_id=r1["job"]["job_id"]), token=tok_a)
+            assert st_check["ok"] and st_check["job"]["queue_position"] == 1
+        finally:
+            service._validate_lock.release()
+
+        # 3. Per-token validate_inputs rate limit (max_validates_per_hour=1)
+        v1 = _session(base, lambda s: _call(s, "validate_inputs", ticker="TATATECH", narrative=narrative), token=tok_a)
+        assert v1["ok"] and v1["valid"]
+        v2 = _session(base, lambda s: _call(s, "validate_inputs", ticker="TATATECH", narrative=narrative), token=tok_a)
+        assert not v2["ok"] and v2["error"]["code"] == "rate_limited" and v2["error"]["retry_after"] >= 1
+        vb = _session(base, lambda s: _call(s, "validate_inputs", ticker="TATATECH", narrative=narrative), token=tok_b)
+        assert vb["ok"] and vb["valid"]
+
+        job_gate.set()
+        for jid in (r0["job"]["job_id"], r1["job"]["job_id"], r2["job"]["job_id"], rb["job"]["job_id"]):
+            assert service.jobs.wait(jid, 10).public()["queue_position"] is None
+    finally:
+        job_gate.set()
+        srv.should_exit = True
+        thread.join(20)
+        service.jobs.shutdown()
+
+
 def test_server_command_refuses_to_start_without_token_or_tls(monkeypatch, capsys, tmp_path):
     for var in ("EQUITY_AGENT_SERVER_TOKEN", "EQUITY_AGENT_SERVER_HOST", "EQUITY_AGENT_SERVER_BEHIND_TLS_PROXY",
                 "EQUITY_AGENT_SERVER_TLS_CERT", "EQUITY_AGENT_SERVER_TLS_KEY"):

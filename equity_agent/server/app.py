@@ -15,7 +15,7 @@ from typing import Any, Dict, List, Optional, Union
 from .. import __version__
 from .config import ENV, ENV_TOKEN, ConfigError, ServerConfig, is_loopback
 from .http import SCOPE_KEY, BearerAuth, current_token_id
-from .security import SecurityError
+from .security import SecurityError, normalise_ticker
 from .service import ToolService, fail
 
 INSTRUCTIONS = """Equity Research Agent tool server (Indian NSE stocks; educational research, not investment advice).
@@ -73,7 +73,7 @@ def build_mcp(service: ToolService, cfg: ServerConfig):
         try:
             tid = _token_id(ctx)
         except SecurityError as exc:
-            return fail(exc.code, exc.message)
+            return fail(exc.code, exc.message, **exc.extra)
         return await anyio.to_thread.run_sync(lambda: fn(*args, token_id=tid, **kwargs))
 
     @mcp.tool()
@@ -115,7 +115,18 @@ def build_mcp(service: ToolService, cfg: ServerConfig):
         rendering. Applies the same validation as the render and returns every error (each would stop the render
         with exit code 6) and the narrative lint. Uses cached data only, so a finished draft is needed. Takes a
         few seconds; use it in a loop until valid=true."""
-        return await call(ctx, service.validate_inputs, ticker, narrative, analyst_inputs)
+        try:
+            tid = _token_id(ctx)
+            normalise_ticker(ticker)
+            if service.validate_limiter.retry_after(tid) > 0:
+                service.validate_limiter.hit(tid)
+        except SecurityError as exc:
+            return fail(exc.code, exc.message, **exc.extra)
+        if service._validate_lock.locked():
+            return fail("busy", "Validation is currently busy; retry shortly.", retry_after=2)
+        return await anyio.to_thread.run_sync(
+            lambda: service.validate_inputs(ticker, narrative, analyst_inputs, token_id=tid)
+        )
 
     @mcp.tool()
     async def get_summary_and_files(ctx: Context, ticker: Optional[str] = None, job_id: Optional[str] = None,
@@ -156,6 +167,12 @@ def parse_args(argv=None) -> argparse.Namespace:
                     help=f"run the engine on cached data only (env {ENV['offline']}=1)")
     ap.add_argument("--max-request-bytes", type=int,
                     help=f"raw HTTP request-body limit in bytes (env {ENV['max_request_bytes']})")
+    ap.add_argument("--max-validates-per-hour", type=int,
+                    help=f"validate_inputs calls per hour per token (env {ENV['max_validates_per_hour']})")
+    ap.add_argument("--max-queued-per-token", type=int,
+                    help=f"maximum queued jobs per token (env {ENV['max_queued_per_token']})")
+    ap.add_argument("--max-queued", type=int,
+                    help=f"maximum queued jobs across the server (env {ENV['max_queued']})")
     return ap.parse_args(argv)
 
 
@@ -165,7 +182,10 @@ def main(argv=None) -> int:
         cfg = ServerConfig.from_env(host=args.host, port=args.port, tls_cert=args.tls_cert, tls_key=args.tls_key,
                                     behind_tls_proxy=args.behind_tls_proxy, output_dir=args.output_dir,
                                     cache_dir=args.cache_dir, offline=args.offline,
-                                    max_request_bytes=args.max_request_bytes).validate()
+                                    max_request_bytes=args.max_request_bytes,
+                                    max_validates_per_hour=args.max_validates_per_hour,
+                                    max_queued_per_token=args.max_queued_per_token,
+                                    max_queued=args.max_queued).validate()
     except ConfigError as exc:
         print(f"equity-agent-server: {exc}", file=sys.stderr)
         return 2

@@ -20,8 +20,8 @@ from urllib.parse import quote
 from .. import __version__
 from .config import ServerConfig
 from .jobs import ACTIVE, DONE, Job, JobManager, error_code
-from .security import (DEFAULT_TOKEN_ID, SecurityError, check_size, confine, normalise_ticker, normalise_token_id,
-                       token_workspace)
+from .security import (DEFAULT_TOKEN_ID, RateLimiter, SecurityError, check_size, confine, normalise_ticker,
+                       normalise_token_id, token_workspace)
 
 # Output files of one ticker: (key, file-name pattern relative to the output dir, media type)
 OUTPUT_FILES: Tuple[Tuple[str, str, str], ...] = (
@@ -79,10 +79,12 @@ def _sha256(path: Path) -> str:
 
 
 class ToolService:
-    def __init__(self, cfg: ServerConfig, jobs: Optional[JobManager] = None):
+    def __init__(self, cfg: ServerConfig, jobs: Optional[JobManager] = None,
+                 validate_limiter: Optional[RateLimiter] = None):
         self.cfg = cfg
         self.jobs = jobs or JobManager(cfg)
         self.out = Path(cfg.output_dir).resolve()
+        self.validate_limiter = validate_limiter or RateLimiter(cfg.max_validates_per_hour, 3600.0, label="validation")
         self._validate_lock = threading.Lock()  # one in-process model run at a time
 
     def workspace(self, token_id: str = DEFAULT_TOKEN_ID) -> Path:
@@ -149,7 +151,7 @@ class ToolService:
         try:
             job, note = self.jobs.start_draft(ticker, refresh=bool(refresh), token_id=token_id)
         except SecurityError as exc:
-            return fail(exc.code, exc.message)
+            return fail(exc.code, exc.message, **exc.extra)
         return {"ok": True, "started": not note, "note": note or None, "job": job.public(),
                 "next": "Poll job_status(job_id) until status is 'done', then call get_research_pack."}
 
@@ -165,7 +167,7 @@ class ToolService:
             ai_text, _ = self._content("analyst_inputs", analyst_inputs, required=False)
             job, note = self.jobs.start_render(ticker, nar_text, ai_text, token_id=token_id)
         except SecurityError as exc:
-            return fail(exc.code, exc.message)
+            return fail(exc.code, exc.message, **exc.extra)
         return {"ok": True, "started": not note, "note": note or None, "job": job.public(),
                 "next": "Poll job_status(job_id). Exit code 6 means the narrative or analyst inputs failed "
                         "validation: fix them (validate_inputs shows every error) and start the render again."}
@@ -178,7 +180,7 @@ class ToolService:
             tid = normalise_token_id(token_id)
             job = self.jobs.get(str(job_id), token_id=tid) if job_id else None
         except SecurityError as exc:
-            return fail(exc.code, exc.message)
+            return fail(exc.code, exc.message, **exc.extra)
         if job is None:
             return fail("job_not_found", f"No job with id '{str(job_id)[:64]}'.")
         return {"ok": True, "job": job.public()}
@@ -192,7 +194,7 @@ class ToolService:
             sym, job = self._resolve(ticker, job_id, token_id=tid)
             ws = self.workspace(tid)
         except SecurityError as exc:
-            return fail(exc.code, exc.message)
+            return fail(exc.code, exc.message, **exc.extra)
         not_ready = self._job_ready(job)
         if not_ready:
             return not_ready
@@ -220,8 +222,10 @@ class ToolService:
         try:
             tid = normalise_token_id(token_id)
             sym = normalise_ticker(ticker)
+            if self.validate_limiter.retry_after(tid) > 0:
+                self.validate_limiter.hit(tid)
         except SecurityError as exc:
-            return fail(exc.code, exc.message)
+            return fail(exc.code, exc.message, **exc.extra)
         nar_res = {"checked": False, "errors": [], "lint": []}
         ai_res = {"checked": False, "errors": []}
         nar_data = ai_data = ai_text = None
@@ -230,7 +234,7 @@ class ToolService:
                 text, data = self._content(name, content, required=False)
             except SecurityError as exc:
                 if exc.code == "content_too_large":
-                    return fail(exc.code, exc.message)
+                    return fail(exc.code, exc.message, **exc.extra)
                 res["checked"] = True
                 res["errors"].append(exc.message)
                 continue
@@ -243,19 +247,27 @@ class ToolService:
         if not nar_res["checked"] and not ai_res["checked"]:
             return fail("missing_content", "Pass the narrative JSON content, the analyst inputs JSON content, or both.")
 
-        from ..analyst_inputs import validate_analyst_inputs
-        from ..checks import high_flags
-        from ..errors import EquityAgentError, InputValidationError
-        from ..narrative import check_narrative
-        from ..pipeline import analyse
+        if not self._validate_lock.acquire(blocking=False):
+            return fail("busy", "Validation is currently busy; retry shortly.", retry_after=2)
+        try:
+            try:
+                self.validate_limiter.hit(tid)
+            except SecurityError as exc:
+                return fail(exc.code, exc.message, **exc.extra)
 
-        if ai_data is not None:
-            ai_res["errors"] += validate_analyst_inputs(ai_data, sym)
-        use_ai = ai_data is not None and not ai_res["errors"]
-        notes: List[str] = []
-        tmp = confine(self.jobs.jobs_dir(tid), f"validate-{uuid.uuid4().hex}.analyst_inputs.json") if use_ai else None
-        res = None
-        with self._validate_lock:
+            from ..analyst_inputs import validate_analyst_inputs
+            from ..checks import high_flags
+            from ..errors import EquityAgentError, InputValidationError
+            from ..narrative import check_narrative
+            from ..pipeline import analyse
+
+            if ai_data is not None:
+                ai_res["errors"] += validate_analyst_inputs(ai_data, sym)
+            use_ai = ai_data is not None and not ai_res["errors"]
+            notes: List[str] = []
+            tmp = (confine(self.jobs.jobs_dir(tid), f"validate-{uuid.uuid4().hex}.analyst_inputs.json")
+                   if use_ai else None)
+            res = None
             try:
                 if tmp is not None:
                     tmp.write_text(ai_text, encoding="utf-8")
@@ -289,6 +301,8 @@ class ToolService:
                 if ai_res["errors"]:
                     notes.append("The analyst inputs have errors, so the narrative was checked against the model "
                                  "WITHOUT them. Fix the analyst inputs and validate again.")
+        finally:
+            self._validate_lock.release()
         if nar_data is not None and not ai_res["checked"]:
             notes.append("No analyst inputs were passed, so the narrative was checked against the model without "
                          "any. A render uses exactly the contents passed to start_render.")
@@ -313,7 +327,7 @@ class ToolService:
             sym, job = self._resolve(ticker, job_id, token_id=tid)
             ws = self.workspace(tid)
         except SecurityError as exc:
-            return fail(exc.code, exc.message)
+            return fail(exc.code, exc.message, **exc.extra)
         not_ready = self._job_ready(job)
         if not_ready:
             return not_ready
