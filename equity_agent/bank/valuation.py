@@ -152,14 +152,20 @@ def scale_band(band: PEBand, factor: float) -> PEBand:
                   s(band.bear), s(band.bull), band.reversion, band.outlier_multiple)
 
 
+def usable_values(values: Dict[str, Optional[float]]) -> Dict[str, Optional[float]]:
+    """Only a positive value per share is a usable leg of the target: a non-positive one is left out (None)."""
+    return {m: (x if x is not None and x > 0 else None) for m, x in values.items()}
+
+
 def blend(values: Dict[str, Optional[float]], weights: Dict[str, float]):
-    """(weighted value, weights used): the configured weights renormalised over the legs that have a value."""
-    avail = {m: w for m, w in weights.items() if values.get(m) is not None and w > 0}
+    """(weighted value, weights used): the configured weights renormalised over the legs that have a positive value."""
+    clean = usable_values(values)
+    avail = {m: w for m, w in weights.items() if clean.get(m) is not None and w > 0}
     tot = sum(avail.values())
     if tot <= 0:
-        return None, {}
+        return 0.0, {}
     used = {m: w / tot for m, w in avail.items()}
-    return sum(values[m] * w for m, w in used.items()), used
+    return sum(clean[m] * w for m, w in used.items()), used
 
 
 @dataclass
@@ -251,6 +257,7 @@ class BankValuation:
     sensitivity_grid: List[List[Optional[float]]] = field(default_factory=list)  # RI value today, Ke x g
     target_grid: List[List[Optional[float]]] = field(default_factory=list)  # target on the same grid
     group: Optional[dict] = None  # sum-of-the-parts detail (adjustments, multiple factors, subsidiaries)
+    excluded_methods: Dict[str, str] = field(default_factory=dict)  # non-positive legs left out of the blend
     warnings: List[str] = field(default_factory=list)
 
     @property
@@ -272,6 +279,20 @@ class BankValuation:
     @property
     def pe_base(self) -> Optional[float]:
         return self.pe_band.base if self.pe_band else None
+
+
+def not_meaningful_lender_message(fin: BankFinancials, val: BankValuation) -> Optional[str]:
+    """Why the lender cannot be valued by these methods (no positive valuation leg, or target_price <= 0), or None.
+    ``bank.pipeline.analyse_lender`` stops the run on it with ``DataValidationError`` (exit 4)."""
+    if val.target_price > 0 and val.weights:
+        return None
+    reasons = list(val.excluded_methods.values())
+    if val.target_method == "sotp" and not val.weights:
+        reasons.append("no valuation leg of the standalone bank is positive after the sum-of-the-parts adjustments")
+    why = "; ".join(reasons) or f"the target is Rs {val.target_price:,.0f} a share"
+    return (f"{fin.name} ({fin.symbol}) cannot be valued by these methods (residual income, price to book, "
+            f"P/E on forward earnings): {why}. No target or rating is given; a loss-making or capital-impaired "
+            "lender needs sourced analyst inputs (a bank_build path to positive returns) or a different method.")
 
 
 def scenario_ke(ke_base: float, g: float, scenario: str, cfg: dict):
@@ -371,22 +392,41 @@ def compute_bank_valuation(fin: BankFinancials, drivers: BankDrivers, forecast: 
         r = residual_income(book, profit, drivers.value("asset_growth", s, n - 1), ke_s, g_s, share, n_fade)
         ri_fy0 = r.equity_value / shares
         ri_now = ri_fy0 * roll ** (1 - wgt)
+        ri_12m = ri_now * roll
         bvps12 = ntm(book[1], book[2], wgt) / shares
         eps = ntm(profit[0], profit[1], wgt) / shares
-        pb_v = pb_mults[s] * bvps12 if pb_mults[s] is not None and bvps12 > 0 else None
-        pe_v = pe_mults[s] * eps if pe_mults[s] is not None and eps > 0 else None
-        vals = {"residual_income": ri_now * roll, "pb": pb_v, "pe": pe_v}
+        pb_m, pe_m = pb_mults[s], pe_mults[s]
+        pb_v = pb_m * bvps12 if pb_m is not None and pb_m > 0 and bvps12 > 0 else None
+        pe_v = pe_m * eps if pe_m is not None and pe_m > 0 and eps > 0 else None
+        vals = usable_values({"residual_income": ri_12m, "pb": pb_v, "pe": pe_v})
         core, used = blend(vals, weights_cfg)
-        return {"ke": ke_s, "g": g_s, "share": share, "ri": r, "ri_fy0": ri_fy0, "ri_now": ri_now, "bvps12": bvps12,
-                "eps": eps, "values": vals, "core": core, "used": used, "target": core + subs_ps,
+        tgt = max(0.0, core + subs_ps) if used else 0.0
+        return {"ke": ke_s, "g": g_s, "share": share, "ri": r, "ri_fy0": ri_fy0, "ri_now": ri_now, "ri_12m": ri_12m,
+                "bvps12": bvps12, "eps": eps, "values": vals, "core": core, "used": used, "target": tgt,
                 "removed": removed, "book": book, "profit": profit}
 
     a = legs(forecast, scen)
     r = a["ri"]
-    if a["values"]["pb"] is None:
+    excluded: Dict[str, str] = {}
+    if a["values"]["residual_income"] is None:
+        excluded["residual_income"] = (f"the residual-income value is not positive "
+                                       f"(Rs {a['ri_12m']:,.0f} a share in 12 months)")
+    if a["values"]["pb"] is None and (pb_mults[scen] is not None or a["bvps12"] <= 0):
+        if a["bvps12"] <= 0:
+            excluded["pb"] = f"book value per share in 12 months is not positive (Rs {a['bvps12']:,.2f})"
+        elif pb_mults[scen] is not None and pb_mults[scen] <= 0:
+            excluded["pb"] = f"the price-to-book multiple is not positive ({pb_mults[scen]:.2f}x)"
+    if a["values"]["pe"] is None and (pe_mults[scen] is not None or a["eps"] <= 0):
+        if a["eps"] <= 0:
+            excluded["pe"] = f"next-twelve-months EPS is not positive (Rs {a['eps']:,.2f})"
+        elif pe_mults[scen] is not None and pe_mults[scen] <= 0:
+            excluded["pe"] = f"the P/E multiple is not positive ({pe_mults[scen]:.1f}x)"
+    for m, why in excluded.items():
+        warnings.append(f"{LEG_LABELS[m]} left out of the target: {why}; its weight moved to the other methods.")
+    if a["values"]["pb"] is None and "pb" not in excluded:
         warnings.append("Price-to-book value unavailable (no price history or book value); weight moved to the "
                         "other methods.")
-    if a["values"]["pe"] is None:
+    if a["values"]["pe"] is None and "pe" not in excluded:
         warnings.append("P/E value unavailable (no P/E history or negative forward EPS); weight moved to the other "
                         "methods.")
     if r.equity_value <= 0:
@@ -439,7 +479,7 @@ def compute_bank_valuation(fin: BankFinancials, drivers: BankDrivers, forecast: 
             scen_vals[s] = BankScenarioValue(
                 scenario=s, asset_growth=drivers.value("asset_growth", s), nii_ratio=drivers.value("nii_ratio", s),
                 expense_ratio=drivers.value("expense_ratio", s), ke=x["ke"], terminal_growth=x["g"],
-                excess_return_share=x["ri"].share, ri_value=x["ri_now"], ri_value_12m=x["values"]["residual_income"],
+                excess_return_share=x["ri"].share, ri_value=x["ri_now"], ri_value_12m=x["ri_12m"],
                 pb_multiple=pb_mults[s], pb_value=x["values"]["pb"], pe_multiple=pe_mults[s],
                 pe_value=x["values"]["pe"], subsidiaries_value=subs_ps, target=x["target"],
                 expected_total_return=x["target"] / fin.price - 1 + dy, probability=probs.get(s, 0.0),
@@ -459,8 +499,8 @@ def compute_bank_valuation(fin: BankFinancials, drivers: BankDrivers, forecast: 
                 rr = residual_income(a["book"], a["profit"], g5, k, gg, share, n_fade)
                 v_now = rr.equity_value / shares * roll ** (1 - wgt)
                 row.append(v_now)
-                t, _ = blend(dict(a["values"], residual_income=v_now * roll), weights_cfg)
-                trow.append(t + subs_ps)
+                t, t_used = blend(dict(a["values"], residual_income=v_now * roll), weights_cfg)
+                trow.append((t + subs_ps) if t_used else None)
             grid.append(row), tgrid.append(trow)
 
     return BankValuation(
@@ -468,14 +508,19 @@ def compute_bank_valuation(fin: BankFinancials, drivers: BankDrivers, forecast: 
         beta_source=beta_source, ke=a["ke"], ke_base=ke_base, terminal_growth=a["g"],
         years=list(forecast.years) + [forecast.years[-1] + k for k in range(1, n_fade + 1)], ri=r, shares_cr=shares,
         ntm_weight=wgt, roll_rate=ke_base - dy, ri_value_fy0=a["ri_fy0"], ri_value=a["ri_now"],
-        ri_value_12m=a["values"]["residual_income"], dividend_yield=dy, pb_history=pb_hist, pb_band=pb_b,
+        ri_value_12m=a["ri_12m"], dividend_yield=dy, pb_history=pb_hist, pb_band=pb_b,
         pb_source=pb_source, book_date=b_date, book_current_cr=book_now, bvps_current=book_now / shares,
         bvps_12m=a["bvps12"], pb_value=a["values"]["pb"],
-        pb_low=pb_b.bear * a["bvps12"] if a["values"]["pb"] is not None else None,
-        pb_high=pb_b.bull * a["bvps12"] if a["values"]["pb"] is not None else None, peer_check=peer_check,
+        pb_low=(pb_b.bear * a["bvps12"] if a["values"]["pb"] is not None and pb_b.bear is not None and pb_b.bear > 0
+                else None),
+        pb_high=(pb_b.bull * a["bvps12"] if a["values"]["pb"] is not None and pb_b.bull is not None and pb_b.bull > 0
+                 else None), peer_check=peer_check,
         pe_history=pe_hist, pe_band=pe_b, pe_source=pe_source, pe_current_source=pe_cur_src, ntm_eps=a["eps"],
-        pe_value=a["values"]["pe"], pe_low=pe_b.bear * a["eps"] if a["values"]["pe"] is not None else None,
-        pe_high=pe_b.bull * a["eps"] if a["values"]["pe"] is not None else None, method_values=a["values"],
+        pe_value=a["values"]["pe"],
+        pe_low=(pe_b.bear * a["eps"] if a["values"]["pe"] is not None and pe_b.bear is not None and pe_b.bear > 0
+                else None),
+        pe_high=(pe_b.bull * a["eps"] if a["values"]["pe"] is not None and pe_b.bull is not None and pe_b.bull > 0
+                 else None), method_values=a["values"],
         weights_config=weights_cfg, weights=a["used"], core_value=a["core"], subsidiaries_value=subs_ps,
         target_method="sotp" if group is not None else "blend", target_price=target, price=fin.price, upside=upside,
         expected_total_return=etr, rating=rating_for(etr, cfg), valuation_date=vdate.isoformat(),
@@ -483,4 +528,4 @@ def compute_bank_valuation(fin: BankFinancials, drivers: BankDrivers, forecast: 
         sensitivity_grid=grid, target_grid=tgrid,
         group=(dict(group_detail, profit_removed_cr=a["removed"], net_worth_core_cr=a["book"],
                     profit_core_cr=a["profit"]) if group_detail is not None else None),
-        warnings=warnings)
+        excluded_methods=excluded, warnings=warnings)

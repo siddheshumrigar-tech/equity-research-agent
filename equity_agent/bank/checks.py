@@ -189,6 +189,13 @@ def _anchor_vs_recent(an, bc: dict) -> Optional[Flag]:
     return Flag("ANCHOR_VS_RECENT", sev, msg, metric)
 
 
+_LENDER_METHOD_NAMES = {
+    "residual_income": "The residual-income value",
+    "pb": "The price-to-book value",
+    "pe": "The P/E value",
+}
+
+
 def run_bank_checks(fin, drivers, forecast, val, md, cfg: Optional[dict] = None, peers=None, snapshot=None,
                     analyst=None, detection=None, valuation_date: Optional[date] = None) -> List[Flag]:
     """Model flags, then the company flags. ``detection``: ``bank.build.GroupDetection``."""
@@ -237,6 +244,13 @@ def run_bank_checks(fin, drivers, forecast, val, md, cfg: Optional[dict] = None,
                           "uses the 75th percentile of the company's own 10 years. A sourced bank build (advances, "
                           "NIM, cost to income, credit cost) replaces it.", None))
     add(_anchor_vs_recent(drivers.bank_anchors, bc))
+    for method, why in (getattr(val, "excluded_methods", None) or {}).items():
+        # residual income is the intrinsic leg (high: the target then rests on multiples alone); multiples are medium
+        flags.append(Flag("METHOD_NOT_MEANINGFUL", HIGH if method == "residual_income" else MEDIUM,
+                          f"{_LENDER_METHOD_NAMES.get(method, method)} is left out of the target because {why}; its "
+                          "weight is spread over the methods that remain"
+                          + (", so the target rests on multiples of near-term book value and earnings alone."
+                             if method == "residual_income" else "."), None))
     pc = val.peer_check
     if pc is None or pc.get("roe_adjusted_peer_pb") is None:
         flags.append(Flag("LENDER_PEERS_MISSING", LOW, "No peer price-to-book and ROE available; the price-to-book "

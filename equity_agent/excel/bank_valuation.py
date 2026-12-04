@@ -320,10 +320,14 @@ def write_bank_valuation_summary(wb, ctx: BankCtx):
     r += 1
     _head_row(ws, r, ["Method", "Value (₹)", "Weight (input)", "Weight used", "Contribution"], pal)
     r += 1
+    ri12_ref = ri_cell("v_12m", "B")
+    pb_ref, pe_ref = f"C{R['pb_value']}", f"C{R['pe_value']}"
     methods = [("ri", "Residual income, rolled forward 12 months (Residual Income sheet)",
-                f"={ri_cell('v_12m', 'B')}", D["w_ri"]),
-               ("pb", "Price to book vs own history", f"=C{R['pb_value']}", D["w_pb"]),
-               ("pe", "P/E vs own history", f"=C{R['pe_value']}", D["w_pe"])]
+                f'=IF({ri12_ref}>0,{ri12_ref},"n/a")', D["w_ri"]),
+               ("pb", "Price to book vs own history",
+                f'=IF(AND(ISNUMBER({pb_ref}),{pb_ref}>0),{pb_ref},"n/a")', D["w_pb"]),
+               ("pe", "P/E vs own history",
+                f'=IF(AND(ISNUMBER({pe_ref}),{pe_ref}>0),{pe_ref},"n/a")', D["w_pe"])]
     mrows = {}
     for key, lab, f, wref in methods:
         mrows[key] = r
@@ -331,14 +335,17 @@ def write_bank_valuation_summary(wb, ctx: BankCtx):
         _put(ws, r, 2, f, F_RS)
         _put(ws, r, 3, f"={wref}", '0%')
         r += 1
-    avail = "+".join(f"IF(ISNUMBER(B{mrows[k]}),C{mrows[k]},0)" for k in mrows)
+    avail = "+".join(f"IF(AND(ISNUMBER(B{mrows[k]}),B{mrows[k]}>0),C{mrows[k]},0)" for k in mrows)
     for key, rr in mrows.items():
-        _put(ws, rr, 4, f"=IF(ISNUMBER(B{rr}),C{rr}/({avail}),0)", '0%')
-        _put(ws, rr, 5, f"=IF(ISNUMBER(B{rr}),B{rr}*D{rr},0)", F_RS)
+        _put(ws, rr, 4, f"=IF(AND(ISNUMBER(B{rr}),B{rr}>0,({avail})>0),C{rr}/({avail}),0)", '0%')
+        _put(ws, rr, 5, f"=IF(AND(ISNUMBER(B{rr}),B{rr}>0),B{rr}*D{rr},0)", F_RS)
         R[f"m_{key}"] = rr
     R["blend"] = r
     ws.cell(r, 1, "Weighted value of the legs (₹)" + (": the bank alone" if grouped else "")).font = Font(bold=True)
     _put(ws, r, 5, f"=SUM(E{mrows['ri']}:E{mrows['pe']})", F_RS, bold=True)
+    ws.cell(r, 9, "A method whose value is not positive (negative residual-income equity value, non-positive "
+                  "12-month book value or NTM EPS) shows n/a and is left out; its weight goes to the others").font = \
+        Font(size=9, color=GREY)
     r += 1
     R["subs"] = r
     ws.cell(r, 1, "Subsidiaries per share (₹), sum of the parts (section 0)" if grouped
@@ -346,8 +353,13 @@ def write_bank_valuation_summary(wb, ctx: BankCtx):
     _put(ws, r, 5, f"=C{R['grp_ps']}" if grouped else 0, F_RS)
     r += 2
     scen = SCEN_ROWS
+    w_sum = f"SUM(D{mrows['ri']}:D{mrows['pe']})"
     final = [
-        ("target", "TARGET PRICE, 12 months (₹)", f"=E{R['blend']}+E{R['subs']}", F_RS),
+        ("target", "TARGET PRICE, 12 months (₹)",
+         f"=IF({w_sum}>0,MAX(0,E{{blend}}+E{{subs}}),0)", F_RS),
+        ("target_guard", "Target guard: 1 = the target is not positive (no usable method): the lender cannot be "
+                         "valued by these methods, no rating",
+         f"=IF(AND(ISNUMBER(C{{target}}),C{{target}}>0,{w_sum}>0),0,1)", '0'),
         ("price", "Current price (₹)", f"={D['price']}", F_RS),
         ("upside", "Upside / (downside)", "=C{target}/C{price}-1", F_RET),
         ("div_yield", "Dividend yield", f"={D['div_yield']}", F_PCT2),
@@ -363,7 +375,8 @@ def write_bank_valuation_summary(wb, ctx: BankCtx):
         _label(ws, R[key], 1, lab).font = Font(bold=key in ("target", "rating", "etr"))
         if f is not None:
             _put(ws, R[key], 3, f.format(**R) if "{" in f else f, fmt, bold=key in ("target", "etr"))
-    _put(ws, R["rating"], 3, _rating_formula(f"C{R['etr']}", cfg, D), None, bold=True)
+    _put(ws, R["rating"], 3, f'=IF(C{R["target_guard"]}=1,"NOT RATED",'
+                             + _rating_formula(f"C{R['etr']}", cfg, D)[1:] + ")", None, bold=True)
     for key in ("target", "rating"):
         ws.cell(R[key], 3).fill = _fill(pal.light)
         ws.cell(R[key], 1).fill = _fill(pal.light)
@@ -422,8 +435,8 @@ def _value_rows(ws, R: Dict[str, int], r: int, items, pfx: str, per_share: str) 
         if f is not None:
             _put(ws, r, 3, f, fmt)
         r += 1
-    ok = f'AND(ISNUMBER(C{R[f"{pfx}_base_used"]}),C{R[per_share]}>0)'
     for key, m in ((f"{pfx}_value", f"{pfx}_active"), (f"{pfx}_low", f"{pfx}_bear_used"),
                    (f"{pfx}_high", f"{pfx}_bull_used")):
+        ok = f'AND(ISNUMBER(C{R[f"{pfx}_base_used"]}),ISNUMBER(C{R[m]}),C{R[m]}>0,C{R[per_share]}>0)'
         _put(ws, R[key], 3, f'=IF({ok},C{R[m]}*C{R[per_share]},"n/a")', F_RS, bold=key == f"{pfx}_value")
     return r

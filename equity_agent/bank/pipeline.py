@@ -31,7 +31,7 @@ from .drivers import BankDrivers, build_bank_drivers, history_ratios
 from .financials import BankFinancials, build_bank_financials
 from .forecast import BankForecast, run_bank_forecast
 from .peers import LenderPeerSet, get_lender_peers
-from .valuation import LEG_LABELS, BankValuation, compute_bank_valuation
+from .valuation import LEG_LABELS, BankValuation, compute_bank_valuation, not_meaningful_lender_message
 
 
 @dataclass
@@ -140,6 +140,9 @@ def analyse_lender(symbol: str, cache_dir: str | Path = "cache", offline: bool =
                                               "left out."]
     val = compute_bank_valuation(fin, drivers, forecast, md, cfg, peers=peers, group=group,
                                  terminal_growth=analyst.terminal_growth if analyst else None)
+    no_value = not_meaningful_lender_message(fin, val)
+    if no_value:
+        raise DataValidationError(no_value)
     tech = (compute_technicals(snap.dates, snap.closes, md.index_close, price=snap.price, price_date=snap.price_date,
                                high_52=snap.high_52, low_52=snap.low_52) if snap.closes else None)
     flags = run_bank_checks(fin, drivers, forecast, val, md, cfg, peers=peers, snapshot=snap, analyst=analyst,
@@ -314,6 +317,7 @@ def lender_summary_dict(res: LenderResult) -> dict:
             "target_method": v.target_method,
             "weights": {k: round(w, 4) for k, w in v.weights.items()},
             "weights_config": dict(v.weights_config),
+            "excluded_methods": dict(v.excluded_methods),
             "target_price": round(v.target_price, 2),
             "upside": round(v.upside, 4),
             "dividend_yield": round(v.dividend_yield, 4),
@@ -612,7 +616,8 @@ def build_lender_pack(res: LenderResult) -> dict:
             "pe": {**(_band(v.pe_band) or {}), "source": v.pe_source, "current_source": v.pe_current_source,
                    "ntm_eps": v.ntm_eps, "value": v.pe_value, "low": v.pe_low, "high": v.pe_high},
             "method_labels": LEG_LABELS, "method_values": v.method_values, "weights_config": v.weights_config,
-            "weights": v.weights, "core_value": v.core_value, "subsidiaries_value": v.subsidiaries_value,
+            "weights": v.weights, "excluded_methods": v.excluded_methods, "core_value": v.core_value,
+            "subsidiaries_value": v.subsidiaries_value,
             "target": v.target_price, "rating": v.rating,
             "scenarios": {s: sv.__dict__ for s, sv in v.scenarios.items()},
             "probability_weighted_value": v.prob_weighted_value,
