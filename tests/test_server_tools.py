@@ -1,0 +1,318 @@
+"""The six tools as plain functions (``ToolService``), offline against the fixtures: start, status, research pack,
+validate-only, summary and files. The ``mcp`` package is not needed."""
+import base64
+import hashlib
+import json
+from pathlib import Path
+
+import pytest
+
+from equity_agent.server.config import ServerConfig
+from equity_agent.server.service import ToolService, output_files
+
+ROOT = Path(__file__).resolve().parents[1]
+FIXTURES = ROOT / "tests" / "fixtures" / "screener"
+AGENT = ROOT / "tests" / "fixtures" / "agent"
+TOKEN = "test-token-0123456789abcdef"
+NARRATIVE = (AGENT / "TATATECH_narrative.json").read_text(encoding="utf-8")
+ANALYST = (AGENT / "TATATECH_analyst_inputs.json").read_text(encoding="utf-8")
+
+
+def _service(out, **kw):
+    kw.setdefault("rate_limit", 100)
+    cfg = ServerConfig(tokens=(TOKEN,), output_dir=out, cache_dir=FIXTURES, offline=True, **kw).validate()
+    return ToolService(cfg)
+
+
+@pytest.fixture(scope="module")
+def svc(tmp_path_factory):
+    service = _service(tmp_path_factory.mktemp("server_tools") / "out")
+    yield service
+    service.jobs.shutdown()
+
+
+@pytest.fixture(scope="module")
+def draft(svc):
+    """A finished TATATECH draft, started through the tool."""
+    r = svc.start_draft("tatatech.ns", token_id="tok-test")
+    assert r["ok"] and r["started"] and r["job"]["status"] in ("queued", "running") and r["job"]["exit_code"] is None
+    job = svc.jobs.wait(r["job"]["job_id"], 300)
+    assert job.status == "done", job.log_tail
+    return r["job"]["job_id"]
+
+
+# --------------------------------------------------------------------------- #
+# start + status
+# --------------------------------------------------------------------------- #
+def test_job_status(svc, draft):
+    r = svc.job_status(draft)
+    assert r["ok"] and r["job"] == {**r["job"], "job_id": draft, "kind": "draft", "ticker": "TATATECH",
+                                    "status": "done", "exit_code": 0, "error": None, "interrupted": False,
+                                    "report_stage": "draft"}
+    json.dumps(r)  # every tool result is JSON
+    for bad in ("nope", "", None, "../x"):
+        r = svc.job_status(bad)
+        assert not r["ok"] and r["error"]["code"] == "job_not_found"
+
+
+def test_start_draft_returns_the_fresh_draft(svc, draft):
+    r = svc.start_draft("TATATECH")
+    assert r["ok"] and r["started"] is False and r["job"]["job_id"] == draft and "fresh" in r["note"]
+
+
+@pytest.mark.parametrize("ticker", ["../../etc/passwd", "A/B", "", "--render", None, "X" * 21])
+def test_bad_ticker_is_refused_by_every_tool(svc, ticker):
+    for call in (lambda: svc.start_draft(ticker), lambda: svc.start_render(ticker, NARRATIVE),
+                 lambda: svc.validate_inputs(ticker, NARRATIVE), ):
+        r = call()
+        assert not r["ok"] and r["error"]["code"] == "invalid_ticker"
+    for call in (lambda: svc.get_research_pack(ticker), lambda: svc.get_summary_and_files(ticker)):
+        r = call()
+        assert not r["ok"] and r["error"]["code"] in ("invalid_ticker", "missing_argument")
+    assert not any(j.ticker != "TATATECH" and j.ticker != "HDFCBANK" for j in svc.jobs.jobs())
+
+
+def test_failed_job_reports_exit_code_and_error(svc):
+    r = svc.start_draft("HDFCBANK")
+    svc.jobs.wait(r["job"]["job_id"], 300)
+    job = svc.job_status(r["job"]["job_id"])["job"]
+    assert job["status"] == "failed" and job["exit_code"] == 3
+    assert job["error"]["code"] == "company_type_not_supported" and job["error"]["exit_code"] == 3
+    pack = svc.get_research_pack(job_id=r["job"]["job_id"])
+    assert not pack["ok"] and pack["error"]["code"] == "company_type_not_supported"
+
+
+def test_rate_limit_through_the_tool(tmp_path):
+    service = _service(tmp_path / "out", rate_limit=1)
+    try:
+        assert service.start_draft("HDFCBANK", token_id="tok-a")["ok"]
+        r = service.start_draft("TCS", token_id="tok-a")
+        assert not r["ok"] and r["error"]["code"] == "rate_limited"
+        r = service.start_render("TCS", NARRATIVE, token_id="tok-a")
+        assert not r["ok"] and r["error"]["code"] == "rate_limited"
+    finally:
+        service.jobs.shutdown()
+
+
+# --------------------------------------------------------------------------- #
+# research pack
+# --------------------------------------------------------------------------- #
+def test_research_pack_by_ticker_and_by_job(svc, draft):
+    on_disk = json.loads((svc.out / "TATATECH_research_pack.json").read_text(encoding="utf-8"))
+    for r in (svc.get_research_pack("tatatech"), svc.get_research_pack(job_id=draft),
+              svc.get_research_pack("TATATECH", draft)):
+        assert r["ok"] and r["ticker"] == "TATATECH" and r["research_pack"] == on_disk
+        assert r["job"]["job_id"] == draft
+    pack = on_disk
+    for key in ("flags_to_answer", "tokens", "narrative_schema", "analyst_inputs_schema"):
+        assert key in pack, key
+
+
+def test_research_pack_errors(svc, draft):
+    assert svc.get_research_pack("TCS")["error"]["code"] == "not_found"  # no draft yet
+    assert svc.get_research_pack()["error"]["code"] == "missing_argument"
+    assert svc.get_research_pack(job_id="nope")["error"]["code"] == "job_not_found"
+    assert svc.get_research_pack("TCS", draft)["error"]["code"] == "job_ticker_mismatch"
+
+
+# --------------------------------------------------------------------------- #
+# validate only
+# --------------------------------------------------------------------------- #
+def _outputs(svc):
+    return {p.name: (p.stat().st_mtime_ns, p.stat().st_size) for p in svc.out.iterdir() if p.is_file()}
+
+
+def test_validate_valid_inputs_without_rendering(svc, draft):
+    before = _outputs(svc)
+    jobs_before = len(svc.jobs.jobs())
+    r = svc.validate_inputs("TATATECH", NARRATIVE, ANALYST)
+    assert r["ok"] and r["valid"] and r["would_render"]
+    assert r["narrative"] == {"checked": True, "errors": [], "lint": r["narrative"]["lint"]}
+    assert any("450" in line for line in r["narrative"]["lint"])  # the fixture's uncited figure
+    assert r["analyst_inputs"] == {"checked": True, "errors": []}
+    assert "DCF_RELATIVE_DIVERGENCE" in r["high_flags_to_answer"]
+    assert _outputs(svc) == before and len(svc.jobs.jobs()) == jobs_before  # nothing rendered, nothing written
+    assert not list(svc.jobs.dir.glob("validate-*"))
+    # structured arguments (objects instead of JSON strings) are accepted too
+    r2 = svc.validate_inputs("tatatech", json.loads(NARRATIVE), json.loads(ANALYST))
+    assert r2["valid"] and r2["narrative"]["lint"] == r["narrative"]["lint"]
+
+
+def test_validate_matches_the_render_checks(svc, draft):
+    """Same errors and lint as the engine's own loaders (what --render runs)."""
+    from equity_agent.checks import high_flags
+    from equity_agent.narrative import load_narrative
+    from equity_agent.pipeline import analyse
+
+    res = analyse("TATATECH", cache_dir=FIXTURES, offline=True, analyst_inputs_path=AGENT / "TATATECH_analyst_inputs.json")
+    nar = load_narrative(AGENT / "TATATECH_narrative.json", res, [f.code for f in high_flags(res.flags)])
+    r = svc.validate_inputs("TATATECH", NARRATIVE, ANALYST)
+    assert r["narrative"]["lint"] == nar.lint
+    assert r["high_flags_to_answer"] == [f.code for f in high_flags(res.flags)]
+
+
+def test_validate_invalid_narrative_lists_every_error(svc, draft):
+    nar = json.loads(NARRATIVE)
+    nar["headline"] = ""
+    nar["thesis_points"] = []
+    nar["flag_responses"] = {}
+    r = svc.validate_inputs("TATATECH", nar, ANALYST)
+    assert r["ok"] and r["valid"] is False and r["would_render"] is False
+    errs = r["narrative"]["errors"]
+    assert any("headline is required" in e for e in errs) and any("thesis_points" in e for e in errs)
+    assert any("DCF_RELATIVE_DIVERGENCE" in e for e in errs)  # unanswered high flag
+    assert len(errs) >= 3 and r["analyst_inputs"]["errors"] == []
+    # the render fails on the same content with exit code 6 and the same errors
+    job = svc.start_render("TATATECH", nar, ANALYST)["job"]
+    done = svc.jobs.wait(job["job_id"], 300)
+    assert done.exit_code == 6
+    for e in errs:
+        assert e in done.error["message"]
+
+
+def test_validate_wrong_symbol_and_bad_json(svc, draft):
+    nar = json.loads(NARRATIVE)
+    nar["symbol"] = "TCS"
+    r = svc.validate_inputs("TATATECH", nar)
+    assert not r["valid"] and any("does not match" in e for e in r["narrative"]["errors"])
+    assert r["notes"] and "without" in r["notes"][0]
+    r = svc.validate_inputs("TATATECH", "{not json")
+    assert r["ok"] and not r["valid"] and "not valid JSON" in r["narrative"]["errors"][0]
+    r = svc.validate_inputs("TATATECH", "[1, 2]")
+    assert not r["valid"] and "JSON object" in r["narrative"]["errors"][0]
+    r = svc.validate_inputs("TATATECH", str(AGENT / "TATATECH_narrative.json"))  # a path is not content
+    assert not r["valid"] and "not a file path" in r["narrative"]["errors"][0]
+    assert svc.validate_inputs("TATATECH")["error"]["code"] == "missing_content"
+
+
+def test_validate_invalid_analyst_inputs(svc, draft):
+    ai = json.loads(ANALYST)
+    ai["driver_overrides"] = [{"driver": "sales_growth", "years": {"FY27": 0.11}, "rationale": "no source"}]
+    r = svc.validate_inputs("TATATECH", NARRATIVE, ai)
+    assert r["ok"] and r["valid"] is False and r["analyst_inputs"]["errors"]
+    assert any("source" in e for e in r["analyst_inputs"]["errors"])
+    assert r["narrative"]["checked"] and any("WITHOUT" in n for n in r["notes"])
+    only = svc.validate_inputs("TATATECH", analyst_inputs=ANALYST)
+    assert only["valid"] and only["would_render"] is False and only["narrative"]["checked"] is False
+    # inputs that are well-formed but do not fit the model (a year outside the forecast) are errors too
+    ai = json.loads(ANALYST)
+    ai["driver_overrides"] = [{"driver": "sales_growth", "years": {"FY99": 0.11}, "rationale": "x",
+                               "source": {"type": "concall", "title": "Call", "url": "https://example.com",
+                                          "date": "2025-01-01"}}]
+    r = svc.validate_inputs("TATATECH", NARRATIVE, ai)
+    assert r["valid"] is False and r["analyst_inputs"]["errors"]
+
+
+def test_validate_needs_a_draft_and_never_uses_the_network(tmp_path):
+    cache = tmp_path / "empty_cache"
+    cfg = ServerConfig(tokens=(TOKEN,), output_dir=tmp_path / "out", cache_dir=cache, offline=False).validate()
+    service = ToolService(cfg)
+    try:
+        r = service.validate_inputs("TATATECH", NARRATIVE)  # offline is forced for this tool
+        assert not r["ok"] and r["error"]["code"] == "draft_required" and "start_draft" in r["error"]["message"]
+    finally:
+        service.jobs.shutdown()
+
+
+def test_content_size_cap(tmp_path):
+    service = _service(tmp_path / "out", max_input_bytes=2000)
+    try:
+        big = json.dumps({"symbol": "TATATECH", "pad": "x" * 3000})
+        for r in (service.validate_inputs("TATATECH", big), service.validate_inputs("TATATECH", NARRATIVE[:1500], big),
+                  service.start_render("TATATECH", big), service.start_render("TATATECH", "{}", big),
+                  service.start_render("TATATECH", json.loads(big))):
+            assert not r["ok"] and r["error"]["code"] == "content_too_large"
+        assert service.start_render("TATATECH", "")["error"]["code"] == "missing_content"
+        assert service.start_render("TATATECH", "/etc/passwd")["error"]["code"] == "invalid_json"
+        assert service.jobs.jobs() == []
+    finally:
+        service.jobs.shutdown()
+
+
+# --------------------------------------------------------------------------- #
+# render, summary and files
+# --------------------------------------------------------------------------- #
+@pytest.fixture(scope="module")
+def render(svc, draft):
+    r = svc.start_render("TATATECH", NARRATIVE, ANALYST, token_id="tok-test")
+    assert r["ok"] and r["started"]
+    job = svc.jobs.wait(r["job"]["job_id"], 300)
+    assert job.status == "done", job.log_tail
+    return r["job"]["job_id"]
+
+
+def test_summary_and_files(svc, render):
+    r = svc.get_summary_and_files(job_id=render)
+    assert r["ok"] and r["ticker"] == "TATATECH" and r["job"]["job_id"] == render
+    s = r["summary"]
+    assert s["status"] == "ok" and s["report_stage"] == "final" and s["valuation"]["rating"]
+    assert s == {**json.loads((svc.out / "TATATECH_summary.json").read_text(encoding="utf-8")),
+                 "files": s["files"], "analyst_inputs": s["analyst_inputs"]}
+    assert s["files"]["excel"] == "TATATECH_Financial_Model.xlsx"  # names, not server paths
+    assert s["analyst_inputs"] == "TATATECH_analyst_inputs.json"
+    assert str(svc.out) not in json.dumps(r)
+    files = {f["key"]: f for f in r["files"]}
+    assert {"excel", "pdf", "summary", "research_pack", "narrative", "analyst_inputs"} <= set(files)
+    for f in files.values():
+        path = svc.out / f["name"]
+        assert f["bytes"] == path.stat().st_size and f["sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
+        assert f["download_path"] == f"/files/TATATECH/{f['key']}"
+    assert "contents" not in r
+    by_ticker = svc.get_summary_and_files("tatatech")
+    assert by_ticker["summary"] == s and by_ticker["files"] == r["files"]
+
+
+def test_file_content_on_request_with_a_size_cap(svc, render):
+    r = svc.get_summary_and_files("TATATECH", include_content=["pdf", "TATATECH_Financial_Model.xlsx", "nope",
+                                                               "../secret", "/etc/passwd"])
+    pdf, xlsx, nope, escape, absolute = r["contents"]
+    data = base64.b64decode(pdf["content_base64"])
+    assert pdf["ok"] and data.startswith(b"%PDF") and hashlib.sha256(data).hexdigest() == pdf["sha256"]
+    assert data == (svc.out / "TATATECH_Equity_Research_Report.pdf").read_bytes()
+    assert xlsx["ok"] and base64.b64decode(xlsx["content_base64"]).startswith(b"PK")
+    for bad in (nope, escape, absolute):
+        assert not bad["ok"] and bad["error"]["code"] == "not_found" and "content_base64" not in bad
+    old = svc.cfg.max_file_bytes
+    svc.cfg.max_file_bytes = 1000
+    try:
+        capped = svc.get_summary_and_files("TATATECH", include_content=["pdf"])["contents"][0]
+    finally:
+        svc.cfg.max_file_bytes = old
+    assert not capped["ok"] and capped["error"]["code"] == "file_too_large" and "content_base64" not in capped
+
+
+def test_summary_errors(svc, draft):
+    assert svc.get_summary_and_files("TCS")["error"]["code"] == "not_found"
+    assert svc.get_summary_and_files()["error"]["code"] == "missing_argument"
+    assert svc.get_summary_and_files(job_id="nope")["error"]["code"] == "job_not_found"
+
+
+def test_output_file_list_ignores_other_files(tmp_path):
+    (tmp_path / "TCS_summary.json").write_text("{}")
+    (tmp_path / "TCS_notes.txt").write_text("x")
+    (tmp_path / "TCSX_summary.json").write_text("{}")
+    assert [f["name"] for f in output_files(tmp_path, "TCS")] == ["TCS_summary.json"]
+
+
+def test_running_job_is_not_served(tmp_path):
+    import threading
+
+    release = threading.Event()
+
+    def runner(job, cmd, env, manager):
+        release.wait(30)
+        return 0, ""
+
+    from equity_agent.server.jobs import JobManager
+
+    cfg = ServerConfig(tokens=(TOKEN,), output_dir=tmp_path / "out", cache_dir=FIXTURES, offline=True).validate()
+    service = ToolService(cfg, JobManager(cfg, runner=runner))
+    try:
+        job_id = service.start_draft("TCS")["job"]["job_id"]
+        for r in (service.get_research_pack(job_id=job_id), service.get_summary_and_files(job_id=job_id)):
+            assert not r["ok"] and r["error"]["code"] == "job_not_finished"
+        again = service.start_draft("TCS")
+        assert again["started"] is False and again["job"]["job_id"] == job_id
+    finally:
+        release.set()
+        service.jobs.shutdown()

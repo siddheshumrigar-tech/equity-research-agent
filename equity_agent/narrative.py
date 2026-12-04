@@ -463,15 +463,26 @@ def load_narrative(path, res, high_flag_codes: List[str]) -> Narrative:
         data = json.loads(p.read_text(encoding="utf-8"))
     except ValueError as exc:
         raise InputValidationError(f"{p.name} is not valid JSON: {exc}") from exc
+    errs, lint, tokens, impacts = check_narrative(data, res, high_flag_codes)
+    if errs:
+        raise InputValidationError(f"{p.name} failed validation:\n  - " + "\n  - ".join(errs))
+    return Narrative(data=data, tokens=tokens, lint=lint, path=str(p), risk_impacts=impacts)
+
+
+def check_narrative(data, res, high_flag_codes: List[str]):
+    """Validate parsed narrative content against a run: ``(errors, lint, tokens, risk_impacts)``.
+
+    The same checks ``load_narrative`` applies before a render, without raising, so a caller (the tool server's
+    validate-only tool) can report every error and lint. Risk impacts are computed only when there are no errors."""
     tokens = build_tokens(res)
     labels = list(res.forecast.year_labels)
     errs, lint = validate_narrative(data, tokens, high_flag_codes, res.fin.symbol,
                                     driver_units={d.key: d.unit for d in res.drivers}, year_labels=labels)
     if errs:
-        raise InputValidationError(f"{p.name} failed validation:\n  - " + "\n  - ".join(errs))
+        return errs, lint, tokens, []
     impacts = risk_impacts(res, data.get("risks") or [])
     lint += risk_lint(res, impacts)
-    return Narrative(data=data, tokens=tokens, lint=lint, path=str(p), risk_impacts=impacts)
+    return errs, lint, tokens, impacts
 
 
 # --------------------------------------------------------------------------- #

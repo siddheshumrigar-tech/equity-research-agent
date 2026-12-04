@@ -3,6 +3,9 @@
 The report compares its estimates with the last report of an earlier valuation date (re-renders on the same day
 replace that day's record when read, so a correction does not show as a change). ``EQUITY_AGENT_NO_HISTORY``
 switches history off: nothing is read or written (tests set it).
+
+The module also keeps the research run log (``learnings.json``, one entry per successful run), which used to live in
+``memory/memory_manager.py``; the same switch turns it off.
 """
 from __future__ import annotations
 
@@ -122,3 +125,86 @@ def changes(prev: dict, cur: dict) -> List[dict]:
     rows.append({"item": "Rating", "key": "rating", "year": None, "old": prev.get("rating"), "new": cur["rating"],
                  "change": rating_change(prev.get("rating"), cur["rating"])})
     return rows
+
+
+# --------------------------------------------------------------------------- #
+# Research run log (formerly memory/memory_manager.py)
+# --------------------------------------------------------------------------- #
+# A second, simpler log: one entry per successful CLI run (draft or final) with price, target and rating, the last
+# RUN_LOG_KEEP runs across all symbols, in ``learnings.json``. It never feeds back into a valuation.
+RUN_LOG_NAME = "learnings.json"
+RUN_LOG_KEEP = 50
+RUN_LOG_DIR_ENV = "EQUITY_AGENT_RUN_LOG_DIR"
+
+
+def run_log_dir(output_dir=None) -> Path:
+    """Folder of ``learnings.json``: ``EQUITY_AGENT_RUN_LOG_DIR`` when set; the ``memory/`` folder of a source
+    checkout (where the log has always been); otherwise ``<output-dir>/history`` (an installed package must not
+    write into site-packages)."""
+    env = os.environ.get(RUN_LOG_DIR_ENV)
+    if env:
+        return Path(env)
+    legacy = Path(__file__).resolve().parents[1] / "memory"
+    if (legacy / "memory_manager.py").exists():
+        return legacy
+    return Path(output_dir or "output") / "history"
+
+
+class RunLog:
+    """Local log of completed research runs (``learnings.json``).
+
+    It does not store valuation overrides: earlier versions saved a terminal growth value here that silently
+    replaced the per-run assumption. Valuation inputs live only in config/market.json.
+    """
+
+    def __init__(self, memory_dir=None):
+        self.memory_dir = str(memory_dir) if memory_dir else str(run_log_dir())
+        os.makedirs(self.memory_dir, exist_ok=True)
+        self.memory_file = os.path.join(self.memory_dir, RUN_LOG_NAME)
+        self.data = self._load_memory()
+
+    def _default_memory(self):
+        return {
+            "version": "2.0.0",
+            "description": "Research history log. Valuation inputs live in config/market.json.",
+            "research_history": [],
+        }
+
+    def _load_memory(self):
+        if not os.path.exists(self.memory_file):
+            data = self._default_memory()
+            self._save_memory(data)
+            return data
+        try:
+            with open(self.memory_file, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            return self._default_memory()
+
+    def _save_memory(self, data=None):
+        with open(self.memory_file, "w", encoding="utf-8") as f:
+            json.dump(self.data if data is None else data, f, indent=2, ensure_ascii=False)
+
+    def log_research_run(self, ticker, name, cmp, target, verdict, margin_of_safety):
+        """Append a completed run (keeps the last ``RUN_LOG_KEEP``)."""
+        self.data.setdefault("research_history", []).append({
+            "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "ticker": ticker.upper(),
+            "name": name,
+            "cmp": float(cmp),
+            "target": float(target),
+            "verdict": verdict,
+            "margin_of_safety": margin_of_safety,
+        })
+        self.data["research_history"] = self.data["research_history"][-RUN_LOG_KEEP:]
+        self._save_memory()
+
+
+def log_run(res, output_dir=None, memory_dir=None) -> Optional[str]:
+    """Log a successful run to ``learnings.json``; returns the file path, or None when history is switched off."""
+    if not enabled():
+        return None
+    v = res.valuation
+    log = RunLog(memory_dir or run_log_dir(output_dir))
+    log.log_research_run(res.fin.symbol, res.fin.name, res.fin.price, v.target_price, v.verdict, f"{v.upside:+.1%}")
+    return log.memory_file

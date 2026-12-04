@@ -31,3 +31,8 @@ Thumbs.db
 *.key
 *.pem
 credentials.json
+
+# Packaging
+/build/
+/dist/
+*.egg-info/

@@ -12,6 +12,8 @@ inclusion: always
   otherwise the `formulas` package recalculates for tests.
 * PDF: `reportlab` (platypus, `multiBuild` for contents and bookmarks), `matplotlib` charts, DejaVu fonts (required).
 * Tests: `pytest`, offline against saved Screener responses in `tests/fixtures/`.
+* Tool server (optional): the official `mcp` SDK (FastMCP, streamable HTTP) served by `uvicorn`. Only
+  `equity_agent/server/app.py` imports it; the engine and the CLI run without it.
 * Docker image with LibreOffice for cloud runs.
 
 ## Commands
@@ -20,6 +22,7 @@ inclusion: always
 pip install -r requirements.txt
 python generate_equity_report.py --ticker TATATECH            # step 1: draft
 python generate_equity_report.py --ticker TATATECH --render   # step 2: final
+equity-agent-server                                           # tool server (needs EQUITY_AGENT_SERVER_TOKEN)
 python -m pytest                                              # full offline suite
 python -m pytest tests/test_parity.py                         # Excel vs Python parity
 python scripts/capture_fixture.py TATATECH ASIANPAINT HDFCBANK

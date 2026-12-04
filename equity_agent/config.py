@@ -3,10 +3,15 @@ from __future__ import annotations
 
 import copy
 import json
+import sys
 from pathlib import Path
 from typing import Optional
 
-CONFIG_PATH = Path(__file__).resolve().parents[1] / "config" / "market.json"
+_REPO_CONFIG = Path(__file__).resolve().parents[1] / "config" / "market.json"
+# An installed wheel carries the file as a data file under <prefix>/share/equity-agent/config (see pyproject.toml);
+# a source checkout or editable install uses config/market.json in the repository, as before.
+_INSTALLED_CONFIG = Path(sys.prefix) / "share" / "equity-agent" / "config" / "market.json"
+CONFIG_PATH = _REPO_CONFIG if _REPO_CONFIG.exists() or not _INSTALLED_CONFIG.exists() else _INSTALLED_CONFIG
 
 DEFAULTS = {
     "beta_min": 0.5,

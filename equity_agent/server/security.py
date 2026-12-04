@@ -1,0 +1,170 @@
+"""Input and access rules of the tool server. Standard library only.
+
+* ``normalise_ticker``  the strict symbol pattern (a ticker becomes part of a file name, a URL and a command line)
+* ``confine``           resolve a path and refuse anything outside its base directory
+* ``TokenSet``          bearer tokens, compared in constant time
+* ``RateLimiter``       sliding-window limit on job starts, per token
+* ``check_size``        size cap for narrative / analyst-inputs content
+"""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import re
+import threading
+import time
+from collections import deque
+from pathlib import Path
+from typing import Callable, Deque, Dict, Iterable, Optional, Tuple
+
+
+class SecurityError(Exception):
+    """A request broke an access rule. ``code`` is the machine-readable error code returned to the caller."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+# --------------------------------------------------------------------------- #
+# ticker
+# --------------------------------------------------------------------------- #
+# The engine accepts [A-Z0-9&\-_.]{1,20} after upper-casing. The server is stricter at the edges: the first
+# character must be a letter or digit (so a ticker can never look like a command-line flag or a hidden file) and
+# ".." is refused. Path separators, spaces, NUL and every other character are outside the pattern.
+TICKER_RE = re.compile(r"[A-Z0-9][A-Z0-9&\-_.]{0,19}")
+_EXCHANGE_SUFFIXES = (".NS", ".BO")
+
+
+def normalise_ticker(ticker) -> str:
+    """Upper-case, drop a ``.NS`` / ``.BO`` suffix (as the CLI does) and check the pattern; raises SecurityError."""
+    if not isinstance(ticker, str):
+        raise SecurityError("invalid_ticker", "ticker must be a string such as 'TATATECH'.")
+    sym = ticker.strip().upper()
+    for suffix in _EXCHANGE_SUFFIXES:
+        if sym.endswith(suffix):
+            sym = sym[: -len(suffix)]
+            break
+    if not TICKER_RE.fullmatch(sym) or ".." in sym or sym.endswith("."):
+        raise SecurityError("invalid_ticker",
+                            "ticker must be an NSE symbol: 1-20 characters from A-Z, 0-9, & - _ . starting with a "
+                            "letter or digit (for example TATATECH, M&M, BAJAJ-AUTO).")
+    return sym
+
+
+# --------------------------------------------------------------------------- #
+# paths
+# --------------------------------------------------------------------------- #
+def confine(base, *parts) -> Path:
+    """``base / parts`` fully resolved (symlinks followed); raises SecurityError unless it is ``base`` or below."""
+    root = Path(base).resolve()
+    for part in parts:
+        text = str(part)
+        if "\x00" in text:
+            raise SecurityError("path_not_allowed", "path contains a NUL byte.")
+        if Path(text).is_absolute():
+            raise SecurityError("path_not_allowed", "absolute paths are not accepted.")
+    target = root.joinpath(*[str(p) for p in parts]).resolve()
+    if target != root and root not in target.parents:
+        raise SecurityError("path_not_allowed", "path is outside the server's output directory.")
+    return target
+
+
+# --------------------------------------------------------------------------- #
+# content size
+# --------------------------------------------------------------------------- #
+def check_size(name: str, text: str, limit: int) -> int:
+    """Byte length of ``text`` (UTF-8); raises SecurityError when it is over ``limit``."""
+    n = len(text.encode("utf-8", errors="replace"))
+    if n > limit:
+        raise SecurityError("content_too_large", f"{name} is {n:,} bytes; the limit is {limit:,} bytes.")
+    return n
+
+
+# --------------------------------------------------------------------------- #
+# bearer tokens
+# --------------------------------------------------------------------------- #
+MIN_TOKEN_LENGTH = 16
+
+
+def parse_tokens(raw: Optional[str]) -> Tuple[str, ...]:
+    """Tokens from the environment value: one token, or several separated by commas (one per client)."""
+    return tuple(t.strip() for t in (raw or "").split(",") if t.strip())
+
+
+def token_id(token: str) -> str:
+    """A short, non-reversible label for a token (logs, job records, rate-limit key). Never the token itself."""
+    return "tok-" + hashlib.sha256(token.encode("utf-8")).hexdigest()[:12]
+
+
+class TokenSet:
+    """The accepted bearer tokens. ``identify`` compares SHA-256 digests with ``hmac.compare_digest`` and always
+    checks every configured token, so timing reveals neither a token's content nor its length."""
+
+    def __init__(self, tokens: Iterable[str]):
+        toks = [t for t in tokens if t]
+        if not toks:
+            raise ValueError("at least one bearer token is required")
+        short = [t for t in toks if len(t) < MIN_TOKEN_LENGTH]
+        if short:
+            raise ValueError(f"bearer tokens must be at least {MIN_TOKEN_LENGTH} characters long")
+        self._digests = [(hashlib.sha256(t.encode("utf-8")).digest(), token_id(t)) for t in toks]
+
+    def __len__(self) -> int:
+        return len(self._digests)
+
+    def identify(self, presented: Optional[str]) -> Optional[str]:
+        """The token id when ``presented`` is an accepted token, else None."""
+        digest = hashlib.sha256((presented or "").encode("utf-8", errors="replace")).digest()
+        found = None
+        for known, tid in self._digests:
+            if hmac.compare_digest(digest, known):
+                found = tid
+        return found if presented else None
+
+    def identify_header(self, authorization: Optional[str]) -> Optional[str]:
+        """Token id for an ``Authorization: Bearer <token>`` header value, else None."""
+        scheme, _, value = (authorization or "").partition(" ")
+        if scheme.lower() != "bearer":
+            value = ""
+        return self.identify(value.strip())
+
+
+# --------------------------------------------------------------------------- #
+# rate limit
+# --------------------------------------------------------------------------- #
+class RateLimiter:
+    """At most ``limit`` events per ``window`` seconds for each key (sliding window, in memory, thread-safe)."""
+
+    def __init__(self, limit: int, window: float, clock: Callable[[], float] = time.monotonic):
+        self.limit = int(limit)
+        self.window = float(window)
+        self._clock = clock
+        self._events: Dict[str, Deque[float]] = {}
+        self._lock = threading.Lock()
+
+    def _trim(self, key: str, now: float) -> Deque[float]:
+        q = self._events.setdefault(key, deque())
+        while q and now - q[0] >= self.window:
+            q.popleft()
+        return q
+
+    def retry_after(self, key: str) -> float:
+        """0 when another event is allowed now, else the seconds until one is."""
+        with self._lock:
+            now = self._clock()
+            q = self._trim(key, now)
+            return 0.0 if len(q) < self.limit else max(0.0, self.window - (now - q[0]))
+
+    def hit(self, key: str) -> None:
+        """Record an event; raises SecurityError('rate_limited') when the key is over its limit."""
+        with self._lock:
+            now = self._clock()
+            q = self._trim(key, now)
+            if len(q) >= self.limit:
+                wait = max(0.0, self.window - (now - q[0]))
+                raise SecurityError("rate_limited",
+                                    f"job-start limit reached ({self.limit} per {self.window:.0f} s); "
+                                    f"try again in {wait:.0f} s.")
+            q.append(now)
