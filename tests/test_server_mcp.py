@@ -171,6 +171,109 @@ def test_two_step_report_through_tool_calls_only(server):
     assert {j.token_id for j in service.jobs.jobs()} == {"tok-" + __import__("hashlib").sha256(TOKEN.encode()).hexdigest()[:12]}
 
 
+def test_mcp_multi_token_isolation_on_tcs(tmp_path):
+    import uvicorn
+    from equity_agent.server.jobs import JobManager
+    from equity_agent.server.service import ToolService
+
+    tok_a = "token-alpha-0123456789abcdef"
+    tok_b = "token-bravo-0123456789abcdef"
+
+    def runner(job, cmd, env, manager):
+        ws = manager.workspace(job.token_id)
+        ws.mkdir(parents=True, exist_ok=True)
+        (ws / f"{job.ticker}_research_pack.json").write_text(json.dumps({"owner": job.token_id}))
+        (ws / f"{job.ticker}_summary.json").write_text(
+            json.dumps({"status": "ok", "owner": job.token_id,
+                        "report_stage": "final" if job.kind == "render" else "draft"})
+        )
+        (ws / f"{job.ticker}_Equity_Research_Report.pdf").write_bytes(f"%PDF-{job.token_id}".encode())
+        return 0, ""
+
+    cfg = ServerConfig(tokens=(tok_a, tok_b), output_dir=tmp_path / "out", cache_dir=FIXTURES,
+                       offline=True, rate_limit=100).validate()
+    service = ToolService(cfg, JobManager(cfg, runner=runner))
+    app, _ = build_app(cfg, service=service)
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    srv = uvicorn.Server(uvicorn.Config(app, log_level="warning", access_log=False))
+    thread = threading.Thread(target=lambda: srv.run(sockets=[sock]), daemon=True)
+    thread.start()
+    try:
+        end = time.time() + 20
+        while not srv.started and time.time() < end:
+            time.sleep(0.02)
+        assert srv.started
+        base = f"http://127.0.0.1:{port}"
+
+        async def run_a(session):
+            started = await _call(session, "start_draft", ticker="TCS")
+            assert started["ok"] and started["started"]
+            jid = started["job"]["job_id"]
+            for _ in range(200):
+                st = await _call(session, "job_status", job_id=jid)
+                if st["job"]["status"] == "done":
+                    break
+                await asyncio.sleep(0.02)
+            r = await _call(session, "start_render", ticker="TCS", narrative={"symbol": "TCS", "who": "A"},
+                            analyst_inputs={"symbol": "TCS", "v": 1})
+            rid = r["job"]["job_id"]
+            for _ in range(200):
+                st = await _call(session, "job_status", job_id=rid)
+                if st["job"]["status"] == "done":
+                    break
+                await asyncio.sleep(0.02)
+            return jid, rid
+
+        draft_a, render_a = _session(base, run_a, token=tok_a)
+
+        async def probe_from_b(session):
+            # token_b cannot see token_a's jobs or TCS outputs
+            s1 = await _call(session, "job_status", job_id=draft_a)
+            s2 = await _call(session, "job_status", job_id=render_a)
+            p1 = await _call(session, "get_research_pack", ticker="TCS")
+            p2 = await _call(session, "get_research_pack", job_id=draft_a)
+            f1 = await _call(session, "get_summary_and_files", ticker="TCS")
+            f2 = await _call(session, "get_summary_and_files", job_id=render_a)
+            # token_b starting TCS does NOT reuse token_a's fresh draft
+            db = await _call(session, "start_draft", ticker="TCS")
+            for _ in range(200):
+                if (await _call(session, "job_status", job_id=db["job"]["job_id"]))["job"]["status"] == "done":
+                    break
+                await asyncio.sleep(0.02)
+            # token_b renders without analyst_inputs
+            rb = await _call(session, "start_render", ticker="TCS", narrative={"symbol": "TCS", "who": "B"})
+            for _ in range(200):
+                if (await _call(session, "job_status", job_id=rb["job"]["job_id"]))["job"]["status"] == "done":
+                    break
+                await asyncio.sleep(0.02)
+            return s1, s2, p1, p2, f1, f2, db
+
+        # Before token_b runs TCS, /files/TCS/pdf returns 404 for token_b while returning 200 for token_a
+        assert _http(f"{base}/files/TCS/pdf", tok_b)[0] == 404
+        st_a, pdf_a = _http(f"{base}/files/TCS/pdf", tok_a)
+        assert st_a == 200 and b"PDF-tok-" in pdf_a
+
+        s1, s2, p1, p2, f1, f2, db = _session(base, probe_from_b, token=tok_b)
+        for bad in (s1, s2, p2, f2):
+            assert not bad["ok"] and bad["error"]["code"] == "job_not_found"
+        for missing in (p1, f1):
+            assert not missing["ok"] and missing["error"]["code"] == "not_found"
+        assert db["ok"] and db["started"] is True and db["job"]["job_id"] != draft_a
+
+        # token_a's narrative, analyst_inputs, and PDF were NOT overwritten by token_b
+        assert _http(f"{base}/files/TCS/pdf", tok_a)[1] != _http(f"{base}/files/TCS/pdf", tok_b)[1]
+        assert json.loads(_http(f"{base}/files/TCS/narrative", tok_a)[1])["who"] == "A"
+        assert json.loads(_http(f"{base}/files/TCS/analyst_inputs", tok_a)[1])["v"] == 1
+        assert json.loads(_http(f"{base}/files/TCS/narrative", tok_b)[1])["who"] == "B"
+        assert _http(f"{base}/files/TCS/analyst_inputs", tok_b)[0] == 404
+    finally:
+        srv.should_exit = True
+        thread.join(20)
+        service.jobs.shutdown()
+
+
 def test_server_command_refuses_to_start_without_token_or_tls(monkeypatch, capsys, tmp_path):
     for var in ("EQUITY_AGENT_SERVER_TOKEN", "EQUITY_AGENT_SERVER_HOST", "EQUITY_AGENT_SERVER_BEHIND_TLS_PROXY",
                 "EQUITY_AGENT_SERVER_TLS_CERT", "EQUITY_AGENT_SERVER_TLS_KEY"):

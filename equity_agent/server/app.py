@@ -15,7 +15,8 @@ from typing import Any, List, Optional
 from .. import __version__
 from .config import ENV, ENV_TOKEN, ConfigError, ServerConfig, is_loopback
 from .http import SCOPE_KEY, BearerAuth, current_token_id
-from .service import ToolService
+from .security import SecurityError
+from .service import ToolService, fail
 
 INSTRUCTIONS = """Equity Research Agent tool server (Indian NSE stocks; educational research, not investment advice).
 
@@ -34,7 +35,7 @@ Never type model numbers in the narrative: use the tokens from the research pack
 
 
 def _token_id(ctx) -> str:
-    """Id of the bearer token behind this tool call (set by ``http.BearerAuth``)."""
+    """Id of the bearer token behind this tool call (set by ``http.BearerAuth``); raises if unauthenticated."""
     try:
         request = ctx.request_context.request
         tid = request.scope.get(SCOPE_KEY) if request is not None else None
@@ -42,7 +43,10 @@ def _token_id(ctx) -> str:
             return tid
     except Exception:
         pass
-    return current_token_id.get() or "anonymous"
+    tid = current_token_id.get()
+    if tid:
+        return tid
+    raise SecurityError("unauthorized", "Missing authenticated bearer token.")
 
 
 def build_mcp(service: ToolService, cfg: ServerConfig):
@@ -65,8 +69,12 @@ def build_mcp(service: ToolService, cfg: ServerConfig):
                   streamable_http_path="/mcp", stateless_http=True, json_response=True,
                   transport_security=security)
 
-    async def call(fn, *args, **kwargs) -> dict:
-        return await anyio.to_thread.run_sync(lambda: fn(*args, **kwargs))
+    async def call(ctx, fn, *args, **kwargs) -> dict:
+        try:
+            tid = _token_id(ctx)
+        except SecurityError as exc:
+            return fail(exc.code, exc.message)
+        return await anyio.to_thread.run_sync(lambda: fn(*args, token_id=tid, **kwargs))
 
     @mcp.tool()
     async def start_draft(ticker: str, ctx: Context, refresh: bool = False) -> dict:
@@ -74,7 +82,7 @@ def build_mcp(service: ToolService, cfg: ServerConfig):
         builds the model, a watermarked draft report and the research pack. Returns a job id at once; poll
         job_status. If a job for the ticker is already running, or a draft finished in the last 24 hours, that job
         is returned instead (started=false); pass refresh=true to force new data."""
-        return await call(service.start_draft, ticker, refresh=refresh, token_id=_token_id(ctx))
+        return await call(ctx, service.start_draft, ticker, refresh=refresh)
 
     @mcp.tool()
     async def start_render(ticker: str, narrative: Any, ctx: Context, analyst_inputs: Any = None) -> dict:
@@ -83,37 +91,37 @@ def build_mcp(service: ToolService, cfg: ServerConfig):
         <SYMBOL>_analyst_inputs.json. File paths are not accepted. The render uses exactly what is passed: without
         analyst_inputs, none are applied. Returns a job id at once; poll job_status (exit code 6 = inputs
         invalid). Run validate_inputs first."""
-        return await call(service.start_render, ticker, narrative, analyst_inputs, token_id=_token_id(ctx))
+        return await call(ctx, service.start_render, ticker, narrative, analyst_inputs)
 
     @mcp.tool()
-    async def job_status(job_id: str) -> dict:
+    async def job_status(job_id: str, ctx: Context) -> dict:
         """Status of a job: queued, running, done or failed, with the CLI exit code and a structured error
         (code, type, message) when it failed. `interrupted` is true when a server restart cut the job off."""
-        return await call(service.job_status, job_id)
+        return await call(ctx, service.job_status, job_id)
 
     @mcp.tool()
-    async def get_research_pack(ticker: Optional[str] = None, job_id: Optional[str] = None) -> dict:
+    async def get_research_pack(ctx: Context, ticker: Optional[str] = None, job_id: Optional[str] = None) -> dict:
         """The research pack (research_pack.json) of a finished draft, by ticker or job id: model numbers,
         flags_to_answer, tokens, drivers, and the schemas and writing rules for the narrative and analyst
         inputs."""
-        return await call(service.get_research_pack, ticker, job_id)
+        return await call(ctx, service.get_research_pack, ticker, job_id)
 
     @mcp.tool()
-    async def validate_inputs(ticker: str, narrative: Any = None, analyst_inputs: Any = None) -> dict:
+    async def validate_inputs(ticker: str, ctx: Context, narrative: Any = None, analyst_inputs: Any = None) -> dict:
         """Check narrative and / or analyst-inputs CONTENT (JSON object or JSON string) against the model without
         rendering. Applies the same validation as the render and returns every error (each would stop the render
         with exit code 6) and the narrative lint. Uses cached data only, so a finished draft is needed. Takes a
         few seconds; use it in a loop until valid=true."""
-        return await call(service.validate_inputs, ticker, narrative, analyst_inputs)
+        return await call(ctx, service.validate_inputs, ticker, narrative, analyst_inputs)
 
     @mcp.tool()
-    async def get_summary_and_files(ticker: Optional[str] = None, job_id: Optional[str] = None,
+    async def get_summary_and_files(ctx: Context, ticker: Optional[str] = None, job_id: Optional[str] = None,
                                     include_content: Optional[List[str]] = None) -> dict:
         """summary.json content (rating, target, flags, warnings, narrative_lint) and the list of the ticker's
         output files with size and SHA-256, by ticker or job id. To receive files, pass
         include_content=["pdf", "excel"] (keys from the list; base64, size-capped), or download
         GET /files/<TICKER>/<key> with the same bearer token."""
-        return await call(service.get_summary_and_files, ticker, job_id, include_content)
+        return await call(ctx, service.get_summary_and_files, ticker, job_id, include_content)
 
     return mcp
 

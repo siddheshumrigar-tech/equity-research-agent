@@ -2,11 +2,15 @@
 
 Rules (docs: README "Tool server"):
 
-* One job per ticker at a time. A start for a ticker that already has a queued or running job returns that job.
-* A draft start returns the last finished draft when it is younger than ``draft_ttl`` and its research pack is
+* Each bearer token gets an isolated workspace ``<output>/<token_id>/`` (with its own ``history/`` and ``.jobs/``),
+  while sharing the Screener HTTP cache.
+* One job per ``(token_id, ticker)`` at a time. A start for a ticker that already has a queued or running job for
+  that token returns that job.
+* A draft start returns the token's last finished draft when it is younger than ``draft_ttl`` and its research pack is
   still on disk, unless ``refresh`` is asked for.
-* Every state change is written to ``<output>/.jobs/<job id>.json`` (atomic replace). At start-up the files are
-  read back; a job found queued or running was cut off by the restart and is marked failed / interrupted.
+* Every state change is written to ``<output>/<token_id>/.jobs/<job id>.json`` (atomic replace). At start-up the files
+  are read back across all token workspaces (plus legacy ``<output>/.jobs/``); a job found queued or running was cut
+  off by the restart and is marked failed / interrupted.
 * ``max_parallel`` jobs run at once (default 1), the rest wait in the queue.
 
 Standard library only; the ``mcp`` package is not needed here.
@@ -27,7 +31,8 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
 from .config import ServerConfig
-from .security import RateLimiter, SecurityError, confine, normalise_ticker
+from .security import (DEFAULT_TOKEN_ID, TOKEN_ID_RE, RateLimiter, SecurityError, confine, normalise_ticker,
+                       normalise_token_id, token_workspace)
 
 QUEUED, RUNNING, DONE, FAILED = "queued", "running", "done", "failed"
 ACTIVE = (QUEUED, RUNNING)
@@ -104,8 +109,7 @@ class JobManager:
         self.cfg = cfg
         self.out = Path(cfg.output_dir).resolve()
         self.cache = Path(cfg.cache_dir).resolve()
-        self.dir = confine(self.out, ".jobs")
-        self.dir.mkdir(parents=True, exist_ok=True)
+        self.out.mkdir(parents=True, exist_ok=True)
         self.limiter = limiter or RateLimiter(cfg.rate_limit, cfg.rate_window)
         self._runner = runner or _run_cli
         self._lock = threading.RLock()
@@ -116,31 +120,75 @@ class JobManager:
         self._load()
 
     # ------------------------------------------------------------------ #
-    # persistence
+    # workspaces and persistence
     # ------------------------------------------------------------------ #
-    def _path(self, job_id: str) -> Path:
-        return confine(self.dir, f"{job_id}.json")
+    def workspace(self, token_id: Optional[str] = DEFAULT_TOKEN_ID) -> Path:
+        return token_workspace(self.out, token_id)
 
-    def _input_path(self, job_id: str, which: str) -> Path:
-        return confine(self.dir, f"{job_id}.{which}.json")
+    def jobs_dir(self, token_id: Optional[str] = DEFAULT_TOKEN_ID) -> Path:
+        d = confine(self.workspace(token_id), ".jobs")
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    @property
+    def dir(self) -> Path:
+        """Default token's ``.jobs`` folder (kept for unit-test callers without an explicit ``token_id``)."""
+        return self.jobs_dir(DEFAULT_TOKEN_ID)
+
+    def _path(self, job: Job) -> Path:
+        normal = confine(self.jobs_dir(job.token_id), f"{job.id}.json")
+        legacy_dir = self.out / ".jobs"
+        if not legacy_dir.is_symlink() and legacy_dir.is_dir():
+            legacy = confine(self.out, ".jobs", f"{job.id}.json")
+            if legacy.is_file() and not normal.is_file():
+                return legacy
+        return normal
+
+    def _input_path(self, job: Job, which: str) -> Path:
+        return confine(self.jobs_dir(job.token_id), f"{job.id}.{which}.json")
 
     def _save(self, job: Job) -> None:
-        path = self._path(job.id)
+        path = self._path(job)
         tmp = path.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(asdict(job), indent=2, ensure_ascii=False), encoding="utf-8")
         os.replace(tmp, path)
 
     def _load(self) -> None:
-        jobs = []
-        for path in sorted(self.dir.glob("*.json")):
-            if path.name.count(".") != 1:  # <id>.narrative.json / <id>.analyst_inputs.json are job inputs
+        by_id: Dict[str, Job] = {}
+        # 1. Legacy <output>/.jobs/*.json (loaded first so per-token files take precedence if both exist)
+        legacy_dir = self.out / ".jobs"
+        if not legacy_dir.is_symlink() and legacy_dir.is_dir():
+            for path in sorted(legacy_dir.glob("*.json")):
+                if path.name.count(".") != 1 or path.is_symlink():
+                    continue
+                try:
+                    job = Job.from_dict(json.loads(path.read_text(encoding="utf-8")))
+                    job.token_id = normalise_token_id(job.token_id)
+                except (OSError, ValueError, TypeError, SecurityError):
+                    continue  # an unreadable state file must not stop the server
+                by_id[job.id] = job
+        # 2. Per-token <output>/<token_id>/.jobs/*.json
+        for child in sorted(self.out.iterdir()):
+            if child.is_symlink() or not child.is_dir():
                 continue
-            try:
-                job = Job.from_dict(json.loads(path.read_text(encoding="utf-8")))
-            except (OSError, ValueError, TypeError):
-                continue  # an unreadable state file must not stop the server
-            jobs.append(job)
-        jobs.sort(key=lambda j: j.created_ts)
+            if not TOKEN_ID_RE.fullmatch(child.name) or child.name == "history":
+                continue
+            sub = child / ".jobs"
+            if sub.is_symlink() or not sub.is_dir():
+                continue
+            for path in sorted(sub.glob("*.json")):
+                if path.name.count(".") != 1 or path.is_symlink():
+                    continue
+                try:
+                    job = Job.from_dict(json.loads(path.read_text(encoding="utf-8")))
+                    tid = normalise_token_id(job.token_id) if job.token_id else child.name
+                    if tid != child.name:
+                        continue
+                    job.token_id = tid
+                except (OSError, ValueError, TypeError, SecurityError):
+                    continue
+                by_id[job.id] = job
+        jobs = sorted(by_id.values(), key=lambda j: j.created_ts)
         for job in jobs[:-KEEP_JOBS] if len(jobs) > KEEP_JOBS else []:
             self._discard(job)
         for job in jobs[-KEEP_JOBS:]:
@@ -158,90 +206,115 @@ class JobManager:
     def _discard(self, job: Job) -> None:
         self._drop_inputs(job)
         try:
-            self._path(job.id).unlink()
+            self._path(job).unlink()
         except OSError:
             pass
 
     def _drop_inputs(self, job: Job) -> None:
+        legacy_dir = self.out / ".jobs"
+        has_legacy = not legacy_dir.is_symlink() and legacy_dir.is_dir()
         for which in ("narrative", "analyst_inputs"):
             try:
-                self._input_path(job.id, which).unlink()
+                self._input_path(job, which).unlink()
             except OSError:
                 pass
+            if has_legacy:
+                try:
+                    confine(self.out, ".jobs", f"{job.id}.{which}.json").unlink()
+                except OSError:
+                    pass
 
     # ------------------------------------------------------------------ #
     # queries
     # ------------------------------------------------------------------ #
-    def get(self, job_id) -> Optional[Job]:
+    def get(self, job_id, token_id: str = DEFAULT_TOKEN_ID) -> Optional[Job]:
+        tid = normalise_token_id(token_id)
         with self._lock:
-            return self._jobs.get(str(job_id))
+            job = self._jobs.get(str(job_id))
+            if job is None or job.token_id != tid:
+                return None
+            return job
 
-    def jobs(self) -> List[Job]:
+    def status(self, job_id, token_id: str = DEFAULT_TOKEN_ID) -> Optional[dict]:
+        job = self.get(job_id, token_id=token_id)
+        return job.public() if job is not None else None
+
+    def jobs(self, token_id: Optional[str] = None) -> List[Job]:
+        tid = normalise_token_id(token_id) if token_id is not None else None
         with self._lock:
-            return sorted(self._jobs.values(), key=lambda j: j.created_ts)
+            vals = self._jobs.values() if tid is None else (j for j in self._jobs.values() if j.token_id == tid)
+            return sorted(vals, key=lambda j: j.created_ts)
 
-    def active(self, ticker: str) -> Optional[Job]:
+    def active(self, ticker: str, token_id: str = DEFAULT_TOKEN_ID) -> Optional[Job]:
+        tid = normalise_token_id(token_id)
         with self._lock:
             for job in self._jobs.values():
-                if job.ticker == ticker and job.status in ACTIVE:
+                if job.token_id == tid and job.ticker == ticker and job.status in ACTIVE:
                     return job
         return None
 
-    def latest(self, ticker: str, kind: Optional[str] = None, status: Optional[str] = None) -> Optional[Job]:
+    def latest(self, ticker: str, kind: Optional[str] = None, status: Optional[str] = None,
+               token_id: str = DEFAULT_TOKEN_ID) -> Optional[Job]:
+        tid = normalise_token_id(token_id)
         with self._lock:
-            found = [j for j in self._jobs.values() if j.ticker == ticker and (kind is None or j.kind == kind)
-                     and (status is None or j.status == status)]
+            found = [j for j in self._jobs.values() if j.token_id == tid and j.ticker == ticker
+                     and (kind is None or j.kind == kind) and (status is None or j.status == status)]
         return max(found, key=lambda j: j.created_ts) if found else None
 
-    def pack_path(self, ticker: str) -> Path:
-        return confine(self.out, f"{ticker}_research_pack.json")
+    def pack_path(self, ticker: str, token_id: str = DEFAULT_TOKEN_ID) -> Path:
+        return confine(self.workspace(token_id), f"{ticker}_research_pack.json")
 
-    def fresh_draft(self, ticker: str) -> Optional[Job]:
-        """The last finished draft when it is young enough and its research pack is still on disk."""
-        job = self.latest(ticker, kind=DRAFT, status=DONE)
+    def fresh_draft(self, ticker: str, token_id: str = DEFAULT_TOKEN_ID) -> Optional[Job]:
+        """The token's last finished draft when it is young enough and its research pack is still on disk."""
+        tid = normalise_token_id(token_id)
+        job = self.latest(ticker, kind=DRAFT, status=DONE, token_id=tid)
         if job is None or job.finished_ts is None:
             return None
-        if time.time() - job.finished_ts > self.cfg.draft_ttl or not self.pack_path(ticker).is_file():
+        if time.time() - job.finished_ts > self.cfg.draft_ttl or not self.pack_path(ticker, token_id=tid).is_file():
             return None
         return job
 
     # ------------------------------------------------------------------ #
     # starting jobs
     # ------------------------------------------------------------------ #
-    def start_draft(self, ticker: str, refresh: bool = False, token_id: str = "") -> Tuple[Job, str]:
+    def start_draft(self, ticker: str, refresh: bool = False, token_id: str = DEFAULT_TOKEN_ID) -> Tuple[Job, str]:
         """``(job, note)``; ``note`` is '' for a new job, else why an existing job is returned."""
         sym = normalise_ticker(ticker)
+        tid = normalise_token_id(token_id)
         with self._lock:
             self._check_open()
-            running = self.active(sym)
+            running = self.active(sym, token_id=tid)
             if running is not None:
                 return running, f"A {running.kind} job for {sym} is already {running.status}; no new job was started."
             if not refresh:
-                fresh = self.fresh_draft(sym)
+                fresh = self.fresh_draft(sym, token_id=tid)
                 if fresh is not None:
                     return fresh, (f"A finished draft for {sym} from {fresh.finished_at} is still fresh; pass "
                                    f"refresh=true to download new data.")
-            self.limiter.hit(token_id or "anonymous")
-            job = Job(id=uuid.uuid4().hex, kind=DRAFT, ticker=sym, refresh=bool(refresh), token_id=token_id or None)
+            self.limiter.hit(tid)
+            self.workspace(tid).mkdir(parents=True, exist_ok=True)
+            job = Job(id=uuid.uuid4().hex, kind=DRAFT, ticker=sym, refresh=bool(refresh), token_id=tid)
             self._enqueue(job)
             return job, ""
 
     def start_render(self, ticker: str, narrative_text: str, analyst_inputs_text: Optional[str] = None,
-                     token_id: str = "") -> Tuple[Job, str]:
+                     token_id: str = DEFAULT_TOKEN_ID) -> Tuple[Job, str]:
         """Queue a render with the given file CONTENTS (already size-checked JSON text)."""
         sym = normalise_ticker(ticker)
+        tid = normalise_token_id(token_id)
         with self._lock:
             self._check_open()
-            running = self.active(sym)
+            running = self.active(sym, token_id=tid)
             if running is not None:
                 return running, (f"A {running.kind} job for {sym} is already {running.status}; this render was NOT "
                                  f"started. Wait for that job, then call start_render again.")
-            self.limiter.hit(token_id or "anonymous")
-            job = Job(id=uuid.uuid4().hex, kind=RENDER, ticker=sym, token_id=token_id or None,
+            self.limiter.hit(tid)
+            self.workspace(tid).mkdir(parents=True, exist_ok=True)
+            job = Job(id=uuid.uuid4().hex, kind=RENDER, ticker=sym, token_id=tid,
                       has_analyst_inputs=analyst_inputs_text is not None)
-            self._input_path(job.id, "narrative").write_text(narrative_text, encoding="utf-8")
+            self._input_path(job, "narrative").write_text(narrative_text, encoding="utf-8")
             if analyst_inputs_text is not None:
-                self._input_path(job.id, "analyst_inputs").write_text(analyst_inputs_text, encoding="utf-8")
+                self._input_path(job, "analyst_inputs").write_text(analyst_inputs_text, encoding="utf-8")
             self._enqueue(job)
             return job, ""
 
@@ -258,7 +331,8 @@ class JobManager:
     # running jobs
     # ------------------------------------------------------------------ #
     def command(self, job: Job) -> List[str]:
-        cmd = list(self.cfg.engine_cmd) + [f"--ticker={job.ticker}", "--output-dir", str(self.out),
+        ws = self.workspace(job.token_id)
+        cmd = list(self.cfg.engine_cmd) + [f"--ticker={job.ticker}", "--output-dir", str(ws),
                                            "--cache-dir", str(self.cache)]
         if self.cfg.offline:
             cmd.append("--offline")
@@ -268,21 +342,25 @@ class JobManager:
             cmd.append("--refresh")
         return cmd
 
-    def environment(self) -> Dict[str, str]:
+    def environment(self, token_id: str = DEFAULT_TOKEN_ID) -> Dict[str, str]:
+        ws = self.workspace(token_id)
         env = dict(os.environ)
         pkg_parent = str(Path(__file__).resolve().parents[2])  # so `python -m equity_agent.cli` works from any cwd
         env["PYTHONPATH"] = os.pathsep.join([pkg_parent] + [p for p in env.get("PYTHONPATH", "").split(os.pathsep) if p])
         env.setdefault("MPLBACKEND", "Agg")
-        env["EQUITY_AGENT_RUN_LOG_DIR"] = str(confine(self.out, "history"))  # keep every write inside the output dir
+        env["EQUITY_AGENT_RUN_LOG_DIR"] = str(confine(ws, "history"))  # keep every write inside the token workspace
         env.pop("EQUITY_AGENT_SERVER_TOKEN", None)  # the engine has no use for the server's secret
         return env
 
     def _place_inputs(self, job: Job) -> None:
-        """Copy the render's contents to the file names the CLI reads. The render is fully defined by the call:
-        without analyst inputs, an analyst-inputs file left by an earlier render is removed."""
-        shutil.copyfile(self._input_path(job.id, "narrative"), confine(self.out, f"{job.ticker}_narrative.json"))
-        target = confine(self.out, f"{job.ticker}_analyst_inputs.json")
-        src = self._input_path(job.id, "analyst_inputs")
+        """Copy the render's contents to the file names the CLI reads inside the token's workspace. The render is
+        fully defined by the call: without analyst inputs, an analyst-inputs file left by an earlier render is
+        removed."""
+        ws = self.workspace(job.token_id)
+        ws.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(self._input_path(job, "narrative"), confine(ws, f"{job.ticker}_narrative.json"))
+        target = confine(ws, f"{job.ticker}_analyst_inputs.json")
+        src = self._input_path(job, "analyst_inputs")
         if job.has_analyst_inputs:
             shutil.copyfile(src, target)
         elif target.exists():
@@ -297,9 +375,10 @@ class JobManager:
             job.started_at = now_iso()
             self._save(job)
         try:
+            self.workspace(job.token_id).mkdir(parents=True, exist_ok=True)
             if job.kind == RENDER:
                 self._place_inputs(job)
-            code, log = self._runner(job, self.command(job), self.environment(), self)
+            code, log = self._runner(job, self.command(job), self.environment(job.token_id), self)
             error = None
             if code != 0:
                 error = self._error_from_outputs(job, code, log)
@@ -319,22 +398,22 @@ class JobManager:
             self._drop_inputs(job)
             self._save(job)
 
-    def _summary(self, ticker: str) -> Optional[dict]:
+    def _summary(self, ticker: str, token_id: str = DEFAULT_TOKEN_ID) -> Optional[dict]:
         try:
-            data = json.loads(confine(self.out, f"{ticker}_summary.json").read_text(encoding="utf-8"))
+            data = json.loads(confine(self.workspace(token_id), f"{ticker}_summary.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return None
         return data if isinstance(data, dict) else None
 
     def _report_stage(self, job: Job) -> Optional[str]:
-        return (self._summary(job.ticker) or {}).get("report_stage")
+        return (self._summary(job.ticker, token_id=job.token_id) or {}).get("report_stage")
 
     def _error_from_outputs(self, job: Job, code: int, log: str) -> dict:
         """The CLI writes summary.json with status 'error' on failure; use its message, else the end of the log."""
         if code == TIMED_OUT:
             return {"code": "timeout", "exit_code": None, "type": "Timeout",
                     "message": f"The job ran longer than {self.cfg.job_timeout:.0f} s and was stopped."}
-        s = self._summary(job.ticker) or {}
+        s = self._summary(job.ticker, token_id=job.token_id) or {}
         if s.get("status") == "error" and s.get("exit_code") == code and s.get("message"):
             kind, message = s.get("error_type") or "Error", str(s["message"])
         else:
@@ -342,11 +421,16 @@ class JobManager:
         return {"code": error_code(code), "exit_code": code, "type": kind, "message": message}
 
     # ------------------------------------------------------------------ #
-    def wait(self, job_id: str, timeout: float = 600.0, poll: float = 0.05) -> Job:
+    def wait(self, job_id: str, timeout: float = 600.0, poll: float = 0.05,
+             token_id: Optional[str] = None) -> Job:
         """Block until the job is done or failed (tests and scripts; tools never block)."""
         end = time.time() + timeout
         while time.time() < end:
-            job = self.get(job_id)
+            if token_id is not None:
+                job = self.get(job_id, token_id=token_id)
+            else:
+                with self._lock:
+                    job = self._jobs.get(str(job_id))
             if job is not None and job.status not in ACTIVE:
                 return job
             time.sleep(poll)
@@ -377,7 +461,9 @@ class JobManager:
 
 def _run_cli(job: Job, cmd: List[str], env: Dict[str, str], manager: JobManager) -> Tuple[int, str]:
     """Run the CLI; returns (exit code, end of stderr + stdout). ``TIMED_OUT`` = stopped on timeout."""
-    proc = subprocess.Popen(cmd, cwd=str(manager.out), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+    ws = manager.workspace(job.token_id)
+    ws.mkdir(parents=True, exist_ok=True)
+    proc = subprocess.Popen(cmd, cwd=str(ws), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
     with manager._lock:
         manager._procs[job.id] = proc

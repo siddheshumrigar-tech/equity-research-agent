@@ -20,7 +20,8 @@ from urllib.parse import quote
 from .. import __version__
 from .config import ServerConfig
 from .jobs import ACTIVE, DONE, Job, JobManager, error_code
-from .security import SecurityError, check_size, confine, normalise_ticker
+from .security import (DEFAULT_TOKEN_ID, SecurityError, check_size, confine, normalise_ticker, normalise_token_id,
+                       token_workspace)
 
 # Output files of one ticker: (key, file-name pattern relative to the output dir, media type)
 OUTPUT_FILES: Tuple[Tuple[str, str, str], ...] = (
@@ -84,6 +85,9 @@ class ToolService:
         self.out = Path(cfg.output_dir).resolve()
         self._validate_lock = threading.Lock()  # one in-process model run at a time
 
+    def workspace(self, token_id: str = DEFAULT_TOKEN_ID) -> Path:
+        return token_workspace(self.out, token_id)
+
     # ------------------------------------------------------------------ #
     # helpers
     # ------------------------------------------------------------------ #
@@ -112,11 +116,12 @@ class ToolService:
             raise SecurityError("invalid_json", f"{name} must be a JSON object.")
         return text, data
 
-    def _resolve(self, ticker=None, job_id=None) -> Tuple[str, Optional[Job]]:
-        """Ticker (and job, when given) from ``ticker`` or ``job_id``."""
+    def _resolve(self, ticker=None, job_id=None, token_id: str = DEFAULT_TOKEN_ID) -> Tuple[str, Optional[Job]]:
+        """Ticker (and job, when given) from ``ticker`` or ``job_id``, scoped to ``token_id``."""
+        tid = normalise_token_id(token_id)
         job = None
         if job_id:
-            job = self.jobs.get(str(job_id))
+            job = self.jobs.get(str(job_id), token_id=tid)
             if job is None:
                 raise SecurityError("job_not_found", f"No job with id '{str(job_id)[:64]}'.")
         if ticker:
@@ -140,7 +145,7 @@ class ToolService:
     # ------------------------------------------------------------------ #
     # 1. start draft
     # ------------------------------------------------------------------ #
-    def start_draft(self, ticker, refresh: bool = False, token_id: str = "") -> dict:
+    def start_draft(self, ticker, refresh: bool = False, token_id: str = DEFAULT_TOKEN_ID) -> dict:
         try:
             job, note = self.jobs.start_draft(ticker, refresh=bool(refresh), token_id=token_id)
         except SecurityError as exc:
@@ -151,7 +156,7 @@ class ToolService:
     # ------------------------------------------------------------------ #
     # 2. start render
     # ------------------------------------------------------------------ #
-    def start_render(self, ticker, narrative, analyst_inputs=None, token_id: str = "") -> dict:
+    def start_render(self, ticker, narrative, analyst_inputs=None, token_id: str = DEFAULT_TOKEN_ID) -> dict:
         try:
             normalise_ticker(ticker)
             nar_text, _ = self._content("narrative", narrative, required=True)
@@ -166,8 +171,12 @@ class ToolService:
     # ------------------------------------------------------------------ #
     # 3. job status
     # ------------------------------------------------------------------ #
-    def job_status(self, job_id) -> dict:
-        job = self.jobs.get(str(job_id)) if job_id else None
+    def job_status(self, job_id, token_id: str = DEFAULT_TOKEN_ID) -> dict:
+        try:
+            tid = normalise_token_id(token_id)
+            job = self.jobs.get(str(job_id), token_id=tid) if job_id else None
+        except SecurityError as exc:
+            return fail(exc.code, exc.message)
         if job is None:
             return fail("job_not_found", f"No job with id '{str(job_id)[:64]}'.")
         return {"ok": True, "job": job.public()}
@@ -175,9 +184,11 @@ class ToolService:
     # ------------------------------------------------------------------ #
     # 4. research pack
     # ------------------------------------------------------------------ #
-    def get_research_pack(self, ticker=None, job_id=None) -> dict:
+    def get_research_pack(self, ticker=None, job_id=None, token_id: str = DEFAULT_TOKEN_ID) -> dict:
         try:
-            sym, job = self._resolve(ticker, job_id)
+            tid = normalise_token_id(token_id)
+            sym, job = self._resolve(ticker, job_id, token_id=tid)
+            ws = self.workspace(tid)
         except SecurityError as exc:
             return fail(exc.code, exc.message)
         not_ready = self._job_ready(job)
@@ -186,23 +197,24 @@ class ToolService:
         if job is not None and job.status != DONE:
             return fail(job.error["code"] if job.error else "engine_error",
                         f"Job {job.id} failed: {(job.error or {}).get('message', 'no message')}", job=job.public())
-        path = confine(self.out, f"{sym}_research_pack.json")
+        path = confine(ws, f"{sym}_research_pack.json")
         if not path.is_file():
             return fail("not_found", f"No research pack for {sym}. Run start_draft first.")
         try:
             pack = json.loads(path.read_text(encoding="utf-8"))
         except ValueError as exc:
             return fail("engine_error", f"The research pack for {sym} is not readable: {exc}")
-        latest = job or self.jobs.latest(sym, status=DONE)
+        latest = job or self.jobs.latest(sym, status=DONE, token_id=tid)
         return {"ok": True, "ticker": sym, "job": latest.public() if latest else None, "research_pack": pack}
 
     # ------------------------------------------------------------------ #
     # 5. validate narrative and analyst inputs, without rendering
     # ------------------------------------------------------------------ #
-    def validate_inputs(self, ticker, narrative=None, analyst_inputs=None) -> dict:
+    def validate_inputs(self, ticker, narrative=None, analyst_inputs=None, token_id: str = DEFAULT_TOKEN_ID) -> dict:
         """The checks a render applies (``analyst_inputs.validate_analyst_inputs``, the model run with the inputs
         applied, ``narrative.check_narrative``), run on cached data only, with every error and lint returned."""
         try:
+            tid = normalise_token_id(token_id)
             sym = normalise_ticker(ticker)
         except SecurityError as exc:
             return fail(exc.code, exc.message)
@@ -237,7 +249,7 @@ class ToolService:
             ai_res["errors"] += validate_analyst_inputs(ai_data, sym)
         use_ai = ai_data is not None and not ai_res["errors"]
         notes: List[str] = []
-        tmp = confine(self.jobs.dir, f"validate-{uuid.uuid4().hex}.analyst_inputs.json") if use_ai else None
+        tmp = confine(self.jobs.jobs_dir(tid), f"validate-{uuid.uuid4().hex}.analyst_inputs.json") if use_ai else None
         res = None
         with self._validate_lock:
             try:
@@ -290,22 +302,25 @@ class ToolService:
     # ------------------------------------------------------------------ #
     # 6. summary and files
     # ------------------------------------------------------------------ #
-    def get_summary_and_files(self, ticker=None, job_id=None, include_content: Optional[Iterable[str]] = None) -> dict:
+    def get_summary_and_files(self, ticker=None, job_id=None, include_content: Optional[Iterable[str]] = None,
+                              token_id: str = DEFAULT_TOKEN_ID) -> dict:
         try:
-            sym, job = self._resolve(ticker, job_id)
+            tid = normalise_token_id(token_id)
+            sym, job = self._resolve(ticker, job_id, token_id=tid)
+            ws = self.workspace(tid)
         except SecurityError as exc:
             return fail(exc.code, exc.message)
         not_ready = self._job_ready(job)
         if not_ready:
             return not_ready
         summary = None
-        path = confine(self.out, f"{sym}_summary.json")
+        path = confine(ws, f"{sym}_summary.json")
         if path.is_file():
             try:
                 summary = json.loads(path.read_text(encoding="utf-8"))
             except ValueError:
                 summary = None
-        files = output_files(self.out, sym)
+        files = output_files(ws, sym)
         if summary is None and not files:
             return fail("not_found", f"No outputs for {sym}. Run start_draft first.")
         if isinstance(summary, dict) and isinstance(summary.get("files"), dict):
@@ -313,7 +328,7 @@ class ToolService:
             summary["files"] = {k: (Path(v).name if isinstance(v, str) else v) for k, v in summary["files"].items()}
         if isinstance(summary, dict) and isinstance(summary.get("analyst_inputs"), str):
             summary["analyst_inputs"] = Path(summary["analyst_inputs"]).name
-        latest = self.jobs.latest(sym)
+        latest = self.jobs.latest(sym, token_id=tid)
         result = {"ok": True, "ticker": sym, "job": (job or latest).public() if (job or latest) else None,
                   "summary": summary, "files": files,
                   "download": "GET <server>/files/<TICKER>/<key> with the same Authorization header, or pass "
@@ -324,12 +339,12 @@ class ToolService:
                               f"summary and files are the ticker's current outputs.")
         wanted = [include_content] if isinstance(include_content, str) else list(include_content or [])
         if wanted:
-            result["contents"] = [self._file_content(sym, str(name)) for name in wanted[:len(OUTPUT_FILES)]]
+            result["contents"] = [self._file_content(ws, sym, str(name)) for name in wanted[:len(OUTPUT_FILES)]]
         return result
 
-    def _file_content(self, sym: str, key: str) -> dict:
+    def _file_content(self, ws: Path, sym: str, key: str) -> dict:
         try:
-            found = output_file(self.out, sym, key)
+            found = output_file(ws, sym, key)
         except SecurityError as exc:
             return {"key": key[:64], "ok": False, "error": {"code": exc.code, "message": exc.message}}
         if found is None:

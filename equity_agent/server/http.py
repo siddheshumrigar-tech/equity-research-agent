@@ -16,7 +16,7 @@ import contextvars
 import json
 from typing import Optional
 
-from .security import SecurityError, TokenSet, normalise_ticker
+from .security import SecurityError, TokenSet, normalise_ticker, token_workspace
 from .service import output_file
 
 current_token_id: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("equity_agent_token_id", default=None)
@@ -67,12 +67,12 @@ class BearerAuth:
         reset = current_token_id.set(tid)
         try:
             if path.startswith("/files/") and self.output_dir is not None:
-                return await self._download(scope, send)
+                return await self._download(scope, send, tid)
             return await self.app(scope, receive, send)
         finally:
             current_token_id.reset(reset)
 
-    async def _download(self, scope, send):
+    async def _download(self, scope, send, tid: str):
         if scope.get("method") not in ("GET", "HEAD"):
             return await _send_json(send, 405, {"error": "method_not_allowed"}, headers=[(b"allow", b"GET, HEAD")])
         parts = scope["path"][len("/files/"):].split("/")
@@ -80,7 +80,8 @@ class BearerAuth:
             if len(parts) != 2 or not parts[1]:
                 raise SecurityError("not_found", "Use /files/<TICKER>/<key>.")
             sym = normalise_ticker(parts[0])
-            found = output_file(self.output_dir, sym, parts[1])
+            ws = token_workspace(self.output_dir, tid)
+            found = output_file(ws, sym, parts[1])
         except SecurityError as exc:
             status = 404 if exc.code == "not_found" else 400
             return await _send_json(send, status, {"error": exc.code, "message": exc.message})

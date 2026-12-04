@@ -42,8 +42,10 @@ class Gate:
         assert self.release.wait(30)
         code = self.results.pop(0) if self.results else 0
         if code == 0:
-            (manager.out / f"{job.ticker}_research_pack.json").write_text("{}")
-            (manager.out / f"{job.ticker}_summary.json").write_text(json.dumps(
+            ws = manager.workspace(job.token_id)
+            ws.mkdir(parents=True, exist_ok=True)
+            (ws / f"{job.ticker}_research_pack.json").write_text("{}")
+            (ws / f"{job.ticker}_summary.json").write_text(json.dumps(
                 {"status": "ok", "report_stage": "final" if job.kind == RENDER else "draft"}))
         return code, "log line"
 
@@ -169,8 +171,9 @@ def test_command_line_is_built_from_validated_parts(gated):
     job, _ = mgr.start_draft("m&m.ns", refresh=True)
     mgr.wait(job.id, 10)
     cmd = gate.commands[0]
-    assert cmd[-6:] == ["--ticker=M&M", "--output-dir", str(mgr.out), "--cache-dir", str(FIXTURES), "--offline"] \
-        or cmd[-7:] == ["--ticker=M&M", "--output-dir", str(mgr.out), "--cache-dir", str(FIXTURES), "--offline",
+    ws = mgr.workspace()
+    assert cmd[-6:] == ["--ticker=M&M", "--output-dir", str(ws), "--cache-dir", str(FIXTURES), "--offline"] \
+        or cmd[-7:] == ["--ticker=M&M", "--output-dir", str(ws), "--cache-dir", str(FIXTURES), "--offline",
                         "--refresh"]
     assert "--refresh" in cmd and "--render" not in cmd
     for bad in ("../x", "--render", "A/B", ""):
@@ -180,23 +183,74 @@ def test_command_line_is_built_from_validated_parts(gated):
             mgr.start_render(bad, "{}")
     assert len(mgr.jobs()) == 1
     env = mgr.environment()
-    assert "EQUITY_AGENT_SERVER_TOKEN" not in env and Path(env["EQUITY_AGENT_RUN_LOG_DIR"]).parent == mgr.out
+    assert "EQUITY_AGENT_SERVER_TOKEN" not in env and Path(env["EQUITY_AGENT_RUN_LOG_DIR"]).parent == ws
 
 
 def test_render_inputs_are_written_as_content_inside_the_output_dir(gated):
     mgr, gate = gated
     gate.release.set()
-    (mgr.out / "TCS_analyst_inputs.json").write_text('{"old": true}')
+    ws = mgr.workspace()
+    ws.mkdir(parents=True, exist_ok=True)
+    (ws / "TCS_analyst_inputs.json").write_text('{"old": true}')
     job, _ = mgr.start_render("TCS", '{"symbol": "TCS"}', '{"symbol": "TCS", "x": 1}')
     done = mgr.wait(job.id, 10)
     assert done.status == DONE and done.report_stage == "final" and "--render" in gate.commands[0]
-    assert json.loads((mgr.out / "TCS_narrative.json").read_text()) == {"symbol": "TCS"}
-    assert json.loads((mgr.out / "TCS_analyst_inputs.json").read_text()) == {"symbol": "TCS", "x": 1}
+    assert json.loads((ws / "TCS_narrative.json").read_text()) == {"symbol": "TCS"}
+    assert json.loads((ws / "TCS_analyst_inputs.json").read_text()) == {"symbol": "TCS", "x": 1}
     # a render without analyst inputs applies none: the earlier file is removed
     job, _ = mgr.start_render("TCS", '{"symbol": "TCS"}')
     mgr.wait(job.id, 10)
-    assert not (mgr.out / "TCS_analyst_inputs.json").exists()
+    assert not (ws / "TCS_analyst_inputs.json").exists()
     assert sorted(p.name for p in mgr.dir.iterdir()) == sorted(f"{j.id}.json" for j in mgr.jobs())  # inputs cleaned
+
+
+def test_per_token_workspace_and_job_isolation(tmp_path):
+    gate = Gate()
+    out = tmp_path / "out"
+    mgr = JobManager(_cfg(out), runner=gate)
+    try:
+        # token_a starts TCS; token_b can also start TCS (scoped per token, not colliding)
+        ja, note_a = mgr.start_draft("TCS", token_id="token_a")
+        jb, note_b = mgr.start_draft("TCS", token_id="token_b")
+        assert note_a == "" and note_b == "" and ja.id != jb.id
+        # ownership checks on get() and status(): neither token sees the other's job
+        assert mgr.get(ja.id, token_id="token_a") is ja
+        assert mgr.get(ja.id, token_id="token_b") is None
+        assert mgr.get(jb.id, token_id="token_a") is None
+        assert mgr.status(ja.id, token_id="token_b") is None
+        assert mgr.status(ja.id, token_id="token_a")["job_id"] == ja.id
+        gate.release.set()
+        mgr.wait(ja.id, 10)
+        mgr.wait(jb.id, 10)
+        # fresh draft reuse is scoped per token: token_c starting TCS does NOT reuse token_a's draft
+        jc, note_c = mgr.start_draft("TCS", token_id="token_c")
+        assert note_c == "" and jc.id not in (ja.id, jb.id)
+        mgr.wait(jc.id, 10)
+        reuse_a, note_ra = mgr.start_draft("TCS", token_id="token_a")
+        assert reuse_a.id == ja.id and "fresh" in note_ra
+        # render inputs are isolated: token_b rendering without analyst_inputs leaves token_a's intact
+        ra, _ = mgr.start_render("TCS", '{"symbol": "TCS", "who": "a"}', '{"symbol": "TCS", "ai": 1}',
+                                 token_id="token_a")
+        mgr.wait(ra.id, 10)
+        rb, _ = mgr.start_render("TCS", '{"symbol": "TCS", "who": "b"}', None, token_id="token_b")
+        mgr.wait(rb.id, 10)
+        assert json.loads((mgr.workspace("token_a") / "TCS_narrative.json").read_text())["who"] == "a"
+        assert json.loads((mgr.workspace("token_a") / "TCS_analyst_inputs.json").read_text())["ai"] == 1
+        assert json.loads((mgr.workspace("token_b") / "TCS_narrative.json").read_text())["who"] == "b"
+        assert not (mgr.workspace("token_b") / "TCS_analyst_inputs.json").exists()
+    finally:
+        gate.release.set()
+        mgr.shutdown()
+
+    # restart reloads jobs from every output/<token_id>/.jobs/ and preserves ownership
+    mgr2 = JobManager(_cfg(out), runner=Gate())
+    try:
+        assert mgr2.get(ja.id, token_id="token_a").status == DONE
+        assert mgr2.get(ja.id, token_id="token_b") is None
+        assert mgr2.get(jb.id, token_id="token_b").status == DONE
+        assert mgr2.get(jb.id, token_id="token_a") is None
+    finally:
+        mgr2.shutdown()
 
 
 def test_rate_limit_on_job_starts_per_token(tmp_path):
@@ -303,15 +357,16 @@ def test_real_draft_then_render(real):
     assert note == ""
     done = real.wait(job.id, 300)
     assert (done.status, done.exit_code, done.error, done.report_stage) == (DONE, 0, None, "draft"), done.log_tail
+    ws = real.workspace()
     for name in ("TATATECH_Financial_Model.xlsx", "TATATECH_Equity_Research_Report.pdf", "TATATECH_summary.json",
                  "TATATECH_research_pack.json"):
-        assert (real.out / name).is_file(), name
+        assert (ws / name).is_file(), name
     render, note = real.start_render("TATATECH", (AGENT / "TATATECH_narrative.json").read_text(encoding="utf-8"),
                                      (AGENT / "TATATECH_analyst_inputs.json").read_text(encoding="utf-8"))
     assert note == ""
     done = real.wait(render.id, 300)
     assert (done.status, done.exit_code, done.report_stage) == (DONE, 0, "final"), done.log_tail
-    summary = json.loads((real.out / "TATATECH_summary.json").read_text(encoding="utf-8"))
+    summary = json.loads((ws / "TATATECH_summary.json").read_text(encoding="utf-8"))
     assert summary["report_stage"] == "final" and summary["status"] == "ok"
     assert not list(real.out.parent.glob("**/learnings.json"))  # history is off in tests
 

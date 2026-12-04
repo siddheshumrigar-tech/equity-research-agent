@@ -86,6 +86,8 @@ def check_size(name: str, text: str, limit: int) -> int:
 # bearer tokens
 # --------------------------------------------------------------------------- #
 MIN_TOKEN_LENGTH = 16
+DEFAULT_TOKEN_ID = "default"
+TOKEN_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 
 
 def parse_tokens(raw: Optional[str]) -> Tuple[str, ...]:
@@ -96,6 +98,23 @@ def parse_tokens(raw: Optional[str]) -> Tuple[str, ...]:
 def token_id(token: str) -> str:
     """A short, non-reversible label for a token (logs, job records, rate-limit key). Never the token itself."""
     return "tok-" + hashlib.sha256(token.encode("utf-8")).hexdigest()[:12]
+
+
+def normalise_token_id(tid: Optional[str] = None) -> str:
+    """Safe, deterministic workspace identifier for a token (or ``'default'`` for direct unit-test calls)."""
+    if tid is None:
+        return DEFAULT_TOKEN_ID
+    if not isinstance(tid, str):
+        raise SecurityError("path_not_allowed", "token_id must be a string.")
+    val = tid.strip() or DEFAULT_TOKEN_ID
+    if not TOKEN_ID_RE.fullmatch(val) or val == "history":
+        raise SecurityError("path_not_allowed", "invalid token workspace identifier.")
+    return val
+
+
+def token_workspace(output_dir, tid: Optional[str] = None) -> Path:
+    """Per-token output directory ``<output_dir>/<token_id>``, strictly confined inside ``output_dir``."""
+    return confine(output_dir, normalise_token_id(tid))
 
 
 class TokenSet:

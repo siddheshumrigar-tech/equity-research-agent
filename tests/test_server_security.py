@@ -9,7 +9,8 @@ import pytest
 from equity_agent.server.config import ConfigError, ServerConfig
 from equity_agent.server.http import SCOPE_KEY, BearerAuth
 from equity_agent.server.security import (RateLimiter, SecurityError, TokenSet, check_size, confine,
-                                          normalise_ticker, parse_tokens, token_id)
+                                          normalise_ticker, normalise_token_id, parse_tokens, token_id,
+                                          token_workspace)
 
 TOKEN = "test-token-0123456789abcdef"
 OTHER = "other-token-0123456789abcdef"
@@ -117,6 +118,22 @@ def test_token_set_rules():
         TokenSet(["short"])
     assert parse_tokens(f" {TOKEN} , {OTHER},, ") == (TOKEN, OTHER)
     assert parse_tokens(None) == ()
+
+
+def test_token_workspace_confines_and_normalises(tmp_path):
+    base = tmp_path / "out"
+    base.mkdir()
+    tid = token_id(TOKEN)
+    assert tid.startswith("tok-") and len(tid) == 16
+    assert normalise_token_id(None) == "default"
+    assert normalise_token_id("") == "default"
+    assert normalise_token_id(tid) == tid
+    assert token_workspace(base, tid) == base.resolve() / tid
+    assert token_workspace(base, None) == base.resolve() / "default"
+    for bad in ("../evil", "a/b", "a\\b", ".jobs", ".hidden", "..", "history", "a\x00b", 123):
+        with pytest.raises(SecurityError) as exc:
+            token_workspace(base, bad)
+        assert exc.value.code == "path_not_allowed"
 
 
 def test_size_cap():
@@ -233,12 +250,16 @@ def _request(app, path, token=None, method="GET", scheme="Bearer"):
 @pytest.fixture()
 def out(tmp_path):
     d = tmp_path / "out"
-    (d / "history").mkdir(parents=True)
-    (d / "TCS_summary.json").write_text('{"status": "ok"}')
-    (d / "TCS_Equity_Research_Report.pdf").write_bytes(b"%PDF-" + b"x" * 200_000)
-    (d / "TCS_private_notes.txt").write_text("not an output file")
-    (d / ".jobs").mkdir()
-    (d / ".jobs" / "abc.json").write_text("{}")
+    ws = d / token_id(TOKEN)
+    (ws / "history").mkdir(parents=True)
+    (ws / "TCS_summary.json").write_text('{"status": "ok"}')
+    (ws / "TCS_Equity_Research_Report.pdf").write_bytes(b"%PDF-" + b"x" * 200_000)
+    (ws / "TCS_private_notes.txt").write_text("not an output file")
+    (ws / ".jobs").mkdir()
+    (ws / ".jobs" / "abc.json").write_text("{}")
+    other_ws = d / token_id(OTHER)
+    other_ws.mkdir(parents=True)
+    (other_ws / "TCS_summary.json").write_text('{"status": "other_secret"}')
     (tmp_path / "secret.txt").write_text("secret")
     return d
 
@@ -262,19 +283,26 @@ def test_health_route_needs_no_token_and_says_nothing(out):
 
 
 def test_download_route_serves_only_output_files(out):
-    app = lambda inner: BearerAuth(inner, TokenSet([TOKEN]), output_dir=out)  # noqa: E731
+    ws = out / token_id(TOKEN)
+    app = lambda inner: BearerAuth(inner, TokenSet([TOKEN, OTHER]), output_dir=out)  # noqa: E731
     status, headers, body, _ = _request(app, "/files/TCS/pdf", TOKEN)
-    assert status == 200 and body == (out / "TCS_Equity_Research_Report.pdf").read_bytes()
+    assert status == 200 and body == (ws / "TCS_Equity_Research_Report.pdf").read_bytes()
     assert headers[b"content-type"] == b"application/pdf" and headers[b"content-length"] == str(len(body)).encode()
     status, _, body, _ = _request(app, "/files/tcs/TCS_summary.json", TOKEN)  # by file name; ticker is normalised
     assert status == 200 and json.loads(body) == {"status": "ok"}
+    # OTHER cannot download TOKEN's PDF, and gets only OTHER's own TCS_summary.json
+    status, _, body, _ = _request(app, "/files/TCS/pdf", OTHER)
+    assert status == 404 and b"%PDF" not in body
+    status, _, body, _ = _request(app, "/files/TCS/summary", OTHER)
+    assert status == 200 and json.loads(body) == {"status": "other_secret"}
     status, headers, body, _ = _request(app, "/files/TCS/pdf", TOKEN, method="HEAD")
     assert status == 200 and body == b"" and int(headers[b"content-length"]) > 200_000
     for path in ("/files/TCS/TCS_private_notes.txt", "/files/TCS/../secret.txt", "/files/TCS/..%2Fsecret.txt",
                  "/files/TCS/.jobs/abc.json", "/files/TCS/excel", "/files/TCS/", "/files/TCS", "/files/TCS/pdf/x",
-                 "/files/../TCS/pdf", "/files/..%2F/pdf", "/files/TCS//etc/passwd", "/files/NOPE/pdf"):
+                 "/files/../TCS/pdf", "/files/..%2F/pdf", "/files/TCS//etc/passwd", "/files/NOPE/pdf",
+                 f"/files/../{token_id(OTHER)}/TCS_summary.json"):
         status, _, body, _ = _request(app, path, TOKEN)
         assert status in (400, 404), path
-        assert b"secret" not in body and b"not an output file" not in body
+        assert b"secret" not in body and b"not an output file" not in body and b"other_secret" not in body
     assert _request(app, "/files/TCS/pdf", TOKEN, method="POST")[0] == 405
     assert _request(app, "/files/TCS/pdf")[0] == 401
