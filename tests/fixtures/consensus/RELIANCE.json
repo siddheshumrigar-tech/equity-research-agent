@@ -1,0 +1,54 @@
+{
+ "_note": "yfinance 1.8.0 analyst fields for RELIANCE.NS, saved 2026-12-04 by the step 7 consensus spike (docs/upgrade/step7-consensus-spike.md); trimmed to the fields equity_agent/consensus.py reads.",
+ "info": {
+  "targetMeanPrice": 1610.0,
+  "targetMedianPrice": 1600.0,
+  "targetHighPrice": 1890.0,
+  "targetLowPrice": 1280.0,
+  "numberOfAnalystOpinions": 25,
+  "recommendationKey": "strong_buy",
+  "recommendationMean": 1.34615,
+  "currency": "INR",
+  "financialCurrency": "INR"
+ },
+ "earnings_estimate": [
+  {
+   "period": "0y",
+   "avg": 68.64379,
+   "low": 57.2,
+   "high": 78.2,
+   "yearAgoEps": 59.69,
+   "numberOfAnalysts": 26,
+   "currency": "INR"
+  },
+  {
+   "period": "+1y",
+   "avg": 73.11422,
+   "low": 58.8,
+   "high": 90.7,
+   "yearAgoEps": 68.64379,
+   "numberOfAnalysts": 26,
+   "currency": "INR"
+  }
+ ],
+ "revenue_estimate": [
+  {
+   "period": "0y",
+   "avg": 12639366556060,
+   "low": 11122935476480,
+   "high": 14519437000000,
+   "yearAgoRevenue": 5056490000000,
+   "numberOfAnalysts": 22,
+   "currency": "INR"
+  },
+  {
+   "period": "+1y",
+   "avg": 12627983205600,
+   "low": 10912000000000,
+   "high": 14594812432730,
+   "yearAgoRevenue": 6972803500000,
+   "numberOfAnalysts": 24,
+   "currency": "INR"
+  }
+ ]
+}

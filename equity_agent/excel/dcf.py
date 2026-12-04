@@ -15,7 +15,8 @@ DCF_LINE_KEYS = ["revenue", "growth", "ebitda", "dep", "ebit", "ebit_margin", "t
 DCF_ROWS = {k: 5 + i for i, k in enumerate(DCF_LINE_KEYS)}
 _SUM_KEYS = ["wacc", "g", "vdate", "stub", "ic_prev", "ic_last", "roic_raw", "roic_cap", "roic", "ronic_share",
              "ronic_ovr", "ronic_cap", "ronic", "sum_pv_explicit", "sum_pv_fade", "sum_pv", "tv", "pv_tv", "ev",
-             "tv_share", "bs_date", "cash", "inv", "debt", "minority", "equity", "shares", "dcf_value", "ke",
+             "tv_share", "bs_date", "cash", "inv", "debt", "minority", "equity", "shares", "value_bs", "gap",
+             "dcf_value", "ke",
              "div_yield", "dcf_12m", "tv_nopat_mult", None, "exit_mult", "exit_value"]
 DCF_ROWS.update({k: 6 + len(DCF_LINE_KEYS) + i for i, k in enumerate(_SUM_KEYS) if k})
 DCF_ROWS["sens_head"] = DCF_ROWS["exit_value"] + 4
@@ -30,7 +31,8 @@ def write_dcf(wb, ctx: Ctx):
     nfade = int(ctx.cfg.get("fade_years", 5))
     ntot = nf + nfade
     _title(ws, f"{fin.name} - DCF Valuation (3-stage FCFF, mid-year discounting)",
-           "Explicit years: FCFF = EBIT x (1 - t) - (capex + new leases - D&A + change in NWC); EBIT excludes other "
+           "Cash flows run from the balance sheet of the equity bridge (so cash generated since then is counted); the "
+           "value is then rolled to the valuation date at Ke - dividend yield. Explicit years: FCFF = EBIT x (1 - t) - (capex + new leases - D&A + change in NWC); EBIT excludes other "
            "income (cash and investments are added in the bridge) and lease liabilities are debt. Fade years: growth "
            "falls linearly to g; the reinvestment rate moves from the year-5 rate to g / RONIC. Terminal value = "
            "NOPAT x (1 + g) x (1 - g / RONIC) / (WACC - g).", pal)
@@ -87,7 +89,7 @@ def write_dcf(wb, ctx: Ctx):
                 "reinvestment": f"={c}{R['nopat']}*{c}{R['reinv_rate']}",
                 "fcff": f"={c}{R['nopat']}-{c}{R['reinvestment']}",
             }
-        # periods from the valuation date: only the stub of FY1 counts; each year's cash flow at its midpoint
+        # periods from the bridge balance sheet: only the stub of FY1 counts; each year's cash flow at its midpoint
         cells["frac"] = f"=$C${R['stub']}" if j == 0 else 1
         cells["period"] = (f"={c}{R['frac']}/2" if j == 0 else
                            f"=SUM($B${R['frac']}:{p}{R['frac']})+{c}{R['frac']}/2")
@@ -107,8 +109,8 @@ def write_dcf(wb, ctx: Ctx):
               "reinvestment": "Net reinvestment = capex + new leases - D&A + change in NWC (fade: NOPAT x rate)",
               "reinv_rate": "Reinvestment rate = net reinvestment / NOPAT (fade: year-5 rate -> g / RONIC)",
               "fcff": "Free cash flow to firm (FCFF)",
-              "frac": "Share of the year after the valuation date (FY1: stub)",
-              "period": "Discount period from the valuation date (years, mid-period)", "df": "Discount factor",
+              "frac": "Share of the year after the bridge balance sheet (FY1: stub)",
+              "period": "Discount period from the bridge balance sheet (years, mid-period)", "df": "Discount factor",
               "pv": "Present value of FCFF = FCFF x share x discount factor"}
     for key, lab in labels.items():
         _label(ws, R[key], 1, lab).font = Font(bold=key in ("fcff", "pv"))
@@ -126,12 +128,13 @@ def write_dcf(wb, ctx: Ctx):
             return f"={q(S_SCH)}!$B${ctx.r(S_SCH, sch_key)}"
         return f"={q(S_BS)}!${last}${bs_r[bs_key]}"
 
+    roll = f"(1+$C${R['ke']}-$C${R['div_yield']})^$C${R['gap']}"  # balance-sheet date -> valuation date
     summary = [
         ("wacc", "WACC", f"={q(S_WACC)}!$C${WACC_ROWS['wacc']}", F_PCT),
         ("g", "Terminal growth", f"={q(S_WACC)}!$C${WACC_ROWS['g']}", F_PCT),
         ("vdate", "Valuation date (Drivers)", f"={D['vdate']}", F_DATE),
-        ("stub", f"Share of {ctx.forecast.year_labels[0]} after the valuation date (Drivers, YEARFRAC)",
-         f"={D['ntm_w']}", '0.0000'),
+        ("stub", f"Share of {ctx.forecast.year_labels[0]} after the bridge balance sheet (Drivers, YEARFRAC)",
+         f"={D['dcf_stub']}", '0.0000'),
         ("ic_prev", f"Operating invested capital {ctx.forecast.year_labels[-2]}", f"={q(S_BS)}!${prevx_ic}${bic}", F_NUM),
         ("ic_last", f"Operating invested capital {ctx.forecast.year_labels[-1]}", f"={q(S_BS)}!${lastx_ic}${bic}", F_NUM),
         ("roic_raw", "Current ROIC (final explicit NOPAT / average invested capital)",
@@ -161,7 +164,10 @@ def write_dcf(wb, ctx: Ctx):
         ("minority", "Less: minority interest", bridge_ref("minority_interest", "ev_mi"), F_NUM),
         ("equity", "Equity value", f"=C{R['ev']}+C{R['cash']}+C{R['inv']}-C{R['debt']}-C{R['minority']}", F_NUM),
         ("shares", "Shares outstanding (Cr)", f"={D['shares']}", '#,##0.00'),
-        ("dcf_value", "DCF value per share today (₹)", f"=C{R['equity']}/C{R['shares']}", F_RS),
+        ("value_bs", "Equity value per share at the balance-sheet date (₹)", f"=C{R['equity']}/C{R['shares']}", F_RS),
+        ("gap", "Years from the balance sheet to the valuation date (Drivers)", f"={D['bs_gap']}", '0.0000'),
+        ("dcf_value", "DCF value per share today (₹) = value at the balance-sheet date x (1 + Ke - dividend yield) ^ "
+                      "years to the valuation date", f"=C{R['value_bs']}*{roll}", F_RS),
         ("ke", "Cost of equity", f"={q(S_WACC)}!$C${WACC_ROWS['ke']}", F_PCT),
         ("div_yield", "Dividend yield", f"={D['div_yield']}", '0.00%'),
         ("dcf_12m", "DCF value in 12 months (₹) = value x (1 + Ke - dividend yield)",
@@ -173,7 +179,7 @@ def write_dcf(wb, ctx: Ctx):
         ("exit_value", "Cross-check: exit-multiple value per share (₹)",
          f"=IFERROR((C{R['sum_pv_explicit']}+{lastx}{R['ebitda']}*C{R['exit_mult']}/(1+C{R['wacc']})"
          f"^SUM(B{R['frac']}:{lastx}{R['frac']})+C{R['cash']}"
-         f"+C{R['inv']}-C{R['debt']}-C{R['minority']})/C{R['shares']},\"n/a\")", F_RS),
+         f"+C{R['inv']}-C{R['debt']}-C{R['minority']})/C{R['shares']}*{roll},\"n/a\")", F_RS),
     ]
     for key, lab, f, fmt in summary:
         r = R[key]
@@ -209,6 +215,7 @@ def _write_sensitivity(ws, ctx: Ctx, nf: int, nfade: int):
         cell.font = Font(bold=True, color=pal.text_on_dark)
         cell.fill = _fill(pal.dark)
     bridge = f"$C${R['cash']}+$C${R['inv']}-$C${R['debt']}-$C${R['minority']}"
+    roll = f"(1+$C${R['ke']}-$C${R['div_yield']})^$C${R['gap']}"  # balance-sheet date -> valuation date
     avg_ic = f"AVERAGE($C${R['ic_prev']},$C${R['ic_last']})"
     H = HELPER_COL0
     hc = lambda k: get_column_letter(H + k)
@@ -250,7 +257,8 @@ def _write_sensitivity(ws, ctx: Ctx, nf: int, nfade: int):
             explicit = (f"SUMPRODUCT($B${R['fcff']}:${lastx}${R['fcff']},$B${R['frac']}:${lastx}${R['frac']},"
                         f"1/(1+{w_})^$B${R['period']}:${lastx}${R['period']})")
             vcol = H + 4 + 3 * nfade
-            ws.cell(hr, vcol, f'=IF({w_}-{g_}<0.005,"n/a",({explicit}+{"+".join(pv_terms)}+{tv}+{bridge})/$C${R["shares"]})')
+            ws.cell(hr, vcol, f'=IF({w_}-{g_}<0.005,"n/a",({explicit}+{"+".join(pv_terms)}+{tv}+{bridge})/$C${R["shares"]}'
+                              f'*{roll})')
             cell = ws.cell(r, 2 + j, f"={get_column_letter(vcol)}{hr}")
             cell.number_format = '#,##0'
             if i == 2 and j == 2:

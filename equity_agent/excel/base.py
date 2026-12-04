@@ -26,6 +26,7 @@ S_VAL, S_PEERS, S_SCEN, S_AI = "Valuation Summary", "Peers", "Scenarios", "Analy
 S_Q = "Quarterly"
 S_SCH = "Schedules"
 S_CHK = "Checks"
+S_MC = "Monte Carlo"
 S_RB = "Revenue Build"
 S_RAT = "Ratios"
 BUILD_FILL = "E2EFDA"  # Drivers cells that link to the revenue build
@@ -43,7 +44,7 @@ F_DATE = 'dd-mmm-yyyy'
 BLUE, BLACK, GREY = "0000FF", "000000", "7F7F7F"
 OVERRIDE_FILL = "FCE4D6"  # sourced analyst input
 INPUT_FILL = "FFF2CC"  # editable input (unlocked; the rest of each sheet is protected)
-READONLY_INPUTS = ("fade_years", "fy1_end")  # structural cells in the Drivers input block (locked)
+READONLY_INPUTS = ("fade_years", "fy1_end", "bs_date")  # structural cells in the Drivers input block (locked)
 LABEL_MAX = 60  # longer row labels keep their name; the definition moves to a cell comment
 THIN = Side(style="thin", color="D9D9D9")
 YEAR_COL0 = 7  # Drivers!G = first forecast year
@@ -73,6 +74,8 @@ class Ctx:
     drow: Dict[str, int] = field(default_factory=dict)  # driver key -> Drivers row
     refs: Dict[str, str] = field(default_factory=dict)  # named results (target, rating, upside, ...)
     flag_responses: Dict[str, str] = field(default_factory=dict)  # narrative answers to the flags (by code)
+    monte_carlo: object = None  # monte_carlo.MonteCarloResult: stored snapshot sheet when present
+    consensus: Optional[dict] = None  # consensus.compare: comparison block on the Analyst Inputs sheet
 
     @property
     def n_act(self) -> int:

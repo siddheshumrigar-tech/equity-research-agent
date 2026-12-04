@@ -72,6 +72,7 @@ _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 DRIVER_RANGES = {"sales_growth": (-0.5, 1.0), "cogs_pct": (0, 0.95), "ebitda_margin": (-0.5, 0.8),
                  "other_income_pct": (0, 0.3), "interest_rate": (0, 0.3), "dep_rate": (0, 0.6), "tax_rate": (0, 0.5),
                  "minority_pct": (-0.6, 0.6), "retire_rate": (0, 0.5), "sales_to_capital": (0.1, 50),
+                 "non_capex_growth": (0, 1.0),
                  "capex_mult": (0, 3), "cwip_ratio": (0, 5), "lease_add_pct": (0, 0.3), "lease_repay_rate": (0, 1),
                  "dso": (0, 400), "dio": (0, 400),
                  "dpo": (0, 400), "dividend_payout": (0, 1.5), "other_ca_pct": (0, 3), "other_liab_pct": (0, 3)}
@@ -295,6 +296,7 @@ class AnalystInputs:
     revenue_build: Optional[dict] = None  # raw block; revenue_build.build_revenue runs it against the financials
     guidance: List[dict] = field(default_factory=list)  # validated guidance record (changes no number)
     promoter_pledge: Optional[dict] = None  # sourced pledge figure for the PROMOTER_PLEDGE flag (changes no number)
+    consensus: Optional[dict] = None  # sourced street target / estimates for the comparison (changes no number)
     applied: List[AppliedOverride] = field(default_factory=list)
     path: str = ""
 
@@ -452,6 +454,10 @@ def validate_analyst_inputs(data: dict, symbol: Optional[str] = None) -> List[st
         errs += guidance_errors(data["guidance"])
     if data.get("promoter_pledge"):
         errs += pledge_errors(data["promoter_pledge"])
+    if data.get("consensus"):
+        from .consensus import block_errors
+
+        errs += block_errors(data["consensus"])
     overrides, ref_errs = resolve_guidance_refs(data)
     errs += ref_errs
     for i, ov in enumerate(overrides):
@@ -503,6 +509,11 @@ def validate_analyst_inputs(data: dict, symbol: Optional[str] = None) -> List[st
                                 "metric_value_cr.")
                 if not (num(s.get("multiple")) and s["multiple"] > 0):
                     errs.append(f"{where}: multiple (EV/EBITDA, x) must be a positive number.")
+                for sc_key, ok, rule in (("multiple_bull", lambda x: x >= s["multiple"], "at least the base multiple"),
+                                         ("multiple_bear", lambda x: 0 < x <= s["multiple"], "positive and at most "
+                                                                                              "the base multiple")):
+                    if s.get(sc_key) is not None and not (num(s[sc_key]) and num(s.get("multiple")) and ok(s[sc_key])):
+                        errs.append(f"{where}: {sc_key} (scenario EV/EBITDA, x) must be a number, {rule}.")
                 if not (num(s.get("stake")) and 0 < s["stake"] <= 1):
                     errs.append(f"{where}: stake (economic interest, 0-1) is required; minorities are deducted as "
                                 "(1 - stake) x segment EV.")
@@ -543,7 +554,8 @@ def parse_analyst_inputs(data: dict, symbol: Optional[str] = None, path: str = "
                        guidance=normalise_guidance(data.get("guidance") or []),
                        promoter_pledge=dict(data["promoter_pledge"]) if data.get("promoter_pledge") else None,
                        segments=list(data.get("segments", []) or []), catalysts=list(data.get("catalysts", []) or []),
-                       revenue_build=data.get("revenue_build") or None, path=path)
+                       revenue_build=data.get("revenue_build") or None, path=path,
+                       consensus=dict(data["consensus"]) if data.get("consensus") else None)
     term = data.get("terminal") or {}
     if term:
         ai.terminal_growth = term.get("growth")
@@ -612,6 +624,11 @@ SCHEMA_EXAMPLE: Dict = {
                         "previous_as_of": "YYYY-MM-DD",
                         "source": {"type": "exchange_filing", "title": "Shareholding pattern, Sep 2026",
                                    "url": "https://...", "date": "YYYY-MM-DD"}},
+    "consensus": {"as_of": "YYYY-MM-DD", "target": 3400, "target_low": 2900, "target_high": 4100, "analysts": 38,
+                  "rating": "buy", "estimates": {"FY27": {"revenue_cr": 293000, "ebitda_cr": 78000, "eps": 154.0}},
+                  "source": {"type": "other", "title": "Consensus page or broker note (comparison only; changes "
+                                                         "no model number)", "url": "https://...",
+                             "date": "YYYY-MM-DD"}},
     "revenue_build": {
         "template": "consumer (one of revenue_build.templates; omit to use revenue_build.detected_template)",
         "rationale": "segment disclosure",

@@ -1,0 +1,192 @@
+{
+ "symbol": "TATATECH",
+ "prepared_by": "Test fixture (sample data, not research)",
+ "as_of": "2026-11-16",
+ "revenue_build": {
+  "template": "capital_goods",
+  "rationale": "SAMPLE order-book build for tests on the Tata Technologies fixture (not a capital goods company); not sourced research.",
+  "segments": [
+   {
+    "name": "Power and industrial systems",
+    "kpis": {
+     "revenue_cr": {
+      "history": {
+       "FY24": 2750,
+       "FY25": 3003,
+       "FY26": 3275
+      },
+      "source": {
+       "type": "annual_report",
+       "title": "Sample data for tests (not research)",
+       "document": "AR FY26 segment note (sample)",
+       "date": "2026-11-01"
+      }
+     },
+     "order_book_cr": {
+      "history": {
+       "FY24": 7800,
+       "FY25": 8397,
+       "FY26": 9122
+      },
+      "source": {
+       "type": "investor_presentation",
+       "title": "Sample data for tests (not research)",
+       "document": "Q4 FY26 presentation (sample)",
+       "date": "2026-11-01"
+      }
+     },
+     "order_inflow_cr": {
+      "history": {
+       "FY24": 3300,
+       "FY25": 3600,
+       "FY26": 4000
+      },
+      "forecast": {
+       "FY27": 4300,
+       "FY28": 4650,
+       "FY29": 5000,
+       "FY30": 5350,
+       "FY31": 5700
+      },
+      "source": {
+       "type": "investor_presentation",
+       "title": "Sample data for tests (not research)",
+       "document": "Q2 FY27 presentation (sample)",
+       "date": "2026-11-01"
+      }
+     },
+     "execution_rate": {
+      "history": {
+       "FY24": 0.38,
+       "FY25": 0.385,
+       "FY26": 0.39
+      },
+      "forecast": {
+       "FY27": 0.39,
+       "FY28": 0.39,
+       "FY29": 0.385,
+       "FY30": 0.38,
+       "FY31": 0.38
+      },
+      "source": {
+       "type": "concall",
+       "title": "Sample data for tests (not research)",
+       "document": "Q2 FY27 call (sample)",
+       "date": "2026-11-01"
+      }
+     }
+    }
+   },
+   {
+    "name": "Defence electronics",
+    "kpis": {
+     "revenue_cr": {
+      "history": {
+       "FY24": 1450,
+       "FY25": 1550,
+       "FY26": 1823
+      },
+      "source": {
+       "type": "annual_report",
+       "title": "Sample data for tests (not research)",
+       "document": "AR FY26 segment note (sample)",
+       "date": "2026-11-01"
+      }
+     },
+     "order_book_cr": {
+      "history": {
+       "FY24": 6200,
+       "FY25": 7150,
+       "FY26": 8227
+      },
+      "source": {
+       "type": "investor_presentation",
+       "title": "Sample data for tests (not research)",
+       "document": "Q4 FY26 presentation (sample)",
+       "date": "2026-11-01"
+      }
+     },
+     "order_inflow_cr": {
+      "history": {
+       "FY24": 2100,
+       "FY25": 2500,
+       "FY26": 2900
+      },
+      "forecast": {
+       "FY27": 3200,
+       "FY28": 3500,
+       "FY29": 3800,
+       "FY30": 4100,
+       "FY31": 4400
+      },
+      "source": {
+       "type": "investor_presentation",
+       "title": "Sample data for tests (not research)",
+       "document": "Q2 FY27 presentation (sample)",
+       "date": "2026-11-01"
+      }
+     },
+     "execution_rate": {
+      "history": {
+       "FY24": 0.25,
+       "FY25": 0.25,
+       "FY26": 0.255
+      },
+      "forecast": {
+       "FY27": 0.26,
+       "FY28": 0.265,
+       "FY29": 0.27,
+       "FY30": 0.27,
+       "FY31": 0.27
+      },
+      "source": {
+       "type": "concall",
+       "title": "Sample data for tests (not research)",
+       "document": "Q2 FY27 call (sample)",
+       "date": "2026-11-01"
+      }
+     }
+    }
+   },
+   {
+    "name": "Services, exports and spares",
+    "kind": "other",
+    "kpis": {
+     "revenue_cr": {
+      "history": {
+       "FY24": 350,
+       "FY25": 382,
+       "FY26": 420
+      },
+      "source": {
+       "type": "annual_report",
+       "title": "Sample data for tests (not research)",
+       "document": "AR FY26 segment note (sample)",
+       "date": "2026-11-01"
+      }
+     },
+     "revenue_growth": {
+      "history": {
+       "FY24": 0.08,
+       "FY25": 0.09,
+       "FY26": 0.1
+      },
+      "forecast": {
+       "FY27": 0.1,
+       "FY28": 0.1,
+       "FY29": 0.09,
+       "FY30": 0.09,
+       "FY31": 0.08
+      },
+      "source": {
+       "type": "concall",
+       "title": "Sample data for tests (not research)",
+       "document": "Q2 FY27 call (sample)",
+       "date": "2026-11-01"
+      }
+     }
+    }
+   }
+  ]
+ }
+}

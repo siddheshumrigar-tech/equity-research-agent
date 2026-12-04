@@ -158,8 +158,9 @@ def write_valuation_summary(wb, ctx: Ctx):
         if f:
             _put(ws, r, 3, f, fmt)
         r += 1
-    _put(ws, R["ev_value"], 3, f'=IF(AND(ISNUMBER(C{R["peer_active"]}),C{R["ntm_ebitda"]}>0),'
-                               f'(C{R["peer_active"]}*C{R["ntm_ebitda"]}+C{R["bridge"]})/{shares},"n/a")', F_RS, bold=True)
+    ev_eq = f'C{R["peer_active"]}*C{R["ntm_ebitda"]}+C{R["bridge"]}'  # a non-positive value is not a usable leg
+    _put(ws, R["ev_value"], 3, f'=IF(ISNUMBER(C{R["peer_active"]}),IF(AND(C{R["ntm_ebitda"]}>0,{ev_eq}>0),'
+                               f'({ev_eq})/{shares},"n/a"),"n/a")', F_RS, bold=True)
     ws.cell(R["peer_mult"], 9, v.ev_source).font = Font(size=9, color=GREY)
 
     r += 1
@@ -167,7 +168,9 @@ def write_valuation_summary(wb, ctx: Ctx):
     r += 1
     _head_row(ws, r, ["Method", "Value (₹)", "Weight (input)", "Weight used", "Contribution"], pal)
     r += 1
-    methods = [("dcf", "DCF, rolled forward 12 months", f"={q(S_DCF)}!$C${dcf['dcf_12m']}", D["w_dcf"]),
+    dcf12 = f"{q(S_DCF)}!$C${dcf['dcf_12m']}"
+    methods = [("dcf", "DCF, rolled forward 12 months",
+                f'=IF({dcf12}>0,{dcf12},"n/a")', D["w_dcf"]),
                ("pe", "P/E vs own history", f"=C{R['pe_value']}", D["w_pe"]),
                ("ev", "EV/EBITDA vs peers", f"=C{R['ev_value']}", f"IF(C{R['ev_guard']}=1,0,{D['w_ev']})")]
     mrows = {}
@@ -186,6 +189,9 @@ def write_valuation_summary(wb, ctx: Ctx):
     R["blend"] = r
     ws.cell(r, 1, "Blended value (₹)").font = Font(bold=True)
     _put(ws, r, 5, f"=SUM(E{mrows['dcf']}:E{mrows['ev']})", F_RS, bold=True)
+    ws.cell(r, 9, "A method whose value is not positive (negative DCF equity value, negative NTM EPS or EBITDA, "
+                  "EBITDA at the peer multiple below net debt) shows n/a and is left out; its weight goes to the "
+                  "others").font = Font(size=9, color=GREY)
     r += 2
     ai = ctx.analyst
     sotp_rows = v.sotp
@@ -232,6 +238,8 @@ def write_valuation_summary(wb, ctx: Ctx):
     final = [
         ("sotp_on", "SOTP active (1 = yes)", sotp_active, '0'),
         ("target", "TARGET PRICE, 12 months (₹)", None, F_RS),
+        ("target_guard", "Target guard: 1 = the target is not positive (no usable method): the company cannot be "
+                         "valued by these methods, no rating", None, '0'),
         ("price", "Current price (₹)", f"={D['price']}", F_RS),
         ("upside", "Upside / (downside)", None, '+0.0%;-0.0%;0.0%'),
         ("div_yield", "Dividend yield", f"={D['div_yield']}", '0.00%'),
@@ -247,7 +255,9 @@ def write_valuation_summary(wb, ctx: Ctx):
     _put(ws, R["target"], 3, f"=IF(C{R['sotp_on']}=1,{sotp_ref},E{R['blend']})", F_RS, bold=True)
     _put(ws, R["upside"], 3, f"=C{R['target']}/C{R['price']}-1", '+0.0%;-0.0%;0.0%')
     _put(ws, R["etr"], 3, f"=C{R['upside']}+C{R['div_yield']}", '+0.0%;-0.0%;0.0%', bold=True)
-    _put(ws, R["rating"], 3, _rating_formula(f"C{R['etr']}", ctx.cfg, ctx.drv), None, bold=True)
+    _put(ws, R["target_guard"], 3, f"=IF(AND(ISNUMBER(C{R['target']}),C{R['target']}>0),0,1)", '0')
+    _put(ws, R["rating"], 3, f'=IF(C{R["target_guard"]}=1,"NOT RATED",'
+                             + _rating_formula(f"C{R['etr']}", ctx.cfg, ctx.drv)[1:] + ")", None, bold=True)
     for key in ("target", "rating"):
         ws.cell(R[key], 3).fill = _fill(pal.light)
         ws.cell(R[key], 1).fill = _fill(pal.light)
@@ -276,6 +286,32 @@ def _write_linked_sotp(ws, ctx: Ctx, R: Dict[str, int], r: int, net_cash: str, s
     ws.cell(r, 1, "Scenario scale: NTM EBITDA, active scenario / base-case Revenue Build")
     _put(ws, r, 2, f"=C{R['ntm_ebitda']}/{ntm_rb(ctx.r(S_RB, 'cons_ebitda'))}", '0.0000')
     r += 1
+    # scenario multiples: base = sourced; bull / bear = base x (1 + stress) unless the segment has a sourced one
+    from ..valuation import sotp_stress
+
+    R["sotp_stress"] = r
+    ws.cell(r, 1, "Bull / bear change in every segment multiple (config scenarios.sotp_multiple_stress)")
+    mark_input(_put(ws, r, 3, sotp_stress(ctx.cfg, "bull"), '+0%;-0%;0%'))
+    mark_input(_put(ws, r, 4, sotp_stress(ctx.cfg, "bear"), '+0%;-0%;0%'))
+    r += 1
+    _head_row(ws, r, ["Scenario multiples (x)", "Base", "Bull", "Bear", "Used (Drivers!C4)"], pal=ctx.palette)
+    r += 1
+    mult_row = {}
+    raw = {e["build_segment"]: e for e in (ai.sotp if ai else [])}
+    for s in v.sotp:
+        if s["segment"] == ELIM_SEGMENT:
+            continue
+        mult_row[s["build_segment"]] = r
+        ws.cell(r, 1, f"Multiple: {s['segment']}")
+        mark_input(_put(ws, r, 2, float(s["multiple_base"]), F_X1), sourced=True)
+        for col, key in ((3, "multiple_bull"), (4, "multiple_bear")):
+            if raw.get(s["build_segment"], {}).get(key) is not None:  # sourced scenario multiple
+                mark_input(_put(ws, r, col, float(s[key]), F_X1), sourced=True)
+            else:
+                _put(ws, r, col, f"=B{r}*(1+${get_column_letter(col)}${R['sotp_stress']})", F_X1)
+        _put(ws, r, 5, f"=CHOOSE(Drivers!$C$4,B{r},C{r},D{r})", F_X1, bold=True)
+        r += 1
+    r += 1
     _head_row(ws, r, ["Segment", "NTM EBITDA (₹ Cr)", "Multiple (x)", "EV (₹ Cr)", "Stake", "Minority (₹ Cr)",
                       "Attributable EV (₹ Cr)", "", "Source"], pal=ctx.palette)
     r += 1
@@ -291,8 +327,8 @@ def _write_linked_sotp(ws, ctx: Ctx, R: Dict[str, int], r: int, net_cash: str, s
         else:
             j = seg_row[s["build_segment"]]
             _put(ws, r, 2, f"={ntm_rb(ctx.r(S_RB, f's{j}_ebitda'))}*{k}", F_NUM)
-            for col, val, fmt in ((3, s["multiple"], F_X1), (5, s["stake"], '0%')):
-                mark_input(_put(ws, r, col, float(val), fmt), sourced=True)
+            _put(ws, r, 3, f"=$E${mult_row[s['build_segment']]}", F_X1)  # the active scenario's multiple
+            mark_input(_put(ws, r, 5, float(s["stake"]), '0%'), sourced=True)
         _put(ws, r, 4, f"=B{r}*C{r}", F_NUM)
         _put(ws, r, 6, f"=(1-E{r})*D{r}", F_NUM)
         _put(ws, r, 7, f"=D{r}-F{r}", F_NUM)
@@ -321,7 +357,9 @@ def _write_target_sensitivity(ws, ctx: Ctx, R: Dict[str, int], mrows: Dict[str, 
     """Target price grids as live formulas: WACC x g (DCF grid on the DCF sheet, rolled forward 12 months) and P/E
     multiple x NTM EPS. Only that method's value changes; the other contributions and the weights are kept."""
     pal, v, dcf = ctx.palette, ctx.val, DCF_ROWS
-    _section(ws, r, "6. Target price sensitivity (₹, live; a sourced SOTP replaces every cell)", pal, 8)
+    if v.target_grid_sotp:
+        return _write_sotp_sensitivity(ws, ctx, R, r)
+    _section(ws, r, "6. Target price sensitivity (₹, live)", pal, 8)
     sotp_on = f"$C${R['sotp_on']}"
     contrib = lambda k: f"$E${mrows[k]}"
     wt = lambda k: f"$D${mrows[k]}"
@@ -371,4 +409,46 @@ def _write_target_sensitivity(ws, ctx: Ctx, R: Dict[str, int], mrows: Dict[str, 
             _put(ws, rr, 2 + j, f, '#,##0', bold=i == 2 and j == 2)
     ws.cell(r, 9, "P/E used x (1 + step) times NTM EPS x (1 + step), times the P/E weight used, plus the DCF and "
                   "EV/EBITDA contributions").font = Font(size=9, color=GREY)
+    R["sens_end"] = hs + 1
+
+
+def _write_sotp_sensitivity(ws, ctx: Ctx, R: Dict[str, int], r: int):
+    """The sum of the parts is the target: one live grid of the SOTP value per share at every segment multiple
+    (static SOTP: segment value) x (1 + step) and NTM segment EBITDA x (1 + step). The WACC x g and P/E grids are
+    left out, because every cell of them would be the SOTP."""
+    from ..valuation import SOTP_EBITDA_STEPS, SOTP_MULT_STEPS
+
+    pal, v, D = ctx.palette, ctx.val, ctx.drv
+    _section(ws, r, "6. Target price sensitivity (₹, live): sum of the parts", pal, 8)
+    r += 1
+    R["tg_head"] = R["ts_head"] = r
+    if v.sotp_linked:  # attributable EV + net cash - adjustment
+        ev, rest = f"$G${R['sotp_ev']}", f"$G${R['sotp_cash']}-$G${R['sotp_adj']}"
+        what = "every segment multiple (rows) \\ NTM EBITDA (columns)"
+        note = ("Attributable segment EV x (1 + multiple step) x (1 + EBITDA step) + net cash - adjustment, per "
+                "share; replaces the WACC x g and P/E grids, which a sum of the parts does not use")
+    else:
+        ev, rest = f"$D${R['sotp_ev']}", f"$C${R['bridge']}-$D${R['sotp_adj']}"
+        what = "segment value: multiple (rows) \\ metric (columns)"
+        note = ("Total segment EV x (1 + step) x (1 + step) + cash + investments - borrowings - minority - "
+                "adjustment, per share; replaces the WACC x g and P/E grids, which a sum of the parts does not use")
+    ws.cell(r, 1, f"Target: {what}").font = Font(bold=True)
+    hs, sc = r + 1 + len(SOTP_MULT_STEPS), 2 + len(SOTP_EBITDA_STEPS)
+    ws.cell(hs, 1, "NTM EBITDA / metric step (input)").font = Font(size=9, color=GREY)
+    ws.cell(r, sc, "Multiple step (input)").font = Font(size=9, color=GREY)
+    for j, s in enumerate(SOTP_EBITDA_STEPS):
+        mark_input(_put(ws, hs, 2 + j, s, '+0%;-0%;0%'))
+        cell = ws.cell(r, 2 + j, f"={get_column_letter(2 + j)}${hs}")
+        cell.number_format = '+0%;-0%;0%'
+        cell.font = Font(bold=True, color=pal.text_on_dark)
+        cell.fill = _fill(pal.dark)
+    for i, s in enumerate(SOTP_MULT_STEPS):
+        rr = r + 1 + i
+        mark_input(_put(ws, rr, sc, s, '+0%;-0%;0%'))
+        _put(ws, rr, 1, f"=${get_column_letter(sc)}{rr}", '+0%;-0%;0%', bold=True)
+        for j in range(len(SOTP_EBITDA_STEPS)):
+            f = f"=({ev}*(1+$A{rr})*(1+{get_column_letter(2 + j)}${r})+{rest})/{D['shares']}"
+            _put(ws, rr, 2 + j, f, '#,##0', bold=i == 2 and j == 2)
+    ws.cell(r, 9, note).font = Font(size=9, color=GREY)
+    R["tp_head"] = hs + 1
     R["sens_end"] = hs + 1

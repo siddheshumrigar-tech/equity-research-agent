@@ -4,7 +4,10 @@ from __future__ import annotations
 from openpyxl.comments import Comment
 from openpyxl.styles import Font
 
-from .base import F_EPS, F_NUM, F_PCT, OVERRIDE_FILL, S_IS, S_RB, Ctx, _fill, _period_header, _put, _section, _title
+from openpyxl.utils import get_column_letter
+
+from .base import (F_EPS, F_NUM, F_PCT, F_X, OVERRIDE_FILL, S_DRV, S_IS, S_RB, YEAR_COL0, Ctx, _fill, _period_header,
+                   _put, _section, _title, q)
 from .layout import rb_provided
 from .quarterly import q_anchored, q_cell
 
@@ -56,7 +59,8 @@ def write_revenue_build(wb, ctx: Ctx):
         if note:
             a.comment = Comment(note, "equity-research-agent")
 
-    fmt_of = lambda kpi: {"pct": F_PCT, "inr": F_EPS, "lakh": F_EPS}.get(kpi.unit, F_NUM)
+    fmt_of = lambda kpi: {"pct": F_PCT, "inr": F_EPS, "lakh": F_EPS, "mt": F_EPS, "x": F_X}.get(kpi.unit, F_NUM)
+    stressed = bool(tpl.stress_kpi)  # the build itself follows the active scenario (metals price deck)
 
     def kpi_rows(sb, specs, key_of, indent="  "):
         """Reported (blue) and sourced forecast (orange) KPI values; projected KPIs are formulas (below)."""
@@ -77,6 +81,19 @@ def write_revenue_build(wb, ctx: Ctx):
         kpi_rows(rb.company, tpl.company_kpis, lambda key: f"c_{key}", indent="")
         co_cells = lambda i: {kpi.key: f"{c(i)}{R['c_' + kpi.key]}" for kpi in tpl.company_kpis}
 
+    if stressed:
+        deck = tpl.kpi(tpl.stress_kpi).label.split(" (")[0]
+        _section(ws, R["h_stress"], f"Scenario stress: bull / bear move the {deck.lower()} in every forecast year "
+                                    "(no growth offset)", pal, width)
+        label("stress_bull", f"{deck}: change in the bull case (config scenarios.price_deck_stress)")
+        label("stress_bear", f"{deck}: change in the bear case")
+        label("stress", f"{deck}: change in the active scenario (Drivers C4)", True)
+        put("stress_bull", 0, rb.stress, F_PCT, fill=OVERRIDE_FILL)
+        put("stress_bear", 0, -rb.stress, F_PCT, fill=OVERRIDE_FILL)
+        put("stress", 0, f"=CHOOSE({S_DRV}!$C$4,0,{c(0)}{R['stress_bull']},{c(0)}{R['stress_bear']})", F_PCT,
+            bold=True)
+        stress_cell = f"${c(0)}${R['stress']}"
+
     _section(ws, R["h_seg"], f"Segment build: {tpl.formula_text}", pal, width)
     for j, s in enumerate(rb.segments):
         k = lambda key: f"s{j}_{key}"
@@ -94,7 +111,16 @@ def write_revenue_build(wb, ctx: Ctx):
                 put(k("growth"), i, f"={c(i)}{rev}/{c(i - 1)}{rev}-1", F_PCT)
         kpi_rows(s, st.kpis, k)
         cells = lambda i: {**co_cells(i), **{kpi.key: f"{c(i)}{R[k(kpi.key)]}" for kpi in st.kpis
-                                             if kpi.key != "revenue_cr"}}
+                                             if kpi.key != "revenue_cr"}, "revenue_cr": f"{c(i)}{rev}"}
+        if stressed and s.kind is None:  # the stressed KPI in the active scenario; the growth rule reads this row
+            sk = tpl.stress_kpi
+            label(k(sk + "_scen"), f"  {tpl.kpi(sk).label.split(' (')[0]}, active scenario")
+            for y in s.history[sk]:
+                put(k(sk + "_scen"), col_of[y], f"={c(col_of[y])}{R[k(sk)]}", fmt_of(tpl.kpi(sk)))
+            for i in fc_cols:
+                put(k(sk + "_scen"), i, f"={c(i)}{R[k(sk)]}*(1+{stress_cell})", fmt_of(tpl.kpi(sk)))
+            plain = cells
+            cells = lambda i: {**plain(i), sk: f"{c(i)}{R[k(sk + '_scen')]}"}
         for i in fc_cols:
             for kpi in st.kpis:
                 if kpi.project is not None:
@@ -106,6 +132,10 @@ def write_revenue_build(wb, ctx: Ctx):
             mrow = R[k(tpl.margin_kpi)]
             for i in [col_of[y] for y in hist if y in s.history[tpl.margin_kpi]] + list(fc_cols):
                 put(k("ebitda"), i, f"={c(i)}{rev}*{c(i)}{mrow}")
+        for chk in st.segment_checks:
+            label(k("k_" + chk.key), f"  {chk.label}", note=chk.text)
+            for i in fc_cols:
+                put(k("k_" + chk.key), i, "=" + chk.excel(cells(i), cells(i - 1)), fmt_of(chk))
         label(k("share"), "  Share of segment total")
         for i in hist_cols + list(fc_cols):
             put(k("share"), i, f"={c(i)}{rev}/{c(i)}{R['seg_total']}", F_PCT)
@@ -115,8 +145,9 @@ def write_revenue_build(wb, ctx: Ctx):
     label("reported", "Reported revenue (Income Statement)")
     label("recon", "Reconciling item (reported - segments; forecast at the base-year share)")
     label("recon_pct", "  Reconciling item, % of segment total")
-    label("cons", "Revenue, base case (₹ Cr)", True)
-    label("cons_growth", "  Revenue growth, base case (Drivers, green cells)")
+    label("cons", "Revenue, active scenario (₹ Cr)" if stressed else "Revenue, base case (₹ Cr)", True)
+    label("cons_growth", "  Revenue growth, active scenario (Drivers, green cells)" if stressed
+          else "  Revenue growth, base case (Drivers, green cells)")
     rr = f"${c(base_i)}${R['recon_pct']}"
     for i in hist_cols + list(fc_cols):
         put("seg_total", i, "=" + "+".join(f"{c(i)}{R[f's{j}_rev']}" for j in range(len(rb.segments))), bold=True)
@@ -153,12 +184,13 @@ def write_revenue_build(wb, ctx: Ctx):
 
     _section(ws, R["h_scen"], "Active scenario (Drivers C4)", pal, width)
     g_row = ctx.drow["sales_growth"]
-    label("offset", "Scenario growth offset (Drivers: active - base revenue growth)")
+    label("offset", "Scenario growth offset (not applied: bull / bear move the price deck above)" if stressed
+          else "Scenario growth offset (Drivers: active - base revenue growth)")
     label("scen_rev", "Revenue, active scenario (to the Income Statement)", True)
     label("scen_growth", "  Revenue growth, active scenario")
     put("scen_rev", n - 1, f"={ctx.ref(S_IS, 'sales', n - 1)}", bold=True)
     for i in fc_cols:
-        put("offset", i, f"=Drivers!$F${g_row}-Drivers!$C${g_row}", F_PCT)
+        put("offset", i, 0 if stressed else f"=Drivers!$F${g_row}-Drivers!$C${g_row}", F_PCT)
         put("scen_rev", i, f"={c(i - 1)}{R['scen_rev']}*(1+{c(i)}{R['cons_growth']}+{c(i)}{R['offset']})", bold=True)
         put("scen_growth", i, f"={c(i)}{R['scen_rev']}/{c(i - 1)}{R['scen_rev']}-1", F_PCT)
 
@@ -177,4 +209,20 @@ def write_revenue_build(wb, ctx: Ctx):
         for i in co_hist + list(fc_cols):
             put("xc_implied", i, "=" + xc.excel_implied(co_cells(i)))
             put("xc_gap", i, f"={c(i)}{R['xc_implied']}/{c(i)}{R['cons']}-1", F_PCT)
+    if tpl.company_checks:  # per forecast year, on the company KPIs, segment totals and the model's EBITDA margin
+        own = [j for j, s in enumerate(rb.segments) if s.kind is None]
+        m_row = ctx.drow["ebitda_margin"]
+
+        def chk_cells(i):
+            out = {**co_cells(i), "revenue_cr": f"{c(i)}{R['cons']}"}
+            for key in tpl.sums:
+                out[f"total_{key}"] = "(" + ("+".join(f"{c(i)}{R[f's{j}_{key}']}" for j in own) or "0") + ")"
+            if i >= n:
+                out["ebitda_margin"] = f"{q(S_DRV)}!${get_column_letter(YEAR_COL0 + i - n)}${m_row}"
+            return out
+
+        for chk in tpl.company_checks:
+            label("k_" + chk.key, chk.label, note=chk.text)
+            for i in fc_cols:
+                put("k_" + chk.key, i, "=" + chk.excel(chk_cells(i), chk_cells(i - 1)), fmt_of(chk))
     ws.freeze_panes = "B5"

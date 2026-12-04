@@ -147,9 +147,10 @@ def data_notes(r: R, num: int) -> list:
         "CWIP held as a ratio to capex; new leases and lease principal repaid forecast from their 3-year ratios.",
         "DCF: FCFF for 5 explicit years, 5 fade years (growth to g; reinvestment rate from the year-5 rate to "
         f"g / RONIC, RONIC capped at {res.cfg.get('ronic_cap', 1.0):.0%}) and a value-driver terminal value; "
-        "discounted from the valuation date (only the part of the first forecast year still to come, each year's "
-        "cash flow at its midpoint); equity bridge on the latest balance sheet reported by the valuation date; "
-        "rolled forward 12 months at cost of equity minus dividend yield.",
+        "equity bridge on the latest balance sheet reported by the valuation date; cash flows discounted from that "
+        "balance-sheet date (the part of the first forecast year after it, each year's cash flow at its midpoint), so "
+        "cash generated since the balance sheet is counted; the value is rolled to the valuation date, and then "
+        "forward 12 months, at cost of equity minus dividend yield. The WACC debt weight uses the same balance sheet.",
         "Relative: P/E = current P/E + "
         f"{res.cfg['relative']['pe_reversion']:.0%} of the gap to the median fiscal-year-end P/E of the last 5 years "
         "(actual traded prices, that year's share count, EPS excluding exceptional items; years above 2x the median "

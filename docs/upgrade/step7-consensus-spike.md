@@ -1,0 +1,69 @@
+# Step 7 spike: analyst consensus from yfinance for NSE stocks
+
+Run on 4 December 2026 with yfinance 1.8.0 (the version in the project environment), one `Ticker` object per
+symbol, 2 seconds between symbols, seven symbols. Question from the roadmap: is yfinance coverage of analyst data
+good enough to fetch consensus automatically, or must it be a sourced host-agent input?
+
+## Result
+
+Coverage is good enough to fetch. Every symbol tried, including two mid caps and a recently listed company,
+returned a full set of targets, the analyst count, a recommendation and EPS and revenue estimates for two fiscal
+years, all in rupees.
+
+| Symbol | Target mean | Median | Low - high | Analysts | Recommendation | EPS: current FY / next FY (analysts) | Revenue, Rs Cr: current FY / next FY (analysts) |
+|---|---|---|---|---|---|---|---|
+| TCS.NS | 2,415 | 2,400 | 1,920 - 3,266 | 41 | buy (2.27) | 154.0 / 160.7 (35 / 37) | 293,138 / 306,677 (42) |
+| RELIANCE.NS | 1,610 | 1,600 | 1,280 - 1,890 | 25 | strong buy (1.35) | 68.6 / 73.1 (26) | 1,263,937 / 1,262,798 (22) |
+| MARUTI.NS | 14,542 | 14,519 | 11,600 - 17,518 | 38 | strong buy (1.47) | 406.7 / 546.6 (35) | 216,465 / 239,756 (39) |
+| TATATECH.NS | 758 | 713 | 535 - 1,340 | 14 | hold (3.21) | 19.0 / 23.2 (15) | 6,930 / 7,811 (15) |
+| ASIANPAINT.NS | 2,765 | 2,850 | 1,925 - 3,300 | 34 | buy (2.18) | 53.8 / 60.7 (34) | 41,735 / 44,988 (32) |
+| POLICYBZR.NS | 1,454 | 1,390 | 1,050 - 2,275 | 23 | buy (2.04) | 23.6 / 28.4 (19) | 9,034 / 9,382 (22) |
+| KPITTECH.NS | 607 | 580 | 470 - 846 | 21 | hold (2.58) | 20.7 / 29.3 (17) | 6,791 / 7,382 (19) |
+
+Where the fields are:
+
+* `Ticker.info`: `targetMeanPrice`, `targetMedianPrice`, `targetHighPrice`, `targetLowPrice`,
+  `numberOfAnalystOpinions`, `recommendationKey`, `recommendationMean`, `forwardEps` (the next fiscal year's EPS),
+  `currency`. `Ticker.analyst_price_targets` repeats the targets.
+* `Ticker.earnings_estimate` and `Ticker.revenue_estimate`: rows `0q`, `+1q`, `0y` (current fiscal year), `+1y`
+  (next fiscal year) with `avg`, `low`, `high`, `numberOfAnalysts`, `yearAgoEps` / `yearAgoRevenue`, `currency`.
+  Revenue is in rupees (divide by 1e7 for Rs Cr).
+* Also present, not used: `eps_trend` (estimate 7 / 30 / 60 / 90 days ago), `recommendations_summary` (counts of
+  strong buy / buy / hold / sell / strong sell for the last months), `growth_estimates`.
+
+## Gaps and traps
+
+1. **No EBITDA estimate.** Only EPS and revenue. EBITDA consensus can come only from the host agent's sourced block.
+2. **The fiscal year is not named.** `0y` and `+1y` carry no year-end date. The engine therefore maps them to the
+   model's FY1 and FY2 only when Yahoo's year-ago figure is the last reported year: year-ago revenue within 5% of
+   reported revenue, else year-ago EPS within 5% of reported EPS (as reported or excluding exceptional items).
+   Otherwise the estimates are left out and a note says so.
+3. **One bad revenue base in five.** For RELIANCE the year-ago revenue is Rs 505,649 Cr against Rs 1,055,780 Cr
+   reported for FY26 (Yahoo's revenue definition for the company differs), while its year-ago EPS (59.69) equals
+   reported EPS exactly. The engine then matches the years on EPS, shows the EPS rows and drops the revenue rows,
+   with a note. The other four match on revenue to within 0.03%.
+4. **EPS is "normalized".** Year-ago EPS is 2% to 14% away from reported EPS where a year had exceptional items
+   (TCS 145.5 against 136.0 reported and 144.6 excluding exceptional items). The comparison labels the row
+   "normalised EPS".
+5. **No date on the consensus itself.** Yahoo gives no "as of" for the mean target; the engine labels the data with
+   its own fetch time. Targets can lag by weeks after results.
+6. **The spike prices are the live Yahoo prices on 4 December**, not the fixture prices (11-12 November); the
+   comparison in the reports uses the report's own price for the upside to the consensus target.
+7. **Stability of the interface.** These are scraped Yahoo endpoints; fields have moved between yfinance versions
+   before. The fetch is wrapped: any failure leaves the consensus empty and adds a warning, never an error.
+
+## Decision
+
+* Fetch consensus with the existing market-data fetch (`market_data.download_market_data`), store it in the same
+  cache file (`cache/<SYMBOL>/market_data.json` -> `consensus`), label it "market data" with the Yahoo ticker and
+  the fetch time. It is optional and never blocks a run (`EQUITY_AGENT_CONSENSUS=0` or `consensus.fetch: false`
+  in `config/market.json` switches it off). A cache written before this change simply has no consensus until it
+  is next refreshed; the offline fixtures therefore show none and their outputs do not change.
+* Also accept a sourced `consensus` block in `analyst_inputs.json` (target, range, analysts, rating, FY estimates
+  of revenue, EBITDA and EPS). Each figure it gives replaces the market-data figure for that row, and every row is
+  labelled with its source.
+* Consensus never changes a model number. A `CONSENSUS_GAP` flag (low above 15%, medium above 30%) says when the
+  model target is far from the street.
+
+Offline test samples (the fields the engine reads, trimmed): `tests/fixtures/consensus/TCS.json`,
+`TATATECH.json`, `RELIANCE.json`.

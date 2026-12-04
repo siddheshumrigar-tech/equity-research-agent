@@ -79,6 +79,8 @@ def test_each_check_fires(built_tata, tmp_path):
     ppe[f"{first_f}{_labels(ppe)['Closing net block (Fixed assets)']}"] = -1
     wb["DCF Valuation"][f"C{DCF_ROWS['g']}"] = 0.5
     wb["Valuation Summary"][f"D{_labels(wb['Valuation Summary'])['DCF, rolled forward 12 months']}"] = 0.9
+    vsl = _labels(wb["Valuation Summary"])
+    wb["Valuation Summary"][f"C{[r for k, r in vsl.items() if k.startswith('Target guard')][0]}"] = 1  # no usable method
     sc = wb["Scenarios"]
     t = _labels(sc)["Scenario value, model blend (₹)"]
     sc[f"B{t}"] = 0

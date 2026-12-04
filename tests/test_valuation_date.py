@@ -56,6 +56,7 @@ def test_fiscal_year_end_reproduces_the_old_dcf(res_tcs):
     v = _value_at(res_tcs, date(2026, 3, 31))
     L, w = res_tcs.fin.lines, v.wacc
     assert v.ntm_weight == pytest.approx(1.0)
+    assert (v.dcf_stub, v.bridge_gap_years, v.bridge_roll) == (1.0, 0.0, 1.0)
     assert v.periods == pytest.approx([t - 0.5 for t in range(1, 11)])
     old_pv = [f / (1 + w) ** (t - 0.5) for t, f in enumerate(v.fcff, 1)]
     old_ev = sum(old_pv) + v.terminal_value / (1 + w) ** 9.5
@@ -69,9 +70,20 @@ def test_fiscal_year_end_reproduces_the_old_dcf(res_tcs):
 
 
 def test_today_uses_stub_and_latest_balance_sheet(res_tcs):
+    """The DCF starts at the bridge balance sheet (Sep 2026), so the cash generated between it and the valuation
+    date is counted; the value is then rolled to the valuation date at Ke - dividend yield."""
     v, fin = res_tcs.valuation, res_tcs.fin
-    s = ntm_weight(fin, date.fromisoformat(v.valuation_date))
-    assert v.year_fraction[0] == pytest.approx(s) and v.ntm_weight == pytest.approx(s)
+    vd = date.fromisoformat(v.valuation_date)
+    assert v.ntm_weight == pytest.approx(ntm_weight(fin, vd))  # the NTM weight still runs from the valuation date
+    s = (date(2027, 3, 31) - date(2026, 9, 30)).days / 365
+    gap = (vd - date(2026, 9, 30)).days / 365
+    assert v.dcf_stub == pytest.approx(s) and v.year_fraction[0] == pytest.approx(s)
+    assert v.bridge_gap_years == pytest.approx(gap)
+    assert s == pytest.approx(v.ntm_weight + gap)  # the stub is longer by exactly the gap
+    assert v.bridge_roll == pytest.approx((1 + v.ke - v.dividend_yield) ** gap)
+    assert v.dcf_value == pytest.approx(v.equity_value / v.shares_cr * v.bridge_roll, rel=1e-12)
+    assert v.debt == pytest.approx(fin.latest_bs["borrowings"])  # WACC debt weight on the same balance sheet
+    assert v.weight_debt == pytest.approx(v.debt / (v.debt + v.market_cap))
     assert v.periods[0] == pytest.approx(s / 2)
     assert v.periods[1] == pytest.approx(s + 0.5)
     assert v.pv_fcff[0] == pytest.approx(v.fcff[0] * s * v.discount_factors[0])
@@ -81,13 +93,30 @@ def test_today_uses_stub_and_latest_balance_sheet(res_tcs):
     n = len(res_tcs.forecast.years)
     assert v.exit_value == pytest.approx(
         (v.sum_pv_explicit + res_tcs.forecast.lines["ebitda"][-1] * v.exit_multiple / (1 + v.wacc) ** (s + n - 1)
-         + v.cash + v.investments - v.borrowings - v.minority_interest) / v.shares_cr, rel=1e-12)
+         + v.cash + v.investments - v.borrowings - v.minority_interest) / v.shares_cr * v.bridge_roll, rel=1e-12)
+
+
+def test_stub_cash_is_counted_once(res_tcs):
+    """Moving the valuation date within the half-year changes neither the cash flows counted nor the bridge: the
+    value moves only by the roll-forward (before the fix, FCFF between the balance sheet and the date was lost)."""
+    a, b = _value_at(res_tcs, date(2026, 10, 1)), _value_at(res_tcs, date(2026, 12, 15))
+    assert a.bridge_date == b.bridge_date == "Sep 2026"
+    assert a.enterprise_value == pytest.approx(b.enterprise_value, rel=1e-12)
+    assert a.equity_value == pytest.approx(b.equity_value, rel=1e-12)
+    assert b.dcf_value / a.dcf_value == pytest.approx((1 + a.ke - a.dividend_yield) ** (75 / 365), rel=1e-12)
+    assert b.dcf_value > a.dcf_value
 
 
 def test_excel_valuation_date_parity(recalc_tcs, res_tcs):
     v = res_tcs.valuation
     get = lambda key: recalc_tcs[("DCF VALUATION", f"C{DCF_ROWS[key]}")]
-    assert get("stub") == pytest.approx(v.ntm_weight, abs=1e-12)
+    assert get("stub") == pytest.approx(v.dcf_stub, abs=1e-12)
+    assert get("gap") == pytest.approx(v.bridge_gap_years, abs=1e-12)
+    assert get("value_bs") == pytest.approx(v.equity_value / v.shares_cr, abs=0.01)
+    assert get("dcf_value") == pytest.approx(v.dcf_value, abs=0.01)
+    assert get("exit_value") == pytest.approx(v.exit_value, abs=0.01)
+    assert recalc_tcs[("CAPM & WACC", "C13")] == pytest.approx(v.debt, abs=0.01)
+    assert get("wacc") == pytest.approx(v.wacc, abs=1e-12)
     for j in range(len(v.fcff)):
         col = get_column_letter(2 + j)
         cell = lambda key: recalc_tcs[("DCF VALUATION", f"{col}{DCF_ROWS[key]}")]

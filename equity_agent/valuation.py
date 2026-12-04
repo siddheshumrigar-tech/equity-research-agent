@@ -4,11 +4,15 @@ Cost of capital
     Ke = Rf + beta x ERP (Rf, ERP from ``config/market.json``; beta = Blume-adjusted
     2-yr weekly regression vs Nifty 50). WACC on market-cap and book-borrowing weights.
 
-Three-stage DCF (FCFF, mid-period discounting from the valuation date)
-    Only the part of FY1 after the valuation date counts (share s = YEARFRAC(valuation date, FY1 end), actual/365);
-    periods are s / 2 for FY1 and s + t - 1.5 for year t >= 2. The equity bridge uses the latest balance sheet
-    reported on or before the valuation date (half-year when Screener has one). Valued at the FY0 year-end, this
-    is the plain mid-year DCF on the annual balance sheet.
+Three-stage DCF (FCFF, mid-period discounting from the bridge balance-sheet date, rolled to the valuation date)
+    The equity bridge uses the latest balance sheet reported on or before the valuation date (half-year when
+    Screener has one). Cash flows are counted from that balance-sheet date, so the cash generated between it and the
+    valuation date is in the value (it is in neither the reported cash nor a stub that starts at the valuation
+    date): the share of FY1 counted is s = YEARFRAC(balance-sheet date, FY1 end), actual/365, at most 1; periods
+    are s / 2 for FY1 and s + t - 1.5 for year t >= 2. The equity value per share at the balance-sheet date is then
+    rolled forward to the valuation date at (1 + Ke - dividend yield) ^ (years between the two dates), the same
+    rate as the 12-month roll-forward (``dcf_timing``). Valued at the FY0 year-end, this is the plain mid-year DCF on
+    the annual balance sheet. The WACC debt weight uses the borrowings of the same balance sheet.
     1. Explicit years 1-5 from the 3-statement model:
        FCFF = EBIT x (1 - t) - net reinvestment, net reinvestment = capex + new leases
        (right-of-use additions) - D&A + change in NWC (EBIT excludes other income, because
@@ -37,7 +41,10 @@ Three-stage DCF (FCFF, mid-period discounting from the valuation date)
 
 Scenarios (full stress, ``config/market.json`` scenarios)
     Bull / bear move growth, margin, capex, the RONIC share, the P/E multiple, the peer EV/EBITDA percentile,
-    WACC (+/- offset) and terminal growth (offset; a higher g stays below the risk-free rate). The active
+    WACC (+/- offset) and terminal growth (offset; a higher g stays below the risk-free rate). A sum of the parts on
+    the revenue build moves through NTM EBITDA and through its segment multiples (x (1 + ``sotp_multiple_stress``),
+    or the sourced ``multiple_bull`` / ``multiple_bear`` of a segment), the multiple being where a discount-rate
+    or growth change shows in a multiple-based value. The active
     scenario (``forecast.scenario``) drives the whole valuation, as Drivers!C4 does in Excel.
 """
 from __future__ import annotations
@@ -142,7 +149,8 @@ class DCFInputs:
     n_fade: int
     reinvestment_rate_last: float = 0.0  # final explicit year: net reinvestment / NOPAT (0 when NOPAT <= 0)
     ronic_cap: float = 1.0  # cap on the RONIC rule (not on an analyst input)
-    stub: float = 1.0  # share of the first forecast year after the valuation date (1 = valued at the FY0 year-end)
+    stub: float = 1.0  # share of the first forecast year after the bridge balance sheet (1 = FY0 year-end)
+    roll: float = 1.0  # value at the balance-sheet date -> valuation date: (1 + Ke - dividend yield) ^ gap years
     min_spread: float = 0.01  # ROIC and RONIC stay at least this far above g (config min_wacc_g_spread)
 
 
@@ -157,7 +165,7 @@ def capex_share(fc: Forecast) -> float:
     return sum(vals) / len(vals) if vals else 0.0
 
 
-def dcf_inputs(forecast: Forecast, drivers: Drivers, cfg: dict, stub: float = 1.0) -> DCFInputs:
+def dcf_inputs(forecast: Forecast, drivers: Drivers, cfg: dict, stub: float = 1.0, roll: float = 1.0) -> DCFInputs:
     F = forecast.lines
     s = F["sales"]
     growth_last = s[-1] / s[-2] - 1 if len(s) > 1 and s[-2] else drivers.value("sales_growth", forecast.scenario, len(s) - 1)
@@ -170,7 +178,7 @@ def dcf_inputs(forecast: Forecast, drivers: Drivers, cfg: dict, stub: float = 1.
                      ebitda_margin_last=F["ebitda"][-1] / s[-1] if s[-1] else 0.0, roic_raw=roic_raw,
                      roic_cap=cfg.get("roic_cap", 1.0), n_fade=int(cfg.get("fade_years", 5)),
                      reinvestment_rate_last=reinvestment_rate(F["reinvestment"][-1], F["nopat"][-1]),
-                     ronic_cap=float(cfg.get("ronic_cap", 1.0)), stub=stub,
+                     ronic_cap=float(cfg.get("ronic_cap", 1.0)), stub=stub, roll=roll,
                      min_spread=min_spread(cfg))
 
 
@@ -231,7 +239,7 @@ def three_stage(inp: DCFInputs, wacc: float, g: float, share: float, ronic_overr
         rev_f.append(rev), g_f.append(gk), np_f.append(nopat), rr_f.append(rk), re_f.append(reinv)
         fc_f.append(nopat - reinv)
     fcff = list(inp.fcff) + fc_f
-    # periods from the valuation date: only the remaining part of FY1 counts, each year's cash flow at its midpoint
+    # periods from the bridge balance-sheet date: the part of FY1 after it counts, each cash flow at its midpoint
     frac = [inp.stub] + [1.0] * (len(fcff) - 1)
     periods, elapsed = [], 0.0
     for x in frac:
@@ -254,7 +262,7 @@ def dcf_per_share(inp: DCFInputs, wacc: float, g: float, share: float, bridge_ne
     if wacc - g < 0.005:
         return None
     r = three_stage(inp, wacc, g, share, ronic_override)
-    return (r.ev + bridge_net) / shares
+    return (r.ev + bridge_net) / shares * inp.roll
 
 
 # --------------------------------------------------------------------------- #
@@ -275,8 +283,33 @@ def fy1_end_date(fin: CompanyFinancials) -> date:
 
 def ntm_weight(fin: CompanyFinancials, valuation_date: date) -> float:
     """Share of the next twelve months that falls in the first forecast year (actual days / 365, Excel
-    YEARFRAC basis 3); the DCF counts this share of FY1 FCFF."""
+    YEARFRAC basis 3): the weight of FY1 in NTM EPS and EBITDA."""
     return min(1.0, max(0.0, (fy1_end_date(fin) - valuation_date).days / 365.0))
+
+
+def bridge_end_date(fin: CompanyFinancials, valuation_date: Optional[date] = None) -> date:
+    """Date of the balance sheet the equity bridge uses (``bridge_date``)."""
+    end = _label_end(bridge_date(fin, valuation_date))
+    if end is None:  # label not a month and year: the last fiscal year-end
+        import calendar
+
+        m, y = fy_end_month(fin), fin.years[-1]
+        end = date(y, m, calendar.monthrange(y, m)[1])
+    return end
+
+
+def dcf_timing(fin: CompanyFinancials, valuation_date: Optional[date], ke: float = 0.0, dy: float = 0.0):
+    """(stub, gap, roll) of the DCF. ``stub``: share of FY1 after the bridge balance sheet (FY1 FCFF counted from
+    there, so the cash generated between the balance sheet and the valuation date is in the value). ``gap``: years
+    from the balance sheet to the valuation date. ``roll``: (1 + Ke - dividend yield) ^ gap, which carries the value
+    per share at the balance-sheet date to the valuation date. Without a valuation date: (1, 0, 1), the plain
+    mid-year DCF at the FY0 year-end."""
+    if valuation_date is None:
+        return 1.0, 0.0, 1.0
+    bs = bridge_end_date(fin, valuation_date)
+    stub = min(1.0, max(0.0, (fy1_end_date(fin) - bs).days / 365.0))
+    gap = max(0.0, (valuation_date - bs).days / 365.0)
+    return stub, gap, (1.0 + ke - dy) ** gap
 
 
 def pe_share_count(fin: CompanyFinancials, k: int) -> float:
@@ -452,8 +485,8 @@ def bridge_net(fin: CompanyFinancials, valuation_date: Optional[date] = None) ->
 def blend(values: Dict[str, Optional[float]], weights: Dict[str, float]) -> (float, Dict[str, float]):
     avail = {m: w for m, w in weights.items() if values.get(m) is not None and w > 0}
     tot = sum(avail.values())
-    if tot <= 0:
-        return values.get("dcf") or 0.0, {"dcf": 1.0}
+    if tot <= 0:  # no weighted method has a value: the DCF alone when it has one, else nothing (0, no weights)
+        return (values["dcf"], {"dcf": 1.0}) if values.get("dcf") is not None else (0.0, {})
     used = {m: w / tot for m, w in avail.items()}
     return sum(values[m] * w for m, w in used.items()), used
 
@@ -583,6 +616,9 @@ class Valuation:
     warnings: List[str] = field(default_factory=list)
     year_fraction: List[float] = field(default_factory=list)  # share of each DCF year after the valuation date
     bridge_date: str = ""  # balance sheet used for the equity bridge
+    dcf_stub: float = 1.0  # share of FY1 after the bridge balance sheet (first DCF period)
+    bridge_gap_years: float = 0.0  # years from the bridge balance sheet to the valuation date
+    bridge_roll: float = 1.0  # (1 + Ke - dividend yield) ^ gap: value at the balance-sheet date -> valuation date
     pe_band: Optional["PEBand"] = None  # current, median, base / bear / bull P/E multiples
     pe_current_source: str = ""
     peer_multiple: Optional[object] = None  # peers.PeerMultiple for EV/EBITDA (kept / excluded peers, quartiles)
@@ -600,6 +636,11 @@ class Valuation:
     sotp_linked: bool = False
     sotp_net_cash: Optional[float] = None  # cash + investments - borrowings (no book minority)
     sotp_scale: Optional[float] = None  # active-scenario NTM EBITDA / base-case build NTM EBITDA
+    # SOTP as the target method: target at every segment multiple x (1 + SOTP_MULT_STEPS) (rows) and NTM EBITDA x
+    # (1 + SOTP_EBITDA_STEPS) (columns); the WACC x g and P/E grids are then empty
+    target_grid_sotp: List[List[float]] = field(default_factory=list)
+    # legs left out of the blend because their value is not positive: method -> reason (METHOD_NOT_MEANINGFUL flag)
+    excluded_methods: Dict[str, str] = field(default_factory=dict)
 
     @property
     def pe_median(self) -> Optional[float]:
@@ -633,18 +674,65 @@ def _relative_values(fc: Forecast, w: float, shares: float, pe_mult, peer_mult, 
     ebitda = ntm(F["ebitda"][0], F["ebitda"][1], w)
     pe_v = pe_mult * eps if pe_mult is not None and eps > 0 else None
     ev_v = (peer_mult * ebitda + bnet) / shares if peer_mult is not None and ebitda > 0 else None
+    if ev_v is not None and ev_v <= 0:  # net debt above the EV at the peer multiple: no equity value from this leg
+        ev_v = None
     return eps, ebitda, pe_v, ev_v
 
 
+def usable_values(values: Dict[str, Optional[float]]) -> Dict[str, Optional[float]]:
+    """Only a positive value per share is a usable leg of the target: a non-positive one (negative DCF equity value,
+    P/E on negative EPS, EV/EBITDA on negative EBITDA or below net debt) is left out (None)."""
+    return {m: (x if x is not None and x > 0 else None) for m, x in values.items()}
+
+
+def not_meaningful_message(fin, val) -> Optional[str]:
+    """Why the company cannot be valued by these methods (no usable leg, or a target that is not positive), or None.
+    ``pipeline.analyse`` stops the run on it with ``DataValidationError`` (exit 4): a report whose target is zero
+    or negative has no upside, no rating and no scenario range that mean anything."""
+    if val.target_price > 0:
+        return None
+    if val.target_method == "sotp":
+        why = f"the sum of the parts gives Rs {val.target_price:,.0f} a share"
+    else:
+        why = "; ".join(val.excluded_methods.values()) or f"the blended target is Rs {val.target_price:,.0f}"
+    return (f"{fin.name} ({fin.symbol}) cannot be valued by these methods (3-stage DCF, P/E on forward earnings, "
+            f"EV/EBITDA vs peers): {why}. No target or rating is given; a loss-making or pre-profit company needs "
+            "sourced analyst inputs (a path to positive free cash flow) or a different method.")
+
+
 ELIM_SEGMENT = "Eliminations / unallocated"
+SOTP_MULTIPLE_STRESS = {"bull": 0.15, "bear": -0.15}  # default of config scenarios.sotp_multiple_stress
+SOTP_MULT_STEPS = [-0.2, -0.1, 0.0, 0.1, 0.2]  # SOTP target grid: every segment multiple (or value) x (1 + step)
+SOTP_EBITDA_STEPS = [-0.1, -0.05, 0.0, 0.05, 0.1]  # ... and NTM segment EBITDA (or metric) x (1 + step)
+
+
+def sotp_stress(cfg: Optional[dict], scenario: str) -> float:
+    """Bull / bear change in every segment multiple of a linked sum of the parts (config
+    ``scenarios.sotp_multiple_stress``); 0 in the base case."""
+    if scenario == "base":
+        return 0.0
+    sc = (cfg or {}).get("scenarios", {}).get("sotp_multiple_stress", SOTP_MULTIPLE_STRESS)
+    return float(sc.get(scenario, 0.0))
+
+
+def sotp_multiples(entry: dict, cfg: Optional[dict] = None) -> Dict[str, float]:
+    """Base / bull / bear EV/EBITDA multiple of one linked SOTP segment: the sourced multiple; in bull / bear the
+    sourced ``multiple_bull`` / ``multiple_bear`` when given, else the multiple x (1 + stress)."""
+    base = float(entry["multiple"])
+    out = {"base": base}
+    for s in ("bull", "bear"):
+        ov = entry.get(f"multiple_{s}")
+        out[s] = float(ov) if ov is not None else base * (1 + sotp_stress(cfg, s))
+    return out
 
 
 def linked_sotp(rb, entries: List[dict], w: float, scale: float, net_cash: float, other_adj: float,
-                shares: float):
+                shares: float, scenario: str = "base", cfg: Optional[dict] = None):
     """Sum of the parts on the multi-segment build. Segment EV = NTM segment EBITDA (base-case build x ``scale``,
-    the active scenario's NTM EBITDA / the build's) x sourced multiple; minorities = (1 - stake) x segment EV;
-    eliminations / unallocated EBITDA at the EBITDA-weighted average multiple (stake 1); net cash (no book minority)
-    added once. Returns (rows, value per share)."""
+    the active scenario's NTM EBITDA / the build's) x the scenario's multiple (``sotp_multiples``: the sourced
+    multiple, moved in bull / bear because the WACC and terminal-growth offsets do not reach a multiple by
+    themselves); minorities = (1 - stake) x segment EV; eliminations / unallocated EBITDA at the EBITDA-weighted
+    average multiple (stake 1); net cash (no book minority) added once. Returns (rows, value per share)."""
     from .analyst_inputs import source_text
 
     by_name = {s.name: s for s in rb.segments}
@@ -652,9 +740,11 @@ def linked_sotp(rb, entries: List[dict], w: float, scale: float, net_cash: float
     for e in entries:
         s = by_name[e["build_segment"]]
         ebitda = ntm(s.ebitda[0], s.ebitda[1], w) * scale
-        mult, stake = float(e["multiple"]), float(e["stake"])
+        ms = sotp_multiples(e, cfg)
+        mult, stake = ms[scenario], float(e["stake"])
         ev = ebitda * mult
         rows.append({**e, "method": e.get("method") or "EV/EBITDA", "ntm_ebitda_cr": ebitda, "multiple": mult,
+                     "multiple_base": ms["base"], "multiple_bull": ms["bull"], "multiple_bear": ms["bear"],
                      "ev_cr": ev, "stake": stake, "minority_cr": (1 - stake) * ev, "attributable_ev_cr": stake * ev,
                      "source_text": source_text(e["source"])})
     seg_e = sum(x["ntm_ebitda_cr"] for x in rows)
@@ -686,7 +776,7 @@ def compute_valuation(fin: CompanyFinancials, drivers: Drivers, forecast: Foreca
     ke = capm(rf, beta, erp)
     kd_post = kd_pre * (1 - tax)
     e = fin.market_cap
-    dbt = fin.lines["borrowings"][-1]
+    dbt = valuation_bridge(fin, vdate)["borrowings"]  # the bridge balance sheet (latest reported), as the bridge
     wacc = wacc_formula(ke, kd_post, e, dbt)
     g = cfg["terminal_growth"]
     if analyst is not None and analyst.terminal_growth is not None:
@@ -700,15 +790,16 @@ def compute_valuation(fin: CompanyFinancials, drivers: Drivers, forecast: Foreca
     ronic_override = analyst.terminal_ronic if analyst is not None else None
     share = drivers.value("ronic_share", scen)
 
-    wgt = ntm_weight(fin, vdate)  # also the share of FY1 still ahead of the valuation date (DCF stub)
-    inp = dcf_inputs(forecast, drivers, cfg, stub=wgt)
+    wgt = ntm_weight(fin, vdate)  # share of FY1 in the next twelve months (multiples)
+    dy = _dividend_yield(fin)
+    stub, gap, roll = dcf_timing(fin, vdate, ke, dy)  # DCF from the bridge balance sheet, rolled to the valuation date
+    inp = dcf_inputs(forecast, drivers, cfg, stub=stub, roll=roll)
     r = three_stage(inp, wacc, g, share, ronic_override)
     br = _bridge(fin, vdate)
     bnet = bridge_net(fin, vdate)
     shares = fin.shares_cr
-    equity = r.ev + bnet
-    dcf_value = equity / shares
-    dy = _dividend_yield(fin)
+    equity = r.ev + bnet  # at the balance-sheet date
+    dcf_value = equity / shares * roll
     dcf_12m = dcf_value * (1 + ke - dy)
     if forecast.lines["fcff"][-1] <= 0 or r.fcff[-1] <= 0:
         warnings.append("Final-year FCFF is negative, so the terminal value is negative; DCF value is not meaningful.")
@@ -764,11 +855,23 @@ def compute_valuation(fin: CompanyFinancials, drivers: Drivers, forecast: Foreca
         weights_cfg["ev_ebitda"] = 0.0
         warnings.append("Multi-segment company without a sourced sum-of-the-parts: the single-industry peer "
                         "EV/EBITDA weight is set to 0 until the analyst supplies a SOTP or a peer set.")
-    values = {"dcf": dcf_12m, "pe": pe_value, "ev_ebitda": ev_value}
+    # a leg with a non-positive value is left out of the blend and its weight goes to the others
+    values = usable_values({"dcf": dcf_12m, "pe": pe_value, "ev_ebitda": ev_value})
+    excluded: Dict[str, str] = {}
+    if values["dcf"] is None:
+        excluded["dcf"] = f"the DCF equity value is not positive (Rs {dcf_12m:,.0f} a share in 12 months)"
+    if pe_mults.get(scen) is not None and eps_ntm <= 0:
+        excluded["pe"] = f"next-twelve-months EPS is not positive (Rs {eps_ntm:,.2f})"
+    if peer_mults.get(scen) is not None and ev_value is None:
+        excluded["ev_ebitda"] = (f"next-twelve-months EBITDA is not positive (Rs {ebitda_ntm:,.0f} Cr)"
+                                 if ebitda_ntm <= 0 else "EBITDA at the peer multiple is below net debt and minorities")
     blended, used = blend(values, weights_cfg)
-    if pe_value is None:
+    blend_used = dict(used)
+    for m, why in excluded.items():
+        warnings.append(f"{METHOD_LABELS[m]} left out of the target: {why}; its weight moved to the other methods.")
+    if pe_value is None and "pe" not in excluded:
         warnings.append("P/E value unavailable (no P/E history or negative forward EPS); weight moved to other methods.")
-    if ev_value is None:
+    if ev_value is None and "ev_ebitda" not in excluded:
         warnings.append("EV/EBITDA value unavailable (no peer multiples or negative forward EBITDA); weight moved to "
                         "other methods.")
     sotp_rows, sotp_value = [], None
@@ -780,7 +883,8 @@ def compute_valuation(fin: CompanyFinancials, drivers: Drivers, forecast: Foreca
         """Linked SOTP for a forecast (the active scenario or a scenario column)."""
         base_ntm = ntm(rb.ebitda[0], rb.ebitda[1], wgt)
         k = ntm(fc.lines["ebitda"][0], fc.lines["ebitda"][1], wgt) / base_ntm if base_ntm else 1.0
-        rows_, val_ = linked_sotp(rb, analyst.sotp, wgt, k, net_cash, analyst.sotp_other_adjustment_cr, shares)
+        rows_, val_ = linked_sotp(rb, analyst.sotp, wgt, k, net_cash, analyst.sotp_other_adjustment_cr, shares,
+                                  scenario=fc.scenario, cfg=cfg)
         return rows_, val_, k
 
     sotp_k = None
@@ -806,7 +910,7 @@ def compute_valuation(fin: CompanyFinancials, drivers: Drivers, forecast: Foreca
         # discounted from the end of the final explicit year (stub + 4 years after the valuation date)
         exit_ev = r.sum_pv_explicit + forecast.lines["ebitda"][-1] * exit_multiple / (1 + wacc) ** sum(
             r.year_fraction[:n_exp])
-        exit_value = (exit_ev + bnet) / shares
+        exit_value = (exit_ev + bnet) / shares * roll
 
     w_list = [wacc + s for s in WACC_STEPS]
     g_list = [g + s for s in G_STEPS]
@@ -822,7 +926,7 @@ def compute_valuation(fin: CompanyFinancials, drivers: Drivers, forecast: Foreca
                     it = d2.items[key]
                     it.base, it.bull, it.bear = it.base + step, it.bull + step, it.bear + step
                 fc2 = run_forecast(fin, d2, scen, len(forecast.years))
-                row.append(dcf_per_share(dcf_inputs(fc2, d2, cfg, stub=wgt), wacc, g, share, bnet, shares,
+                row.append(dcf_per_share(dcf_inputs(fc2, d2, cfg, stub=stub, roll=roll), wacc, g, share, bnet, shares,
                                          ronic_override))
             gm_grid.append(row)
 
@@ -832,13 +936,14 @@ def compute_valuation(fin: CompanyFinancials, drivers: Drivers, forecast: Foreca
         probs = cfg["scenarios"].get("probabilities", {"bull": 0.25, "base": 0.5, "bear": 0.25})
         for s in ("bull", "base", "bear"):
             fc_s = forecast if s == scen else run_forecast(fin, drivers, s, len(forecast.years))
-            inp_s = dcf_inputs(fc_s, drivers, cfg, stub=wgt)
+            inp_s = dcf_inputs(fc_s, drivers, cfg, stub=stub, roll=roll)
             w_s, g_s = scenario_rates(wacc_base, g_base, rf, s, cfg)
             r_s = three_stage(inp_s, w_s, g_s, drivers.value("ronic_share", s), ronic_override)
-            dcf_s = (r_s.ev + bnet) / shares
+            dcf_s = (r_s.ev + bnet) / shares * roll
             dcf_s12 = dcf_s * (1 + ke - dy)
             eps_s, ebitda_s, pe_s, ev_s = _relative_values(fc_s, wgt, shares, pe_mults[s], peer_mults[s], bnet)
-            tgt_s, _ = blend({"dcf": dcf_s12, "pe": pe_s, "ev_ebitda": ev_s}, weights_cfg)
+            # same rule as the target: non-positive legs out; no usable leg = no equity value in that scenario (0)
+            tgt_s, _ = blend(usable_values({"dcf": dcf_s12, "pe": pe_s, "ev_ebitda": ev_s}), weights_cfg)
             if linked:  # the linked SOTP replaces the blend in every scenario too
                 tgt_s = sotp_for(fc_s)[1]
             scen_vals[s] = ScenarioValue(
@@ -851,22 +956,36 @@ def compute_valuation(fin: CompanyFinancials, drivers: Drivers, forecast: Foreca
 
     rev, rev_grid = None, []
     if compute_reverse:
-        rev, rev_grid = _reverse_dcf(fin, drivers, scen, wacc, g, fin.price, cfg, ronic_override, valuation_date=vdate)
+        rev, rev_grid = _reverse_dcf(fin, drivers, scen, wacc, g, fin.price, cfg, ronic_override, valuation_date=vdate,
+                                     ke=ke)
+
+    # with a sum of the parts as the target the WACC x g and P/E grids would repeat one number: the grid is the
+    # SOTP at every segment multiple (static SOTP: segment value) x (1 + step) and NTM EBITDA x (1 + step)
+    sotp_grid: List[List[float]] = []
+    if sotp_value is not None:
+        if linked:
+            ev_attr, const = sum(x["attributable_ev_cr"] for x in sotp_rows), net_cash
+        else:
+            ev_attr, const = sotp_ev, bnet
+        const -= analyst.sotp_other_adjustment_cr
+        sotp_grid = [[(ev_attr * (1 + m) * (1 + e_) + const) / shares for e_ in SOTP_EBITDA_STEPS]
+                     for m in SOTP_MULT_STEPS]
 
     # target sensitivity: only the DCF (WACC x g) or the P/E value (multiple x NTM EPS) changes
     def target_with(**changed) -> Optional[float]:
         if sotp_value is not None:
             return sotp_value
-        vals = dict(values, **changed)
         if any(x is None for x in changed.values()):
             return None
-        return blend(vals, weights_cfg)[0]
+        vals = dict(values, **changed)  # the weights used stay; a leg left out of the target has none
+        return sum(vals[m] * w for m, w in blend_used.items())
 
     dk = (1 + ke - dy)
-    tgt_wg = [[target_with(dcf=(x * dk if x is not None else None)) for x in row] for row in grid]
+    tgt_wg = ([] if sotp_value is not None else
+              [[target_with(dcf=(x * dk if x is not None else None)) for x in row] for row in grid])
     pe_used = pe_mults.get(scen)
     sens_pe, sens_eps, tgt_pe = [], [], []
-    if pe_value is not None and pe_used is not None:
+    if pe_value is not None and pe_used is not None and sotp_value is None:
         sens_pe = [pe_used * (1 + s) for s in PE_STEPS]
         sens_eps = [eps_ntm * (1 + s) for s in EPS_STEPS]
         tgt_pe = [[target_with(pe=m * e) for e in sens_eps] for m in sens_pe]
@@ -907,16 +1026,17 @@ def compute_valuation(fin: CompanyFinancials, drivers: Drivers, forecast: Foreca
         wacc_base=wacc_base, terminal_growth_base=g_base, reverse_dcf_grid=rev_grid, target_grid_wacc_g=tgt_wg,
         sens_pe=sens_pe, sens_eps=sens_eps, target_grid_pe_eps=tgt_pe,
         sotp_linked=linked, sotp_net_cash=net_cash if linked else None, sotp_scale=sotp_k,
+        target_grid_sotp=sotp_grid, excluded_methods=excluded, dcf_stub=stub, bridge_gap_years=gap, bridge_roll=roll,
     )
 
 
 def reverse_dcf_growth(fin: CompanyFinancials, drivers: Drivers, scenario: str, wacc: float, g: float,
                        price: float, cfg: Optional[dict] = None, ronic_override: Optional[float] = None,
-                       valuation_date: Optional[date] = None) -> Optional[float]:
+                       valuation_date: Optional[date] = None, ke: Optional[float] = None) -> Optional[float]:
     """Revenue growth for the 5 explicit years (all other drivers fixed, fade and terminal stages as in the
     base case) at which the 3-stage DCF value today equals the market price. Without a valuation date the DCF is
     valued at the FY0 year-end (full FY1, annual balance sheet)."""
-    return _reverse_dcf(fin, drivers, scenario, wacc, g, price, cfg, ronic_override, valuation_date)[0]
+    return _reverse_dcf(fin, drivers, scenario, wacc, g, price, cfg, ronic_override, valuation_date, ke)[0]
 
 
 REVERSE_GRID = [x / 100 for x in range(-30, 81)]  # flat 5-year revenue growth rates searched by the reverse DCF
@@ -924,11 +1044,12 @@ REVERSE_GRID = [x / 100 for x in range(-30, 81)]  # flat 5-year revenue growth r
 
 def _reverse_dcf(fin: CompanyFinancials, drivers: Drivers, scenario: str, wacc: float, g: float, price: float,
                  cfg: Optional[dict] = None, ronic_override: Optional[float] = None,
-                 valuation_date: Optional[date] = None):
-    """(implied growth or None, [(growth, DCF value today) on ``REVERSE_GRID``])."""
+                 valuation_date: Optional[date] = None, ke: Optional[float] = None):
+    """(implied growth or None, [(growth, DCF value today) on ``REVERSE_GRID``]). ``ke``: cost of equity for the
+    roll from the bridge balance sheet to the valuation date (no roll without it)."""
     cfg = with_defaults(cfg)
     bnet = bridge_net(fin, valuation_date)
-    stub = ntm_weight(fin, valuation_date) if valuation_date is not None else 1.0
+    stub, _gap, roll = dcf_timing(fin, valuation_date, ke or 0.0, _dividend_yield(fin) if ke is not None else 0.0)
     share = drivers.value("ronic_share", scenario)
 
     def value_at(growth: float) -> Optional[float]:
@@ -938,7 +1059,7 @@ def _reverse_dcf(fin: CompanyFinancials, drivers: Drivers, scenario: str, wacc: 
         d2.overrides.pop("sales_growth", None)
         d2.paths.pop("sales_growth", None)  # one flat rate for all five years
         fc = run_forecast(fin, d2, scenario, cfg.get("forecast_years", 5))
-        return dcf_per_share(dcf_inputs(fc, d2, cfg, stub=stub), wacc, g, share, bnet, fin.shares_cr,
+        return dcf_per_share(dcf_inputs(fc, d2, cfg, stub=stub, roll=roll), wacc, g, share, bnet, fin.shares_cr,
                              ronic_override)
 
     grid = REVERSE_GRID

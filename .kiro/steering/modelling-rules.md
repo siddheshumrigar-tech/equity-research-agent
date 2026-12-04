@@ -20,21 +20,31 @@ Apply these whenever you edit the engine.
 * FY1 = reported YTD + last year's remaining quarters x (1 + YTD YoY growth); EBITDA on the YTD margin.
 * Years 2-5 glide linearly to long-run anchors (growth: average of 10-year company CAGR and trimmed peer-median 5-year
   growth, bounded between g and 20%; margin: 10-year median EBITDA margin).
-* Capex = non-lease depreciation x (1 + growth) + new revenue / 5-year sales-to-capital. Depreciation capped at the
+* Capex = non-lease depreciation x (1 + growth) + new revenue / 5-year sales-to-capital (new revenue less a sourced
+  `non_capex_growth` share of opening revenue, 0 by default). Depreciation capped at the
   opening net block.
 * A sourced analyst input or revenue build overrides the top-down path for the years it covers.
 
 ## Valuation
 
-* 3-stage FCFF DCF from the valuation date: stub FY1, 5 explicit years, 5 fade years toward g / RONIC (RONIC capped at
+* 3-stage FCFF DCF from the bridge balance sheet (latest reported on or before the valuation date; WACC debt weight on
+  the same one), value rolled to the valuation date at Ke - dividend yield: stub FY1, 5 explicit years, 5 fade years toward g / RONIC (RONIC capped at
   40%), value-driver terminal value, rolled forward 12 months.
 * P/E: current + 50% of the gap to the 5-year median (years above 2x the median dropped), on NTM EPS.
 * EV/EBITDA: Tukey-trimmed (1.5 x IQR) peer median; 25th / 75th percentile in bear / bull.
 * Target weights 50 / 25 / 25 from config; a sourced SOTP replaces the blend; multi-segment companies without one get
   no EV/EBITDA weight and a high flag.
+* A method with a non-positive value per share is left out of the blend (weight to the others, flag
+  `METHOD_NOT_MEANINGFUL`); no usable method or a target <= 0 stops the run (DataValidationError, exit 4). Never a
+  negative target.
 * Ratings on 12-month expected total return: BUY >= 15%, ADD >= 5%, REDUCE >= -5%, else SELL.
+* A linked SOTP moves in bull / bear through NTM EBITDA and its segment multiples (`scenarios.sotp_multiple_stress`,
+  or sourced `multiple_bull` / `multiple_bear`); with a SOTP target the target grid is multiple x EBITDA.
 * Scenarios stress growth, margin, capex, WACC, terminal growth and multiples. Bear must stay below base, base below
   bull.
+
+* Monte Carlo (`equity_agent/monte_carlo.py`) and consensus (`equity_agent/consensus.py`) are context only: they never
+  change the forecast, the target or the rating. The Monte Carlo sheet is a stored snapshot (as the Scenarios columns).
 
 ## Lenders (banks and NBFCs): `equity_agent/bank/`, formulas in `docs/upgrade/bank-model.md`
 

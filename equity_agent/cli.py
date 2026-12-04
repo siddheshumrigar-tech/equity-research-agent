@@ -108,6 +108,9 @@ def build_parser() -> argparse.ArgumentParser:
                     help="Ignore the cache and download fresh data (coverage mode: also re-run tickers whose "
                          "result is still fresh)")
     ap.add_argument("--offline", action="store_true", help="Use cached data only (no network)")
+    ap.add_argument("--monte-carlo", action="store_true",
+                    help="Add the Monte Carlo distribution of the target (stored snapshot; same as "
+                         "EQUITY_AGENT_MONTE_CARLO=1). It does not change the target or the rating")
     ap.add_argument("--no-pdf", action="store_true", help="Skip the PDF report (coverage mode: and coverage.pdf)")
     ap.add_argument("--email", help="Optional: email the outputs (needs SMTP_* environment variables)")
     ap.add_argument("--render", action="store_true",
@@ -131,6 +134,8 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv=None) -> int:
     ap = build_parser()
     args = ap.parse_args(argv)
+    if args.monte_carlo:
+        os.environ["EQUITY_AGENT_MONTE_CARLO"] = "1"
     if args.ticker is None:
         for flag, value in (("--render", args.render), ("--narrative", args.narrative), ("--email", args.email),
                             ("--analyst-inputs", args.analyst_inputs), ("--fetch-filing", args.fetch_filing)):

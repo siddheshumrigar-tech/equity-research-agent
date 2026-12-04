@@ -65,10 +65,17 @@ def _rb_keys(rb) -> List:
     keys: List = []
     if rb.tpl.company_kpis:
         keys += [("h_co",)] + [f"c_{k.key}" for k in rb.tpl.company_kpis] + [None]
+    if rb.tpl.stress_kpi:  # bull / bear move this KPI (metals price deck) instead of adding the growth offset
+        keys += [("h_stress",), "stress_bull", "stress_bear", "stress", None]
     keys += [("h_seg",)]
     for j, s in enumerate(rb.segments):
         keys += [(f"s{j}_head",), f"s{j}_rev", f"s{j}_growth"]
-        keys += [f"s{j}_{k.key}" for k in rb.tpl.segment(s.kind).kpis if k.key != "revenue_cr"]
+        for k in rb.tpl.segment(s.kind).kpis:
+            if k.key != "revenue_cr":
+                keys.append(f"s{j}_{k.key}")
+                if s.kind is None and k.key == rb.tpl.stress_kpi:
+                    keys.append(f"s{j}_{k.key}_scen")  # the KPI in the active scenario
+        keys += [f"s{j}_k_{chk.key}" for chk in rb.tpl.segment(s.kind).segment_checks]
         keys += [f"s{j}_ebitda"] if rb.has_ebitda else []
         keys += [f"s{j}_share", None]
     keys += [("h_total",), "seg_total", "reported", "recon", "recon_pct", "cons", "cons_growth", None]
@@ -78,4 +85,5 @@ def _rb_keys(rb) -> List:
     keys += [("h_scen",), "offset", "scen_rev", "scen_growth", None, ("h_check",), "gap", "fy1_q"]
     if rb.tpl.cross_check is not None:
         keys += ["xc_implied", "xc_gap"]
+    keys += [f"k_{chk.key}" for chk in rb.tpl.company_checks]
     return keys

@@ -41,6 +41,9 @@ FLAG_TITLES = {
     "MULTI_SEGMENT_NO_SOTP": "Multi-segment company without a sum of the parts",
     "BETA_DEFAULT": "Default beta used",
     "PEERS_MISSING": "No peer multiples",
+    "METHOD_NOT_MEANINGFUL": "Valuation method left out: value not positive",
+    "CAPEX_STEP_UP": "Forecast capex far above recent capex",
+    "CONSENSUS_GAP": "Model target far from consensus",
     # company family (earnings quality and governance)
     "CASH_CONVERSION_WEAK": "Weak cash conversion",
     "RECEIVABLES_STRETCHING": "Receivable days stretching",
@@ -89,6 +92,34 @@ class Flag:
 
     def to_dict(self) -> dict:
         return dict(asdict(self), title=self.title, category_title=CATEGORY_TITLES.get(self.category, self.category))
+
+
+_METHOD_NAMES = {"dcf": "The DCF", "pe": "The P/E value", "ev_ebitda": "The EV/EBITDA value"}
+
+
+def capex_step_up(fin, drivers, cfg: dict) -> Optional[Flag]:
+    """Medium: a base-case forecast year's capex is more than ``checks.capex_step_multiple`` x the average capex of
+    the last 3 reported years and no sourced ``non_capex_growth`` input is given. Growth capex applies the
+    sales-to-capital ratio to all revenue growth, so acquired or price-driven growth overstates it."""
+    from .model_engine import run_forecast
+
+    mult = float(cfg["checks"].get("capex_step_multiple", 3.0))
+    hist = [abs(x) for x in fin.lines["capex"][-3:]]
+    avg = sum(hist) / len(hist) if hist else 0.0
+    if avg <= 0 or drivers.overrides.get("non_capex_growth"):
+        return None
+    fc = run_forecast(fin, drivers, "base", int(cfg.get("forecast_years", 5)))
+    for t, capex in enumerate(fc.lines["capex"]):
+        if capex > mult * avg:
+            g = drivers.value("sales_growth", "base", t)
+            return Flag("CAPEX_STEP_UP", MEDIUM,
+                        f"{fc.year_labels[t]} capex Rs {capex:,.0f} Cr is {capex / avg:.1f}x the average of the last "
+                        f"{len(hist)} reported years (Rs {avg:,.0f} Cr; limit {mult:.1f}x), on revenue growth of "
+                        f"{g:.1%}: growth capex applies the sales-to-capital ratio to all of that growth. If part "
+                        "of it is acquired (deal already paid for) or price-driven, give a sourced "
+                        "non_capex_growth input for the year; otherwise say why capacity must grow this fast.",
+                        capex / avg)
+    return None
 
 
 def relative_value(val) -> Optional[float]:
@@ -185,6 +216,16 @@ def run_checks(fin, drivers, val, md, cfg: Optional[dict] = None, valuation_date
         flags.append(Flag("MULTI_SEGMENT_NO_SOTP", HIGH,
                           "The company reports segments in different industries and no sum-of-the-parts is "
                           f"supplied; a single-industry peer multiple does not value it, so {tail}.", None))
+    step = capex_step_up(fin, drivers, cfg)
+    if step is not None:
+        flags.append(step)
+    for method, why in (getattr(val, "excluded_methods", None) or {}).items():
+        # the DCF is the main leg (high: the target then rests on multiples alone); a multiple leg is medium
+        flags.append(Flag("METHOD_NOT_MEANINGFUL", HIGH if method == "dcf" else MEDIUM,
+                          f"{_METHOD_NAMES.get(method, method)} is left out of the target because {why}; its weight "
+                          "is spread over the methods that remain"
+                          + (", so the target rests on multiples of near-term earnings alone." if method == "dcf"
+                             else "."), None))
     if md is None or md.beta_raw is None:
         flags.append(Flag("BETA_DEFAULT", LOW, "No price history for a regression beta; default beta used.", None))
     if val.peer_ev_ebitda is None:

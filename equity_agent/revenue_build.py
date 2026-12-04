@@ -20,7 +20,8 @@ Schema::
          "kpis": {"revenue_cr": {...}, "revenue_growth": {"history": {...}, "forecast": {...}, "source": {...}}}}],
       "company_kpis": {...}}                        # templates with company-level KPIs (IT services)
 
-Templates: ``REGISTRY`` (IT services, autos, multi-segment, consumer, generic). Multi-segment (detected from config
+Templates: ``REGISTRY`` (IT services, autos, multi-segment, consumer, pharma, cement, capital goods, metals,
+generic). Multi-segment (detected from config
 ``multi_segment.symbols``) also builds segment EBITDA, sets the EBITDA margin and feeds the linked sum of the parts
 (``valuation.linked_sotp``; ``sotp.segments[].build_segment``, checked by ``link_sotp``). A template's growth rule sees this year's and last
 year's KPI values (company KPIs merged in), so level KPIs (units, USD/INR) work; history-only KPIs with a ``project``
@@ -33,6 +34,15 @@ in the base year within ``BASE_YEAR_TOLERANCE``; the remaining gap is a reconcil
 of the segment total. The build replaces the revenue-growth path in every forecast year (the quarter anchor included:
 a lint note when the two FY1 figures differ by more than ``FY1_LINT``); bull / bear offsets apply on top, as for an
 analyst override.
+
+Sector templates added in step 7: pharma (volume, price and new launches by geography), cement (volume x realisation
+per tonne; ``Check`` rows for utilisation and EBITDA per tonne against the model's margin), capital goods (the only
+stock-and-flow template: revenue = opening order book x execution rate, the order book is a projected KPI) and
+metals (volume x price deck x realisation factor). A template with a ``stress_kpi`` (metals: the price deck) makes
+its own bull and bear cases: the KPI is moved by +/- ``scenarios.price_deck_stress`` in every forecast year, the
+build is run again, and the two growth paths are carried on the ``Override`` (``Override.scenario``), so
+``Drivers.value`` returns them instead of base + offset. On the Revenue Build sheet the same stress is one cell
+(``CHOOSE`` on Drivers!C4) that multiplies the deck, and the Drivers cells link to the build without the offset.
 """
 from __future__ import annotations
 
@@ -54,7 +64,13 @@ _FY = re.compile(r"^FY(\d{2})E?$", re.I)
 
 
 UNIT_TEXT = {"cr": "Rs Cr", "pct": "decimal", "usd_mn": "US$ mn", "inr": "Rs per US$", "count": "number",
-             "lakh": "Rs lakh", "units": "units"}
+             "lakh": "Rs lakh", "units": "units", "mt": "million tonnes", "rs_t": "Rs per tonne", "x": "ratio"}
+# Sector constants (lints, never a block)
+LEVEL_LINT = 0.02  # volume x realisation vs segment revenue in the base year (cement, metals)
+CEMENT_MARGIN_LINT = 0.03  # EBITDA per tonne implied margin vs the model's EBITDA margin (points)
+BOOK_TO_BILL_RANGE = (0.3, 3.0)  # order inflow / revenue in a forecast year (capital goods)
+ORDER_BOOK_LINT = 0.05  # reported closing order book vs opening + inflow - revenue in the history
+PRICE_DECK_STRESS = 0.10  # metals: bull / bear move the price deck by this share (config scenarios.price_deck_stress)
 
 Vals = Dict[str, float]
 Cells = Dict[str, str]
@@ -71,6 +87,11 @@ class KPI:
     # history-only KPI the build projects each forecast year from this year's and last year's KPI values
     project: Optional[Callable[[Vals, Vals], float]] = None
     excel_project: Optional[Callable[[Cells, Cells], str]] = None
+    # lints (never a block): forecast or projected values outside lint_lo..lint_hi; for a projected KPI, the reported
+    # history against the projection rule run on the history (relative gap above history_lint)
+    lint_lo: Optional[float] = None
+    lint_hi: Optional[float] = None
+    history_lint: Optional[float] = None
 
 
 @dataclass(frozen=True)
@@ -81,6 +102,23 @@ class CrossCheck:
     excel_implied: Callable[[Cells], str]
     tolerance: float
     text: str
+
+
+@dataclass(frozen=True)
+class Check:
+    """A derived row shown on the Revenue Build sheet for every forecast year, with an optional plausible range (a
+    lint outside it, never a block). A segment check sees the segment's KPI values (company KPIs merged in, plus
+    ``revenue_cr``) for this year and last year. A company check sees the company KPIs, ``revenue_cr`` (consolidated
+    build revenue), ``total_<kpi>`` for the template's ``sums`` (over the template's own segments) and
+    ``ebitda_margin`` (the model's base-case EBITDA margin for the year, known once the drivers are built)."""
+    key: str
+    label: str
+    unit: str
+    value: Callable[[Vals, Vals], float]
+    excel: Callable[[Cells, Cells], str]
+    text: str  # the rule in words (research pack)
+    lo: Optional[float] = None
+    hi: Optional[float] = None
 
 
 @dataclass(frozen=True)
@@ -103,7 +141,15 @@ class Template:
     # USD/INR); compared with revenue_cr in the base year, a lint above FX_REVENUE_LINT
     fx_revenue: Optional[Callable[[Vals], float]] = None
     fx_text: str = ""
+    fx_title: str = "currency check"
+    fx_hint: str = "Check that both series cover the same business and that USD/INR is the year's average"
+    fx_tolerance: float = FX_REVENUE_LINT
     allows_other: bool = True  # segments of kind "other" allowed
+    segment_checks: Tuple[Check, ...] = ()
+    company_checks: Tuple[Check, ...] = ()
+    sums: Tuple[str, ...] = ()  # segment KPIs added up over the template's own segments for the company checks
+    # forecast KPI the bull / bear cases move by +/- the price-deck stress, instead of the flat growth offset
+    stress_kpi: Optional[str] = None
 
     @property
     def builds(self) -> bool:
@@ -130,6 +176,13 @@ OTHER = Template(
 _USD = KPI("usd_revenue_mn", "US$ revenue (mn)", "usd_mn", False, 0.0, 1e7,
            project=lambda k, p: p["usd_revenue_mn"] * (1 + k["cc_growth"] + k["cross_currency"]),
            excel_project=lambda c, p: f"{p['usd_revenue_mn']}*(1+{c['cc_growth']}+{c['cross_currency']})")
+
+_VOL = KPI("volume_mt", "Volume (mn tonnes)", "mt", True, 0.0, 1e4)
+_ORDER_BOOK = KPI(
+    "order_book_cr", "Order book, closing (₹ Cr)", "cr", False, 0.0, 1e8,
+    project=lambda k, p: p["order_book_cr"] + k["order_inflow_cr"] - p["order_book_cr"] * k["execution_rate"],
+    excel_project=lambda c, p: f"{p['order_book_cr']}+{c['order_inflow_cr']}-{p['order_book_cr']}*{c['execution_rate']}",
+    lint_lo=0.0, history_lint=ORDER_BOOK_LINT)
 
 REGISTRY: Dict[str, Template] = {
     "it_services": Template(
@@ -182,6 +235,98 @@ REGISTRY: Dict[str, Template] = {
         growth=lambda k, p: (1 + k["volume_growth"]) * (1 + k["price_mix_growth"]) - 1,
         excel_growth=lambda c, p: f"(1+{c['volume_growth']})*(1+{c['price_mix_growth']})-1",
         formula_text="revenue growth = (1 + volume growth) x (1 + price / mix growth) - 1"),
+    "pharma": Template(
+        "pharma", "Pharma",
+        "Per geography (India, US, rest of world, API): base-business volume growth and price change (US: price "
+        "erosion, a negative number) plus the growth contributed by new launches",
+        sectors=("pharmaceuticals",), industries=("pharmaceuticals", "biotechnology"),
+        kpis=(REVENUE, KPI("volume_growth", "Base-business volume growth", "pct", True, *_PCT),
+              KPI("price_growth", "Price change (US: price erosion)", "pct", True, -0.5, 0.5),
+              KPI("new_launch_contribution", "New launches, contribution to growth", "pct", True, -0.3, 0.5)),
+        growth=lambda k, p: ((1 + k["volume_growth"]) * (1 + k["price_growth"]) - 1
+                             + k["new_launch_contribution"]),
+        excel_growth=lambda c, p: (f"(1+{c['volume_growth']})*(1+{c['price_growth']})-1"
+                                   f"+{c['new_launch_contribution']}"),
+        formula_text="revenue growth = (1 + base volume growth) x (1 + price change) - 1 + new-launch contribution"),
+    "cement": Template(
+        "cement", "Cement",
+        "Per segment: volume (million tonnes) x realisation per tonne; for the company, capacity (utilisation) and "
+        "EBITDA per tonne as a cross-check on the model's EBITDA margin",
+        sectors=("cement",), industries=("cement",),
+        kpis=(REVENUE, _VOL, KPI("realisation_per_tonne", "Realisation (₹ per tonne)", "rs_t", True, 0.0, 1e6)),
+        company_kpis=(KPI("capacity_mt", "Capacity (mn tonnes)", "mt", True, 0.0, 1e4),
+                      KPI("ebitda_per_tonne", "EBITDA (₹ per tonne)", "rs_t", True, -1e5, 1e5)),
+        growth=lambda k, p: (k["volume_mt"] * k["realisation_per_tonne"]
+                             / (p["volume_mt"] * p["realisation_per_tonne"]) - 1),
+        excel_growth=lambda c, p: (f"({c['volume_mt']}*{c['realisation_per_tonne']})"
+                                   f"/({p['volume_mt']}*{p['realisation_per_tonne']})-1"),
+        formula_text="revenue growth = (volume x realisation per tonne) / last year's - 1",
+        fx_revenue=lambda k: k["volume_mt"] * k["realisation_per_tonne"] / 10,  # mn t x Rs/t = Rs mn = Rs Cr x 10
+        fx_text="volume x realisation per tonne", fx_title="level check", fx_tolerance=LEVEL_LINT,
+        fx_hint="Check the units (million tonnes, Rs per tonne) and that volume and realisation describe the "
+                "segment's revenue",
+        sums=("volume_mt",),
+        company_checks=(
+            Check("utilisation", "Capacity utilisation (segment volume / capacity)", "pct",
+                  value=lambda k, p: k["total_volume_mt"] / k["capacity_mt"],
+                  excel=lambda c, p: f"{c['total_volume_mt']}/{c['capacity_mt']}",
+                  text="volume of the cement segments must not exceed capacity (lint above 100% utilisation)",
+                  hi=1.0),
+            Check("implied_margin", "EBITDA per tonne x volume / build revenue", "pct",
+                  value=lambda k, p: k["ebitda_per_tonne"] * k["total_volume_mt"] / 10 / k["revenue_cr"],
+                  excel=lambda c, p: f"{c['ebitda_per_tonne']}*{c['total_volume_mt']}/10/{c['revenue_cr']}",
+                  text="EBITDA per tonne x volume / build revenue = the EBITDA margin the per-tonne view implies"),
+            Check("margin_gap", "Implied less model EBITDA margin (Drivers), points", "pct",
+                  value=lambda k, p: (k["ebitda_per_tonne"] * k["total_volume_mt"] / 10 / k["revenue_cr"]
+                                      - k["ebitda_margin"]),
+                  excel=lambda c, p: (f"{c['ebitda_per_tonne']}*{c['total_volume_mt']}/10/{c['revenue_cr']}"
+                                      f"-{c['ebitda_margin']}"),
+                  text=f"implied EBITDA margin within {CEMENT_MARGIN_LINT:.0%} (points) of the model's EBITDA "
+                       "margin (lint; override ebitda_margin with a source to align the model)",
+                  lo=-CEMENT_MARGIN_LINT, hi=CEMENT_MARGIN_LINT))),
+    "capital_goods": Template(
+        "capital_goods", "Capital goods and defence",
+        "Per segment, order-book driven: revenue = opening order book x execution rate; closing order book = "
+        "opening + order inflow - revenue, rolled forward every forecast year",
+        sectors=("electrical equipment", "aerospace & defen", "industrial manufacturing"),
+        industries=("electrical equipment", "aerospace & defen", "defence", "ship building", "railway wagons",
+                    "civil construction"),
+        kpis=(REVENUE, _ORDER_BOOK, KPI("order_inflow_cr", "Order inflow (₹ Cr)", "cr", True, 0.0, 1e8),
+              KPI("execution_rate", "Execution rate (revenue / opening order book)", "pct", True, 0.0, 3.0,
+                  lint_hi=1.0)),
+        growth=lambda k, p: p["order_book_cr"] * k["execution_rate"] / p["revenue_cr"] - 1,
+        excel_growth=lambda c, p: f"{p['order_book_cr']}*{c['execution_rate']}/{p['revenue_cr']}-1",
+        formula_text="revenue = opening order book x execution rate; closing order book = opening + order inflow "
+                     "- revenue",
+        segment_checks=(
+            Check("book_to_bill", "Book-to-bill (order inflow / revenue)", "x",
+                  value=lambda k, p: k["order_inflow_cr"] / k["revenue_cr"],
+                  excel=lambda c, p: f"{c['order_inflow_cr']}/{c['revenue_cr']}",
+                  text=f"book-to-bill (order inflow / revenue) between {BOOK_TO_BILL_RANGE[0]} and "
+                       f"{BOOK_TO_BILL_RANGE[1]} in every forecast year (lint outside)",
+                  lo=BOOK_TO_BILL_RANGE[0], hi=BOOK_TO_BILL_RANGE[1]),
+            Check("book_cover", "Order book / revenue (years)", "x",
+                  value=lambda k, p: k["order_book_cr"] / k["revenue_cr"],
+                  excel=lambda c, p: f"{c['order_book_cr']}/{c['revenue_cr']}",
+                  text="closing order book / revenue, in years of revenue (information)"))),
+    "metals": Template(
+        "metals", "Metals",
+        "Per segment: volume (million tonnes) x realisation per tonne, where realisation = a sourced commodity "
+        "price deck x a realisation factor; bull and bear move the price deck, not revenue growth",
+        sectors=("ferrous metals", "diversified metals", "minerals & mining"),
+        industries=("iron & steel", "aluminium", "copper", "zinc", "diversified metals", "industrial minerals"),
+        kpis=(REVENUE, _VOL, KPI("price_deck", "Commodity price deck (₹ per tonne)", "rs_t", True, 0.0, 1e8),
+              KPI("realisation_factor", "Realisation factor (realisation / deck price)", "x", True, 0.05, 20.0)),
+        growth=lambda k, p: (k["volume_mt"] * k["price_deck"] * k["realisation_factor"]
+                             / (p["volume_mt"] * p["price_deck"] * p["realisation_factor"]) - 1),
+        excel_growth=lambda c, p: (f"({c['volume_mt']}*{c['price_deck']}*{c['realisation_factor']})"
+                                   f"/({p['volume_mt']}*{p['price_deck']}*{p['realisation_factor']})-1"),
+        formula_text="revenue growth = (volume x price deck x realisation factor) / last year's - 1",
+        fx_revenue=lambda k: k["volume_mt"] * k["price_deck"] * k["realisation_factor"] / 10,
+        fx_text="volume x price deck x realisation factor", fx_title="level check", fx_tolerance=LEVEL_LINT,
+        fx_hint="Check the units (million tonnes, Rs per tonne) and that the realisation factor is the segment's "
+                "revenue per tonne divided by the deck price",
+        stress_kpi="price_deck"),
     "generic": Template(
         "generic", "Generic", "No segment KPIs: the top-down revenue-growth path is used", sectors=(), industries=(),
         kpis=()),
@@ -213,6 +358,23 @@ def template_info(key: str) -> dict:
         out["company_kpis"] = [_kpi_info(k) for k in t.company_kpis]
     if t.cross_check:
         out["cross_check"] = t.cross_check.text
+    checks = [c.text for c in t.segment_checks + t.company_checks]
+    for k in t.kpis + t.company_kpis:
+        if k.lint_lo is not None:
+            checks.append(f"{k.label}: lint when below {k.lint_lo:g} in a forecast year")
+        if k.lint_hi is not None:
+            checks.append(f"{k.label}: lint when above {k.lint_hi:g} in a forecast year")
+        if k.history_lint is not None:
+            checks.append(f"{k.label}: the reported history must follow the roll-forward within "
+                          f"{k.history_lint:.0%} (lint; cancellations and revaluations explain a gap)")
+    if t.fx_revenue is not None and t.fx_title != "currency check":
+        checks.append(f"{t.fx_text} within {t.fx_tolerance:.0%} of segment revenue in the base year (lint)")
+    if checks:
+        out["checks"] = checks
+    if t.stress_kpi:
+        out["scenarios"] = (f"Bull and bear move {t.kpi(t.stress_kpi).label.split(' (')[0].lower()} by +/- config "
+                            f"scenarios.price_deck_stress (default {PRICE_DECK_STRESS:.0%}) in every forecast year; "
+                            "the flat revenue-growth offset is not applied")
     if t.builds and t.allows_other:
         out["other_segment"] = {"kind": "other", "description": OTHER.description,
                                 "kpis": [_kpi_info(k) for k in OTHER.kpis]}
@@ -336,6 +498,7 @@ class SegmentBuild:
     growth: List[float] = field(default_factory=list)  # forecast revenue growth per year
     kind: Optional[str] = None  # None = the template's KPIs; "other" = sourced revenue growth
     ebitda: List[float] = field(default_factory=list)  # forecast EBITDA per year (templates with margin_kpi)
+    checks: Dict[str, List[Optional[float]]] = field(default_factory=dict)  # segment check -> value per year
 
 
 @dataclass
@@ -363,6 +526,12 @@ class RevenueBuild:
     margin: List[float] = field(default_factory=list)  # its EBITDA margin per forecast year
     cross_implied: List[float] = field(default_factory=list)  # cross-check revenue per forecast year
     cross_gap: List[float] = field(default_factory=list)  # cross-check / build revenue - 1 per forecast year
+    checks: Dict[str, List[Optional[float]]] = field(default_factory=dict)  # company check -> value per year
+    # templates with a stress KPI (metals): the price-deck stress and the consolidated growth / revenue path of the
+    # bull and bear cases (the deck moved by +/- stress in every forecast year)
+    stress: Optional[float] = None
+    scenario_growth: Dict[str, List[float]] = field(default_factory=dict)
+    scenario_revenue: Dict[str, List[float]] = field(default_factory=dict)
 
     @property
     def tpl(self) -> Template:
@@ -423,6 +592,17 @@ class RevenueBuild:
         return sum(vals) if vals and all(v is not None for v in vals) else None
 
     def to_dict(self) -> dict:
+        extra: dict = {}
+        if self.checks or any(s.checks for s in self.segments):  # keys present only for templates with checks
+            rnd = lambda xs: [None if x is None else round(x, 6) for x in xs]  # noqa: E731
+            extra["checks"] = {**{k: rnd(v) for k, v in self.checks.items()},
+                               **{f"{s.name}: {k}": rnd(v) for s in self.segments for k, v in s.checks.items()}}
+        if self.scenario_growth:
+            extra["price_deck_stress"] = self.stress
+            extra["scenario_growth"] = {k: [round(x, 6) for x in v] for k, v in self.scenario_growth.items()}
+        return {**self._core_dict(), **extra}
+
+    def _core_dict(self) -> dict:
         return {"template": self.template, "detected_template": self.detected, "provided": self.provided,
                 "segments": [s.name for s in self.segments],
                 "base_year": f"FY{self.base_year % 100:02d}" if self.base_year else None,
@@ -438,10 +618,11 @@ class RevenueBuild:
                 "lint": list(self.lint), "warning": None if self.provided else FALLBACK_WARNING}
 
 
-def build_revenue(fin, raw: Optional[dict], labels: List[str], fy1_anchor=None, multi_segment: bool = False
-                  ) -> RevenueBuild:
+def build_revenue(fin, raw: Optional[dict], labels: List[str], fy1_anchor=None, multi_segment: bool = False,
+                  cfg: Optional[dict] = None) -> RevenueBuild:
     """Run the build from ``analyst_inputs.revenue_build`` (``raw``, already structurally valid) or return the
-    fallback. Raises ``InputValidationError`` when the inputs do not fit the reported financials."""
+    fallback. Raises ``InputValidationError`` when the inputs do not fit the reported financials. ``cfg``: the
+    market config (read from ``config/market.json`` when omitted; used for ``scenarios.price_deck_stress``)."""
     detected = detect_template(fin.sector, fin.industry, multi_segment)
     key = (raw or {}).get("template") or detected
     if not raw or not REGISTRY[key].builds or not raw.get("segments"):
@@ -513,34 +694,77 @@ def build_revenue(fin, raw: Optional[dict], labels: List[str], fy1_anchor=None, 
             return {}
         if t < 0:
             return {k: h[base_year] for k, h in sb.history.items()}
-        return {k: v[t] for k, v in sb.forecast.items() if t < len(v)}  # projected KPIs: up to last year
+        return {k: v[t] for k, v in sb.forecast.items() if t < len(v)}
 
-    for s in segments:
-        st = tpl.segment(s.kind)
-        prev = s.history["revenue_cr"][base_year]
+    def run(stress: float = 0.0):
+        """Every segment's forecast with the template's stress KPI moved by ``stress`` in every forecast year (0 =
+        the base case). Per segment: (KPI values incl. projected ones, growth, revenue, [(this year's values, last
+        year's values)]); then consolidated revenue and growth. ``revenue_cr`` is among the values."""
+        out = []
+        for s in segments:
+            st = tpl.segment(s.kind)
+            fc = {k: list(v) for k, v in s.forecast.items()}
+            if stress and s.kind is None and tpl.stress_kpi in fc:
+                fc[tpl.stress_kpi] = [v * (1 + stress) for v in fc[tpl.stress_kpi]]
+            last = {**year_vals(company, -1), **year_vals(s, -1)}
+            growth, revenue, years = [], [], []
+            for t in range(len(labels)):
+                cur = {**year_vals(company, t), **{k: v[t] for k, v in fc.items() if t < len(v)}}
+                try:
+                    for spec in st.kpis:
+                        if spec.project is not None:
+                            cur[spec.key] = spec.project(cur, last)
+                            fc.setdefault(spec.key, []).append(cur[spec.key])
+                    g = st.growth(cur, last)
+                except ZeroDivisionError:
+                    raise InputValidationError(
+                        f"analyst_inputs.json failed validation:\n  - revenue_build.segments ({s.name}): a KPI the "
+                        f"growth formula divides by is zero in {labels[t - 1] if t else f'FY{base_year % 100:02d}'}.")
+                cur["revenue_cr"] = last["revenue_cr"] * (1 + g)
+                growth.append(g)
+                revenue.append(cur["revenue_cr"])
+                years.append((cur, last))
+                last = cur
+            out.append((fc, growth, revenue, years))
+        cons, cons_growth, prev = [], [], rb.reported_base
         for t in range(len(labels)):
-            last = {**year_vals(company, t - 1), **year_vals(s, t - 1)}
-            cur = {**year_vals(company, t), **year_vals(s, t)}
-            try:
-                for spec in st.kpis:
-                    if spec.project is not None:
-                        cur[spec.key] = spec.project(cur, last)
-                        s.forecast.setdefault(spec.key, []).append(cur[spec.key])
-                g = st.growth(cur, last)
-            except ZeroDivisionError:
-                raise InputValidationError(
-                    f"analyst_inputs.json failed validation:\n  - revenue_build.segments ({s.name}): a KPI the "
-                    f"growth formula divides by is zero in {labels[t - 1] if t else f'FY{base_year % 100:02d}'}.")
-            prev = prev * (1 + g)
-            s.growth.append(g)
-            s.revenue.append(prev)
-    cons_prev = rb.reported_base
-    for t in range(len(labels)):
-        total = sum(s.revenue[t] for s in segments)
-        cons = total * (1 + rb.reconciling_ratio)
-        rb.revenue.append(cons)
-        rb.growth.append(cons / cons_prev - 1 if cons_prev else 0.0)
-        cons_prev = cons
+            c = sum(o[2][t] for o in out) * (1 + rb.reconciling_ratio)
+            cons.append(c)
+            cons_growth.append(c / prev - 1 if prev else 0.0)
+            prev = c
+        return out, cons, cons_growth
+
+    def lint_range(owner: str, label: str, vals, lo, hi, fmt) -> None:
+        low = [f"{lab} {fmt(v)}" for lab, v in zip(labels, vals) if v is not None and lo is not None and v < lo]
+        high = [f"{lab} {fmt(v)}" for lab, v in zip(labels, vals) if v is not None and hi is not None and v > hi]
+        for off, word, limit in ((low, "below", lo), (high, "above", hi)):
+            if off:
+                rb.lint.append(f"Revenue build check: {owner}{label.strip().split(' (')[0].lower()} is {word} "
+                               f"{fmt(limit)} ({', '.join(off)}); the build is used as supplied.")
+
+    base_run, rb.revenue, rb.growth = run()
+    for s, (fc, growth, revenue, years) in zip(segments, base_run):
+        st = tpl.segment(s.kind)
+        s.forecast, s.growth, s.revenue = fc, growth, revenue
+        for spec in st.kpis:
+            if spec.lint_lo is not None or spec.lint_hi is not None:
+                lint_range(f"{s.name}: ", spec.label, fc[spec.key], spec.lint_lo, spec.lint_hi, _fmt_of(spec.unit))
+        for chk in st.segment_checks:
+            s.checks[chk.key] = [_safe(chk.value, cur, last) for cur, last in years]
+            lint_range(f"{s.name}: ", chk.label, s.checks[chk.key], chk.lo, chk.hi, _fmt_of(chk.unit))
+    if company is not None:
+        for spec in tpl.company_kpis:
+            if spec.lint_lo is not None or spec.lint_hi is not None:
+                lint_range("", spec.label, company.forecast[spec.key], spec.lint_lo, spec.lint_hi,
+                           _fmt_of(spec.unit))
+    if tpl.stress_kpi:
+        if cfg is None:
+            from .config import load_market_config
+
+            cfg = load_market_config()
+        rb.stress = float((cfg.get("scenarios") or {}).get("price_deck_stress", PRICE_DECK_STRESS))
+        for name, sign in (("bull", 1.0), ("bear", -1.0)):
+            _, rb.scenario_revenue[name], rb.scenario_growth[name] = run(sign * rb.stress)
 
     mk = tpl.margin_kpi
     if mk:
@@ -567,6 +791,7 @@ def build_revenue(fin, raw: Optional[dict], labels: List[str], fy1_anchor=None, 
             rb.lint.append(f"Revenue build cross-check: {xc.label.split(' (')[0].lower()} differs from build revenue "
                            f"by more than {xc.tolerance:.0%} ({', '.join(off)}); the build is used.")
 
+    company_checks(rb)  # those that need the model's EBITDA margin wait for apply_build
     rb.lint += reconciliation_lints(rb)
 
     if fy1_anchor is not None:
@@ -578,6 +803,64 @@ def build_revenue(fin, raw: Optional[dict], labels: List[str], fy1_anchor=None, 
                            f"({rb.fy1_quarters:,.0f} Cr); the build is used.")
     rb.warnings = list(rb.lint)
     return rb
+
+
+def _fmt_of(unit: str) -> Callable[[float], str]:
+    return {"pct": lambda v: f"{v:.1%}", "x": lambda v: f"{v:.2f}x", "mt": lambda v: f"{v:,.2f}"}.get(
+        unit, lambda v: f"{v:,.0f}")
+
+
+def _safe(fn, cur: Vals, last: Vals) -> Optional[float]:
+    try:
+        return fn(cur, last)
+    except ZeroDivisionError:
+        return None
+
+
+def company_checks(rb: RevenueBuild, margins: Optional[List[float]] = None) -> None:
+    """Company-level checks of the template (``Template.company_checks``), per forecast year. A check that needs
+    the model's EBITDA margin (``margins``, base case) is left for the call from ``apply_build``. Lint only."""
+    tpl = rb.tpl
+    if not rb.provided or not tpl.company_checks:
+        return
+    own = [s for s in rb.segments if s.kind is None]
+    n = len(rb.labels)
+
+    def vals(t: int) -> Vals:
+        if t < 0:
+            out = _hist_vals(rb.company, rb.base_year)
+            out["revenue_cr"] = rb.reported_base
+            for k in tpl.sums:
+                out[f"total_{k}"] = sum(s.history[k][rb.base_year] for s in own)
+        else:
+            out = {k: v[t] for k, v in rb.company.forecast.items()} if rb.company is not None else {}
+            out["revenue_cr"] = rb.revenue[t]
+            for k in tpl.sums:
+                out[f"total_{k}"] = sum(s.forecast[k][t] for s in own)
+            if margins is not None:
+                out["ebitda_margin"] = margins[t]
+        return out
+
+    for chk in tpl.company_checks:
+        if chk.key in rb.checks:
+            continue
+        try:
+            series = [_safe(chk.value, vals(t), vals(t - 1)) for t in range(n)]
+        except KeyError:
+            continue  # needs a model value not known yet
+        rb.checks[chk.key] = series
+        fmt = _fmt_of(chk.unit)
+        for word, limit, off in (
+                ("below", chk.lo, [f"{lab} {fmt(v)}" for lab, v in zip(rb.labels, series)
+                                   if v is not None and chk.lo is not None and v < chk.lo]),
+                ("above", chk.hi, [f"{lab} {fmt(v)}" for lab, v in zip(rb.labels, series)
+                                   if v is not None and chk.hi is not None and v > chk.hi])):
+            if off:
+                msg = (f"Revenue build check: {chk.label.strip().split(' (')[0].lower()} is {word} {fmt(limit)} "
+                       f"({', '.join(off)}); {chk.text}. The build is used as supplied.")
+                rb.lint.append(msg)
+                if msg not in rb.warnings and margins is not None:
+                    rb.warnings.append(msg)
 
 
 def _hist_vals(sb: Optional[SegmentBuild], year: int) -> Vals:
@@ -642,14 +925,34 @@ def reconciliation_lints(rb: RevenueBuild) -> List[str]:
                 continue
             tot_fx += fx
             tot_inr += inr
-            if inr and abs(fx / inr - 1) > FX_REVENUE_LINT:
+            if inr and abs(fx / inr - 1) > tpl.fx_tolerance:
                 off.append(f"{s.name} {fx:,.0f} vs {inr:,.0f} Cr ({fx / inr - 1:+.1%})")
         total_gap = tot_fx / tot_inr - 1 if tot_inr else None
-        if off or (complete and total_gap is not None and abs(total_gap) > FX_REVENUE_LINT):
+        if off or (complete and total_gap is not None and abs(total_gap) > tpl.fx_tolerance):
             detail = "; ".join(off) if off else f"total {tot_fx:,.0f} vs {tot_inr:,.0f} Cr ({total_gap:+.1%})"
-            out.append(f"Revenue build currency check: {tpl.fx_text} in {fy(y)} differs from rupee revenue by more "
-                       f"than {FX_REVENUE_LINT:.0%} ({detail}). Check that both series cover the same business and "
-                       "that USD/INR is the year's average; the build is used as supplied.")
+            out.append(f"Revenue build {tpl.fx_title}: {tpl.fx_text} in {fy(y)} differs from rupee revenue by more "
+                       f"than {tpl.fx_tolerance:.0%} ({detail}). {tpl.fx_hint}; the build is used as supplied.")
+
+    # 3. projected KPIs with a history lint (order book): the roll-forward rule run on the reported history
+    roll: List[str] = []
+    for s in rb.segments:
+        for spec in tpl.segment(s.kind).kpis:
+            if spec.project is None or spec.history_lint is None:
+                continue
+            h = s.history.get(spec.key, {})
+            for y in sorted(h):
+                cur = {**_hist_vals(rb.company, y), **_hist_vals(s, y)}
+                last = {**_hist_vals(rb.company, y - 1), **_hist_vals(s, y - 1)}
+                try:
+                    implied = spec.project(cur, last)
+                except (KeyError, ZeroDivisionError):
+                    continue
+                if h[y] and abs(implied / h[y] - 1) > spec.history_lint:
+                    roll.append(f"{s.name} {fy(y)} roll-forward {implied:,.0f} vs reported {h[y]:,.0f}")
+    if roll:
+        out.append(f"Revenue build history: the reported order book differs from opening + order inflow - revenue "
+                   f"by more than {ORDER_BOOK_LINT:.0%} ({'; '.join(roll)}). Cancellations, revaluation or a "
+                   "different perimeter explain a gap; the build rolls the last reported order book forward.")
     return out
 
 
@@ -683,9 +986,19 @@ def apply_build(drivers, rb: RevenueBuild) -> None:
     if not rb.provided:
         return
     src = f"Revenue build ({rb.tpl.label.lower()} template, Revenue Build sheet)"
-    drivers.overrides["sales_growth"] = {t: Override(g, src, kind="build") for t, g in enumerate(rb.growth)}
-    drivers.notes.append(f"Revenue growth from the revenue build ({rb.tpl.label.lower()} template: "
-                         f"{rb.tpl.formula_text}); bull / bear offsets apply on top.")
+    if rb.scenario_growth:  # the bull / bear cases come from the build itself (price deck moved), not the offset
+        drivers.overrides["sales_growth"] = {
+            t: Override(g, src, kind="build", scenario={k: v[t] for k, v in rb.scenario_growth.items()})
+            for t, g in enumerate(rb.growth)}
+        drivers.notes.append(f"Revenue growth from the revenue build ({rb.tpl.label.lower()} template: "
+                             f"{rb.tpl.formula_text}); bull / bear move the price deck by +/-{rb.stress:.0%} in "
+                             "every forecast year instead of adding the growth offset.")
+    else:
+        drivers.overrides["sales_growth"] = {t: Override(g, src, kind="build") for t, g in enumerate(rb.growth)}
+        drivers.notes.append(f"Revenue growth from the revenue build ({rb.tpl.label.lower()} template: "
+                             f"{rb.tpl.formula_text}); bull / bear offsets apply on top.")
+    # checks against the model (cement: EBITDA per tonne vs the EBITDA margin); an analyst margin override counts
+    company_checks(rb, [drivers.value("ebitda_margin", "base", t) for t in range(len(rb.labels))])
     if rb.has_ebitda:
         drivers.overrides["ebitda_margin"] = {t: Override(m, src, kind="build") for t, m in enumerate(rb.margin)}
         drivers.notes.append("EBITDA margin from the segment build (segment EBITDA + eliminations); bull / bear "

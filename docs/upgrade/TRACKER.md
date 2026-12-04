@@ -11,7 +11,7 @@ Status of the steps in [ROADMAP.md](ROADMAP.md). Update this file in the branch 
 | 4 | Bank and NBFC coverage | Done | `feat/banks` (stacked on `feat/coverage-mode`) | Lenders run by default (draft and final, PDF, Excel, summary, pack, history); `EQUITY_AGENT_BANKS=0` is an off switch. Insurers and holding / investment companies still exit 3. See "Step 4, report and release" and `bank-model.md` |
 | 5 | Automated research inputs | Part 1 done; filing discovery outstanding | `feat/research-inputs` (stacked on `refactor/excel-split`) | See below and `step5-source-spike.md` |
 | 6 | Coverage mode, data resilience and guidance scoring | Done except the server batch tool | `feat/coverage-mode` (stacked on `feat/research-inputs`) | See below |
-| 7 | Valuation depth | Not started | | |
+| 7 | Valuation depth | Done except a live Scenarios sheet | `feat/valuation-depth` (stacked on `feat/banks`) | See below |
 
 ## Step 2: what was built
 
@@ -428,3 +428,35 @@ sections are separate modules and three shared helpers gained optional behaviour
   cached (the callers skip such a peer); unchanged behaviour, seen while writing the peer test.
 * The canary still checks the non-financial layout only; a lender layout change shows as exit 4 on a lender run.
 
+
+
+## Step 7: what was built
+
+* Four revenue-build templates: `pharma` (geography; price erosion, volume, new launches), `cement` (volume x
+  realisation; cost per tonne and capacity as cross-checks), `capital_goods` (opening order book x execution rate,
+  order book rolled forward each year), `metals` (volume x a sourced commodity price deck x realisation factor;
+  bull / bear move the deck by 10%, not growth). Tested on labelled sample data over existing fixtures, not on a
+  real company of each sector.
+* Target guard: a method with a non-positive value is left out and flagged (`METHOD_NOT_MEANINGFUL`); with no usable
+  method, or a target that is not positive, the run stops with exit 4 instead of publishing a negative target.
+* Stub-period cash: the DCF starts at the bridge balance sheet and is rolled to the valuation date; the WACC debt
+  weight uses the same balance sheet. This moves every fixture target slightly (TCS 3,434 to 3,442; RELIANCE 1,168
+  to 1,150); no rating changed. `tests/fixtures/v2_snapshot.json` was updated in its own commit.
+* Sourced `non_capex_growth` input and the `CAPEX_STEP_UP` flag (fires on TATATECH, MARUTI and RELIANCE).
+* A linked sum of the parts moves its segment multiples by 15% in bull / bear; the target grid is multiple x EBITDA.
+* Monte Carlo on the drivers (off by default: `--monte-carlo`), a stored snapshot that never changes the target.
+* Model vs consensus from yfinance or a sourced `consensus` block; `CONSENSUS_GAP` flag. See
+  `step7-consensus-spike.md`.
+
+### Open issues (step 7)
+
+* The Scenarios sheet is still a stored snapshot.
+* Monte Carlo, consensus and the target guard cover industrial companies only, not lenders.
+* Leaving a method out is discontinuous: a slightly negative DCF can lift the target (flagged high).
+* The live yfinance consensus fetch was tested with saved samples only.
+
+## Whole stack
+
+* Final combined run on Python 3.11 with the `formulas` engine: 1180 passed, 3 skipped.
+* Not possible through the push mechanism, to do by hand at merge: delete `legacy/generate_equity_report_v4.py`
+  and `memory/memory_manager.py`; restore the executable bit on `generate_equity_report.py`.

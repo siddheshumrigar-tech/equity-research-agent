@@ -52,6 +52,9 @@ def write_checks(wb, ctx: Ctx):
         ("weights", "Target weights used sum to 1",
          f"=SUM({q(S_VAL)}!$D${vs['m_dcf']}:$D${vs['m_ev']})", 1.0, "=", '0.000',
          "Weights renormalise over the methods with a value"),
+        ("target_pos", "Target price is positive (Valuation Summary target guard; 1 = no usable method)",
+         f"={q(S_VAL)}!$C${vs['target_guard']}", 0.0, "=", '0',
+         "A method with a non-positive value is left out; with none left there is no target and no rating"),
         ("order", "Scenario order: bear <= base <= bull (smallest step between scenario values, ₹; snapshot)",
          (f"=MIN({q(S_SCEN)}!$C${scen['target']}-{q(S_SCEN)}!$D${scen['target']},"
           f"{q(S_SCEN)}!$B${scen['target']}-{q(S_SCEN)}!$C${scen['target']})"), 0.0, ">=", F_RS,

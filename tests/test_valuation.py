@@ -114,7 +114,9 @@ def test_valuation_consistency(res_tata):
     assert len(v.fcff) == 10 and v.stage[:5] == ["explicit"] * 5
     assert v.enterprise_value == pytest.approx(v.sum_pv_explicit + v.sum_pv_fade + v.pv_terminal_value)
     assert v.equity_value == pytest.approx(v.enterprise_value + v.cash + v.investments - v.borrowings - v.minority_interest)
-    assert v.dcf_value == pytest.approx(v.equity_value / v.shares_cr)
+    # equity value at the bridge balance sheet, rolled to the valuation date at Ke - dividend yield
+    assert v.bridge_roll == pytest.approx((1 + v.ke - v.dividend_yield) ** v.bridge_gap_years)
+    assert v.dcf_value == pytest.approx(v.equity_value / v.shares_cr * v.bridge_roll)
     assert v.dcf_value_12m == pytest.approx(v.dcf_value * (1 + v.ke - v.dividend_yield))
     assert v.sensitivity_grid[2][2] == pytest.approx(v.dcf_value)
     assert v.sens_gm_grid[2][2] == pytest.approx(v.dcf_value)
@@ -184,7 +186,7 @@ def _value_at_growth(res, growth):
     fc = run_forecast(f, d2, "base")
     bridge = v.cash + v.investments - v.borrowings - v.minority_interest
     cfg = load_market_config()
-    return dcf_per_share(dcf_inputs(fc, d2, cfg, stub=v.ntm_weight), v.wacc, v.terminal_growth,
+    return dcf_per_share(dcf_inputs(fc, d2, cfg, stub=v.dcf_stub, roll=v.bridge_roll), v.wacc, v.terminal_growth,
                          d2.value("ronic_share"), bridge, v.shares_cr)
 
 
@@ -192,7 +194,7 @@ def test_reverse_dcf_solves_reachable_price(res_asian):
     v, f = res_asian.valuation, res_asian.fin
     price = _value_at_growth(res_asian, 0.10)
     g = reverse_dcf_growth(f, res_asian.drivers, "base", v.wacc, v.terminal_growth, price,
-                           valuation_date=date.fromisoformat(v.valuation_date))
+                           valuation_date=date.fromisoformat(v.valuation_date), ke=v.ke)
     assert g == pytest.approx(0.10, abs=1e-4)
 
 

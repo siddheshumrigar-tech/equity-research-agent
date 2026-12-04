@@ -564,6 +564,39 @@ class Charts:
         ax.axis("off")
         return self._save(fig, name)
 
+    def histogram(self, name, edges: Sequence[float], counts: Sequence[int], price: float, target: float,
+                  marks: Sequence[tuple], w, h) -> Optional[str]:
+        """Histogram of simulated targets with the share price, the base target and percentile marks
+        (``marks`` = [(label, value)])."""
+        if not counts or sum(counts) == 0:
+            return None
+        fig, ax = self._fig(w, h)
+        total = float(sum(counts))
+        widths = [b - a for a, b in zip(edges[:-1], edges[1:])]
+        ax.bar(edges[:-1], [100 * c / total for c in counts], width=widths, align="edge", color=self.L, edgecolor="white",
+               lw=0.3)
+        top = max(100 * c / total for c in counts)
+        for lab, x in marks:
+            ax.axvline(x, color=self.G, lw=0.7, ls=":")
+            ax.text(x, top * 1.02, lab, ha="center", va="bottom", fontsize=5.5, color="#6B7280")
+        ax.axvline(price, color=INK, lw=1.0, ls="--")
+        ax.axvline(target, color=self.D, lw=1.4)
+        p_side, t_side = ("right", "left") if price < target else ("left", "right")
+        off = lambda side: (-3 if side == "right" else 3)
+        ax.annotate(f"CMP {RS}{price:,.0f}", (price, top * 1.17), xytext=(off(p_side), 0), textcoords="offset points",
+                    fontsize=6, ha=p_side, va="center", color=INK)
+        ax.annotate(f"Base target {RS}{target:,.0f}", (target, top * 1.27), xytext=(off(t_side), 0),
+                    textcoords="offset points", fontsize=6, ha=t_side, va="center", color=self.D)
+        ax.set_ylim(0, top * 1.36)
+        lo, hi = min(edges[0], price, target), max(edges[-1], price, target)
+        ax.set_xlim(lo - 0.04 * (hi - lo), hi + 0.04 * (hi - lo))
+        self._ax(ax, "Share of draws")
+        ax.yaxis.set_major_locator(MaxNLocator(nbins=5, steps=TICK_STEPS))
+        ax.yaxis.set_major_formatter(StepFormatter("%"))
+        ax.xaxis.set_major_locator(MaxNLocator(nbins=6, steps=TICK_STEPS))
+        ax.xaxis.set_major_formatter(StepFormatter("", thousands=True))
+        return self._save(fig, name)
+
     def impact_bars(self, name, labels: Sequence[str], values: Sequence[float], w, h) -> Optional[str]:
         """Horizontal bars of a % impact (fractions); negative red, positive green, largest at the top."""
         rows = [(lab, v * 100) for lab, v in zip(labels, values) if v is not None]
