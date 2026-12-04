@@ -47,12 +47,23 @@ FLAG_TITLES = {
     "PROMOTER_STAKE_FALLING": "Promoter stake falling",
     "OTHER_INCOME_DEPENDENCE": "Profit depends on other income",
     "PROMOTER_PLEDGE": "Promoter shares pledged",
+    # lenders (bank/checks.py)
+    "RI_MULTIPLES_DIVERGENCE": "Residual income and multiples disagree",
+    "SCENARIO_ORDER": "Scenario values out of order",
+    "FORECAST_LEVERAGE": "Forecast needs equity the company does not have",
+    "BANK_GROUP_NO_SOTP": "Bank group without a sum of the parts",
+    "LENDER_CORE_FORECAST": "Automatic core forecast: credit costs not separated",
+    "ANCHOR_VS_RECENT": "Long-run anchors differ from recent returns",
+    "LENDER_PEERS_MISSING": "No peer price to book",
+    "PB_PEER_DIVERGENCE": "Own price to book far from ROE-adjusted peers",
+    "ROE_BELOW_COE_PREMIUM": "ROE below the cost of equity at a premium to book",
+    "GROSS_NPA_RISING": "Gross NPA rising",
 }
 
 MODEL, COMPANY = "model", "company"
 CATEGORY_TITLES = {MODEL: "Model credibility flags", COMPANY: "Company quality and governance flags"}
 COMPANY_CODES = ("CASH_CONVERSION_WEAK", "RECEIVABLES_STRETCHING", "PROMOTER_STAKE_FALLING",
-                 "OTHER_INCOME_DEPENDENCE", "PROMOTER_PLEDGE")
+                 "OTHER_INCOME_DEPENDENCE", "PROMOTER_PLEDGE", "ROE_BELOW_COE_PREMIUM", "GROSS_NPA_RISING")
 
 
 def flag_title(code: str) -> str:

@@ -8,7 +8,7 @@ Status of the steps in [ROADMAP.md](ROADMAP.md). Update this file in the branch 
 | 2 | Hermes tool server and packaging | Done | `feat/hermes-server` | See below |
 | 2b | Quality flags and guidance record | Done | `feat/quality-flags` (stacked on `feat/hermes-server`) | See below |
 | 3 | Split the Excel writer into per-sheet modules | Done | `refactor/excel-split` (stacked on `feat/quality-flags`) | See below |
-| 4 | Bank and NBFC coverage | Not started | | |
+| 4 | Bank and NBFC coverage | Done | `feat/banks` (stacked on `feat/coverage-mode`) | Lenders run by default (draft and final, PDF, Excel, summary, pack, history); `EQUITY_AGENT_BANKS=0` is an off switch. Insurers and holding / investment companies still exit 3. See "Step 4, report and release" and `bank-model.md` |
 | 5 | Automated research inputs | Part 1 done; filing discovery outstanding | `feat/research-inputs` (stacked on `refactor/excel-split`) | See below and `step5-source-spike.md` |
 | 6 | Coverage mode, data resilience and guidance scoring | Done except the server batch tool | `feat/coverage-mode` (stacked on `feat/research-inputs`) | See below |
 | 7 | Valuation depth | Not started | | |
@@ -252,3 +252,179 @@ Status of the steps in [ROADMAP.md](ROADMAP.md). Update this file in the branch 
 * No guidance block inside the per-company PDF.
 * Verified live: the canary on TCS and RELIANCE, and one two-ticker batch. Retry, 429 handling and the 50-ticker
   run with injected failures are tested with fakes only.
+
+## Step 4, engine: what was built
+
+* `equity_agent/bank/`: lender data and classification, `BankFinancials` with validation, the automatic core
+  forecast, residual income / price to book / P/E valuation, flags, the sourced bank build, bank groups, and a
+  summary and research pack. Formulas, decisions and notes for the Excel and PDF work: `bank-model.md`.
+* Gate: banks and NBFCs still exit with code 3 unless `EQUITY_AGENT_BANKS=1` is set. With it the CLI writes
+  `summary.json` and `research_pack.json` (and, since the workbook part below, the Excel model); `--render` for a
+  lender answers exit 3.
+* Fixtures `tests/fixtures/lenders/` (HDFCBANK, SBIN, AUBANK, LICHSGFIN, BAJFINANCE; consolidated and standalone
+  pages, captured 4 December 2026 with `scripts/capture_fixture.py --lenders`).
+* Tests: `tests/test_bank_data.py`, `test_bank_forecast.py`, `test_bank_valuation.py`, `test_bank_build.py`,
+  `test_bank_outputs.py`. The bank build and the sum of the parts are tested on synthetic inputs only.
+
+### Open issues (step 4)
+
+* PDF sections, narrative validation and final render, history file, README / AGENT.md / steering. (The Excel
+  workbook is built: see "Step 4, workbook".)
+* Group detection threshold is 5% (the roadmap started at 10%, which misses HDFC Bank and SBI on FY26 figures).
+* Screener's standalone page for SBI is inconsistent (FY17, FY18), so a sum of the parts for SBIN stops with exit 4.
+* Listed subsidiaries' market values are sourced inputs, not fetched.
+* Anchors are 10-year medians of the company's own ratios; where the business changed inside the window
+  (HDFC Bank consolidated from FY24, SBI's bad-loan years) the forecast moves toward the older level.
+
+## Step 4, workbook: what was built
+
+* `equity_agent/excel/bank_*.py`: the lender workbook, written by `write_lender_model(path, res)` from a
+  `LenderResult`. Modules: `bank_base` (sheet names, `BankCtx`, row layouts), `bank_statements` (Income Statement,
+  Balance Sheet, Quarterly, Capital & Returns, Bank Build), `bank_drivers`, `bank_residual` (Cost of Equity,
+  Residual Income), `bank_valuation` (Peers, Valuation Summary), `bank_scenarios`, `bank_checks` (Checks, Cover
+  Page), `bank_workbook`.
+* Sheets, in order: Cover Page, Drivers, Analyst Inputs, Bank Build (only with a sourced build), Income Statement,
+  Balance Sheet, Quarterly, Capital & Returns, Cost of Equity, Residual Income, Valuation Summary (price to book,
+  P/E, target, peer cross-check; the sum of the parts as section 0 when supplied), Peers, Scenarios, Checks.
+  No Dashboard.
+* Live formulas: every driver (history, anchors, bull / bear, per-year paths), every forecast line, the cost of
+  equity, the residual-income table, both multiple bands, the three legs, weights, target, return and rating, the
+  peer cross-check, the bank build lines and the sum-of-the-parts adjustments. Stored values (grey): the bull /
+  base / bear snapshot and the two sensitivity grids on the Scenarios sheet, each with a stale check, as the
+  industrial Scenarios sheet does. Formula-to-sheet map: `bank-model.md` section 12.
+* Wiring: with the gate on, `pipeline.write_outputs` / the CLI write `<SYMBOL>_Financial_Model.xlsx` next to the
+  summary and the research pack, then the cached-values step shared with the industrial workbook
+  (`excel.workbook.store_cached_values`; a no-op without LibreOffice). Lenders still exit 3 without the gate, and
+  `--render` for a lender still answers exit 3.
+* Summary: `latest_quarter`, `estimates` (FY1 / FY2 net interest income, attributable profit, EPS, book value per
+  share) and `guidance_scoring` (net profit and tax rate only) are now in the lender summary.
+* Shared helpers taken out of the industrial writer without changing its output: `checks.write_check_table`,
+  `checks.write_flag_blocks`, `cover.cover_frame / cover_rows / cover_contents / cover_lines /
+  cover_flags_and_warnings`, `workbook.store_cached_values`, and `finalize._finalize(names=...)`.
+  `scripts/compare_workbooks.py` reports the 11 industrial fixture workbooks identical before and after.
+* Tests: `tests/test_bank_workbook.py` (parity for the five fixtures and for a synthetic bank build and sum of
+  the parts, scenario switch, snapshot fixture, stale check, wiring), `tests/test_bank_workbook_hygiene.py` (the
+  industrial hygiene checks on three lender workbooks), helper `tests/lender_workbook_utils.py`. Each workbook
+  is built and recalculated once per session.
+
+### Decisions for the reviewer (step 4, workbook)
+
+| Decision | Why |
+|---|---|
+| Engine: forecast `minority_share` now has Screener's sign (a deduction is negative), as the reported years and the industrial engine | History and forecast are one row on the Income Statement and one series in the research pack; before, the sign flipped between FY0 and FY1. No valuation number changes (see `bank-model.md` section 13) |
+| Leverage inside its bound is an integrity check on the active scenario | Asked for in the task. In the base case it agrees with the flag `FORECAST_LEVERAGE`; in bull / bear it can fail where the flag (base case only) is silent (AU Small Finance Bank, bear: 12.2x against 11.3x) |
+| The bank build is its own sheet (Bank Build); the sum of the parts is section 0 of the Valuation Summary | The build is a forecast input with year columns, like the industrial Revenue Build; the sum of the parts is a valuation input |
+| Flat drivers (tax rate, payout, balance-sheet shares) have a formula in the Historical column and a typed input in Base | The industrial convention: the Base cell is the editable input |
+| Which quarters anchor FY1, which history years enter a multiple band and whether a flow is anchored at all are decided at build; the arithmetic on them is live | As the industrial Quarterly sheet and P/E band |
+| Bull / base / bear and the Ke x g sensitivity grids are stored snapshots with stale checks | The industrial rule (Excel data tables do not recalculate in LibreOffice); each scenario is reproduced live by the switch and tested |
+| Excel `PERCENTILE` and `STDEV`, not `PERCENTILE.INC` / `STDEV.S` | Same results; the newer names need an `_xlfn.` prefix in the file |
+| Reported balance sheets are checked with a 2 Cr limit, forecast years with 0.01 | Screener rounds every line to 1 Cr (largest gap on the fixtures: 1 Cr in the asset lines) |
+| No Dashboard | Optional in the task; the Cover carries the live summary |
+| `guidance_scoring` for lenders scores net profit and the tax rate only | Screener's lender layout has no revenue, EBITDA or capex; such entries are kept as not scored with that reason |
+
+### Open issues (step 4, workbook)
+
+* Not opened in Microsoft Excel or LibreOffice here (neither is installed): parity is on the `formulas` package
+  only. The Cover's `HYPERLINK` cells are the only cells that engine cannot evaluate. Cached values are therefore
+  untested for lenders (the code path is the industrial one).
+* PDF, narrative validation, final render, history file, tool-server file list, README / AGENT.md / steering
+  for lenders: not started. `flag_responses` is already accepted by `write_lender_model`.
+* The bank build and the sum of the parts are tested on synthetic inputs only.
+* A leg without a multiple (no price history) shows n/a and its weight moves to the others; no fixture exercises
+  that path in Excel, and the Drivers scenario row would then hold text.
+* Analyst Inputs lists the bank build as one row per KPI (first and last forecast value); the full series is on
+  the Bank Build sheet.
+
+## Step 4, report and release: what was built
+
+The two earlier step 4 sections describe the state at the time (a gate, no PDF, no final render). This section
+supersedes those statements: the gate is removed and lenders are a complete product.
+
+* **PDF report for lenders**, draft and final: `equity_agent/report/bank_builder.py` and
+  `report/sections/bank_*.py` (front, story, quarterly, financials, forecasts, valuation, peers, statements,
+  appendix, common). The industrial frame is reused (front page and sidebar, contents and bookmarks, exhibit
+  registry, both flag blocks, narrative sections, technical view, sources, disclosures). No working-capital,
+  capex / free-cash-flow, EV/EBITDA or DCF section. Section map: `bank-model.md` 14.1.
+* **Narrative and analyst inputs**: `narrative.check_narrative` validates a lender with lender tokens, the lender
+  exhibit keys and risk shocks on lender drivers. A shock re-runs the lender forecast and valuation
+  (`bank/narrative.py`); it is not an estimate. Industrial tokens, exhibit keys and input blocks are rejected.
+  The research pack carries `writing_rules`, `narrative_schema`, `narrative_rules` (exhibit keys, shock drivers
+  with limits and base-case values) and the lender analyst-input schema and rules.
+* **Final render**: `--render` validates, applies the bank build / sum of the parts, writes PDF, Excel and summary,
+  passes `flag_responses` to the workbook and appends the history record (lender estimates: FY1 / FY2 net interest
+  income, attributable profit, EPS, book value per share). `EQUITY_AGENT_NO_HISTORY` is respected.
+  `history.changes` reads lender records, so the change in estimates, the coverage table, the results-day note
+  and the track record work for a lender.
+* **Gate removed**: lenders run by default. `EQUITY_AGENT_BANKS=0` (also `false`, `off`, `no`) switches them off.
+  Exit 3 remains for insurers, financial holding / investment companies and other non-lenders in the financial
+  layout; no message says banks are unsupported.
+* **Sample host-agent files**: `tests/fixtures/agent/AUBANK_narrative.json` (every narrative section) and
+  `AUBANK_analyst_inputs.json` (a LABELLED SAMPLE bank build back-solved from the fixture so it reconciles;
+  not reported figures).
+* **Docs**: README (scope, sources, lender section with workbook tabs, method and limits), AGENT.md section 3c,
+  steering (`product.md`, `modelling-rules.md`, `structure.md`, `tech.md`, `host-agent-research.md`),
+  `bank-model.md` section 14.
+
+### Verified on the fixtures (4 December 2026, offline, through the CLI)
+
+| Lender | Draft exit | Draft pages | High flags in the draft | Render exit | Final pages | High flags unanswered |
+|---|---|---|---|---|---|---|
+| HDFCBANK | 0 | 13 | `BANK_GROUP_NO_SOTP` | 0 | 15 | 0 |
+| SBIN | 0 | 13 | `BANK_GROUP_NO_SOTP` | 0 | 15 | 0 |
+| AUBANK | 0 | 13 | none | 0 | 15 | 0 |
+| LICHSGFIN | 0 | 13 | none | 0 | 15 | 0 |
+| BAJFINANCE | 0 | 13 | `RI_MULTIPLES_DIVERGENCE`, `BANK_GROUP_NO_SOTP` | 0 | 15 | 0 |
+
+The renders use the sample narrative with the symbol changed and no analyst inputs. AUBANK with the sample bank
+build: render exit 0, 16 pages, MODEL CHECKS OK after recalculation. A bank group with a sum of the parts is
+rendered for HDFCBANK on synthetic inputs (test only). Full suite: 1035 passed, 3 skipped. The 11 industrial
+fixture workbooks compare identical to those of `730cb49` except the cells that hold the fixture's file time and
+the path of the analyst-inputs file (the base set was built from an export in another folder).
+
+### Tests
+
+* `tests/test_bank_report.py` (new, 56 tests): layout rules on the five draft PDFs and the five final PDFs (page
+  fill, no page ending on a heading, one hard break, no negative zero, fonts), sections and bookmarks, absence of
+  industrial terms, flag blocks, narrative validation, risk shocks against an independent recomputation, research
+  pack, both CLI steps with history, change in estimates, coverage mode and results-day refresh with lenders,
+  guidance scoring from history, the server's file list and both steps through the tool service, peer sets.
+* Changed: tests that used HDFCBANK as the rejected ticker now use a synthetic insurer (`SAMPLELIFE`, derived in
+  `tests/coverage_helpers.py` from the old HDFCBANK fixture page with its classification rewritten; nothing
+  captured): `test_pdf_cli.py::test_cli_bank_exit_code` (renamed `test_cli_unsupported_company_type_exit_code`),
+  four tests in `test_batch.py`, `test_results_day.py::test_batch_refreshes_only_tickers_with_new_results`,
+  `test_server_jobs.py::test_real_failures_carry_the_cli_exit_code`, two tests in `test_server_tools.py`, the MCP
+  two-step test, and the fake rejection message shared by `test_batch.py` / `test_coverage_table.py`.
+  `test_screener_client.py::test_bank_is_rejected` became `test_bank_layout_is_not_read_by_the_industrial_client`
+  (the client still raises for the bank layout; the pipeline hands it to the lender model).
+  `test_bank_data.py`: the gate tests became off-switch tests. `test_bank_outputs.py` / `test_bank_workbook.py`:
+  `make_pdf=False` where only the workbook is under test.
+
+### Decisions for the reviewer (step 4, report and release)
+
+See `bank-model.md` 14.4. In short: the gate is kept as an off switch; risk shocks re-run the model; lender
+sections are separate modules and three shared helpers gained optional behaviour (`front._sidebar`,
+`research.thesis`, `charts.pe_band`); `history.changes` chooses its rows from the record.
+
+### Known limits (stated in README and in every lender report; not fixed)
+
+* The automatic core cannot separate provisions from operating costs, so it understates a credit shock.
+* Long-run anchors are 10-year medians, which pull HDFC Bank (merged in FY24) and SBI (bad-loan years) toward
+  older levels.
+* Residual-income values sit well below market prices for strong franchises at the configured cost of equity
+  (57% of the price for Bajaj Finance, 63% SBI, 74% HDFC Bank and AU Small Finance Bank on the fixtures).
+* The bank-group threshold is 5% of profit (the roadmap's starting value was 10%, which misses HDFC Bank and SBI).
+* SBI's standalone page on Screener is inconsistent in FY17-FY18, so a sum of the parts for SBIN stops with exit 4.
+* Listed subsidiaries' market values are sourced inputs, not fetched.
+* The bank build and the sum of the parts are tested on synthetic inputs only.
+
+### Open issues (step 4, report and release)
+
+* No live run: everything was verified offline on the fixtures. A live lender run (network, a lender whose peers
+  are not cached) was not made.
+* No Dashboard sheet for lenders; no screenshots of a lender report in README.
+* The lender PDF was checked by rendering pages to images for AUBANK (draft and final) and selected pages of
+  HDFCBANK, SBIN and BAJFINANCE; the other pages are covered by the layout metrics and text checks only.
+* Offline, `fetch_peer_snapshot` / `fetch_lender_peer` raise a network error when only one view of a peer page is
+  cached (the callers skip such a peer); unchanged behaviour, seen while writing the peer test.
+* The canary still checks the non-financial layout only; a lender layout change shows as exit 4 on a lender run.
+

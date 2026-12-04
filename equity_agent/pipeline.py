@@ -18,7 +18,7 @@ from .brand import Palette, get_brand
 from .checks import Flag, company_flags, high_flags, model_flags, run_checks
 from .config import with_defaults
 from .drivers import Drivers, build_drivers
-from .errors import NetworkError
+from .errors import BankNotSupported, NetworkError
 from .financials import CompanyFinancials, build_financials
 from .market_data import MarketData, MarketSnapshot, apply_snapshot, build_snapshot, fetch_market_data
 from .model_engine import Forecast, run_forecast
@@ -83,7 +83,21 @@ def analyse(symbol: str, cache_dir: str | Path = "cache", offline: bool = False,
     cfg = with_defaults(cfg)
     ttl = None if frozen_cache else 24 * 3600
     client = client or ScreenerClient(cache_dir=cache_dir, offline=offline, refresh=refresh, ttl_seconds=ttl)
-    raw = client.fetch_company(symbol)
+    try:
+        raw = client.fetch_company(symbol)
+    except BankNotSupported as exc:
+        from .bank import GATE_ENV, lenders_enabled
+
+        if not getattr(exc, "bank_layout", False):  # an insurer or a holding company in the industrial layout
+            raise
+        if not lenders_enabled():  # the off switch: EQUITY_AGENT_BANKS=0
+            raise BankNotSupported(f"{exc} Lender coverage is switched off ({GATE_ENV}=0).") from exc
+        from .bank.pipeline import analyse_lender
+
+        # Banks and NBFCs take the lender engine. It rejects insurers, financial holding / investment companies
+        # and other non-lenders in the financial layout itself (exit 3), with its own message.
+        return analyse_lender(symbol, cache_dir=cache_dir, offline=offline, refresh=refresh, cfg=cfg, client=client,
+                              analyst_inputs_path=analyst_inputs_path, frozen_cache=frozen_cache)
     fin = build_financials(raw)
     from .filings import FilingStore, detect_multi_segment, segment_history
 
@@ -144,6 +158,10 @@ def write_outputs(res: RunResult, output_dir: str | Path = "output", make_pdf: b
 
     from . import history
 
+    if getattr(res, "is_lender", False):  # a bank or an NBFC: the lender workbook, report, pack and summary
+        from .bank.pipeline import write_lender_outputs
+
+        return write_lender_outputs(res, output_dir, make_pdf=make_pdf)
     out = Path(output_dir)
     out.mkdir(parents=True, exist_ok=True)
     sym = res.fin.symbol
@@ -190,6 +208,11 @@ def _r(x, d=4):
 
 def summary_dict(res: RunResult) -> dict:
     from . import history as history_mod
+
+    if getattr(res, "is_lender", False):  # callers (the CLI's digest and email step) pass either result type
+        from .bank.pipeline import lender_summary_dict
+
+        return lender_summary_dict(res)
 
     f, v = res.fin, res.valuation
     t = res.technicals

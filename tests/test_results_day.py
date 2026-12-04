@@ -8,7 +8,7 @@ from equity_agent import cli, history, results_day
 from equity_agent.errors import NetworkError
 
 from conftest import FIXTURES
-from coverage_helpers import copy_fixture
+from coverage_helpers import INSURER, add_insurer, copy_fixture
 
 SRC = {"type": "concall", "title": "SAMPLE earnings call (test data, not a real document)",
        "document": "SAMPLE transcript", "date": "2026-07-10"}
@@ -169,9 +169,9 @@ def test_batch_refreshes_only_tickers_with_new_results(tmp_path):
     out, cache = tmp_path / "out", tmp_path / "cache"
     copy_fixture("TCS", cache, earlier=True)
     copy_fixture("TATATECH", cache)
-    base = ["--tickers", "TCS,TATATECH,HDFCBANK", "--offline", "--cache-dir", str(cache), "--output-dir", str(out),
+    base = ["--tickers", f"TCS,TATATECH,{INSURER}", "--offline", "--cache-dir", str(cache), "--output-dir", str(out),
             "--no-pdf"]
-    copy_fixture("HDFCBANK", cache)
+    add_insurer(cache)  # a company type that is still rejected (banks run through the lender model)
     assert run(*base) == 0
     tata_before = summary(out, "TATATECH")
     copy_fixture("TCS", cache)
@@ -183,5 +183,5 @@ def test_batch_refreshes_only_tickers_with_new_results(tmp_path):
     assert (out / "TCS_what_changed.md").exists()
     assert e["TATATECH"]["reused"] and e["TATATECH"]["skip_reason"].startswith("No new results")
     assert summary(out, "TATATECH") == tata_before and not (out / "TATATECH_what_changed.json").exists()
-    assert e["HDFCBANK"]["status"] == "rejected" and e["HDFCBANK"]["reused"]
+    assert e[INSURER]["status"] == "rejected" and e[INSURER]["reused"]
     assert cov["options"]["refresh_if_new_results"] is True

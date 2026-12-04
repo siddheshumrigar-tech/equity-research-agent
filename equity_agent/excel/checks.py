@@ -35,7 +35,6 @@ def write_checks(wb, ctx: Ctx):
     absmax = lambda x: f"=MAX(MAX({x}),-MIN({x}))"
     dcf, scen, vs = DCF_ROWS, ctx.rows[S_SCEN], ctx.rows[S_VAL]
     A = ctx.rows[S_DRV]
-    ok = f'"{CHECK_STATUS_OK}","FAIL"'
     items = [
         ("bal", "Balance sheet balances (largest |assets - liabilities|, every year, ₹ Cr)",
          absmax(rng(S_BS, "balance_check", 0, ctx.n_all - 1)), 0.01, "<=", '#,##0.00',
@@ -81,36 +80,9 @@ def write_checks(wb, ctx: Ctx):
         ("a_margin", "Long-run EBITDA margin anchor at most the gross margin (1 - COGS driver)",
          f"=Drivers!$C${A['a_margin']}", f"=1-{cogs}", "<=", F_PCT, "Drivers anchor block"),
     ]
-    _head_row(ws, 4, ["Integrity check", "Value", "Limit", "Status", "Note"], pal)
-    r = 5
-    for key, lab, val, lim, op, fmt, note in items:
-        R[key] = r
-        ws.cell(r, 1, lab)
-        _put(ws, r, 2, val, fmt)
-        lc = _put(ws, r, 3, lim, fmt)
-        if not isinstance(lim, str):
-            mark_input(lc)
-        test = {"<=": f"B{r}<=C{r}", ">=": f"ROUND(B{r},9)>=C{r}", "=": f"ABS(B{r}-C{r})<0.000001",
-                "abs<": f"ABS(B{r})<C{r}", "abs<=": f"ABS(B{r})<=C{r}",
-                "anchor": f"AND(ROUND(B{r},9)>=ROUND(Drivers!$C${A['a_floor']},9),ROUND(B{r},9)<=ROUND(C{r},9))"}[op]
-        _put(ws, r, 4, f"=IF(ISNUMBER(B{r}),IF({test},{ok}),\"FAIL\")", None, bold=True)
-        ws.cell(r, 5, note).font = Font(size=9, color=GREY)
-        r += 1
-    first, lastr = 5, r - 1
-    r += 1
-    R["master"] = r
-    ws.cell(r, 1, "MODEL CHECKS").font = Font(bold=True, size=12)
-    nfail = f'COUNTIF(D{first}:D{lastr},"FAIL")'
-    _put(ws, r, 4, f'=IF({nfail}=0,"{CHECK_STATUS_OK}","FAIL: "&{nfail}&IF({nfail}=1," check"," checks"))', None,
-         bold=True)
-    for col in range(1, 5):
-        ws.cell(r, col).fill = _fill(pal.light)
-    ws.conditional_formatting.add(f"D{first}:D{r}", FormulaRule(formula=[f'LEFT(D{first},4)="FAIL"'],
-                                                                font=Font(color="9C0006", bold=True),
-                                                                fill=_fill("FFC7CE")))
-    ws.conditional_formatting.add(f"D{first}:D{r}", FormulaRule(formula=[f'D{first}="{CHECK_STATUS_OK}"'],
-                                                                font=Font(color="006100", bold=True),
-                                                                fill=_fill("C6EFCE")))
+    R, _first, r = write_check_table(
+        ws, pal, items, R, tests={"anchor": lambda r: (f"AND(ROUND(B{r},9)>=ROUND(Drivers!$C${A['a_floor']},9),"
+                                                         f"ROUND(B{r},9)<=ROUND(C{r},9))")})
 
     # credibility items
     r += 2
@@ -128,9 +100,61 @@ def write_checks(wb, ctx: Ctx):
     _put(ws, r, 4, f"={q(S_SCEN)}!$C${scen['rev_status']}", None, bold=True)
     ws.cell(r, 5, "Scenarios sheet; switching Drivers!C4 makes it stale by design").font = Font(size=9, color=GREY)
     r += 2
+    r = write_flag_blocks(
+        ws, ctx, r, R, "Earnings quality and governance of the company (cash conversion, receivable days, promoter "
+                       "stake, other income, promoter pledge when supplied); not part of MODEL CHECKS")
+    ctx.rows[S_CHK] = R
+    ctx.refs["model_checks"] = f"{q(S_CHK)}!$D${R['master']}"
+    ctx.refs["flag_status"] = f"{q(S_CHK)}!$D${R['flags']}"
+    ctx.refs["company_flag_status"] = f"{q(S_CHK)}!$D${R['company_flags']}"
+    ws.freeze_panes = "A5"
+    ws.sheet_view.showGridLines = False
+
+
+def write_check_table(ws, pal, items, R: Dict[str, int], tests=None, start: int = 4):
+    """The integrity-check table (head row on ``start``) and the MODEL CHECKS master cell below it. ``items``:
+    (key, label, value formula, limit, operator, number format, note); a numeric limit is an input cell. ``tests``
+    adds operators: name -> function(row) returning the Excel test. Returns (R, first check row, master row)."""
+    ok = f'"{CHECK_STATUS_OK}","FAIL"'
+    _head_row(ws, start, ["Integrity check", "Value", "Limit", "Status", "Note"], pal)
+    r = start + 1
+    for key, lab, val, lim, op, fmt, note in items:
+        R[key] = r
+        ws.cell(r, 1, lab)
+        _put(ws, r, 2, val, fmt)
+        lc = _put(ws, r, 3, lim, fmt)
+        if not isinstance(lim, str):
+            mark_input(lc)
+        std = {"<=": f"B{r}<=C{r}", ">=": f"ROUND(B{r},9)>=C{r}", "=": f"ABS(B{r}-C{r})<0.000001",
+               "abs<": f"ABS(B{r})<C{r}", "abs<=": f"ABS(B{r})<=C{r}"}
+        test = tests[op](r) if tests and op in tests else std[op]
+        _put(ws, r, 4, f"=IF(ISNUMBER(B{r}),IF({test},{ok}),\"FAIL\")", None, bold=True)
+        ws.cell(r, 5, note).font = Font(size=9, color=GREY)
+        r += 1
+    first, lastr = start + 1, r - 1
+    r += 1
+    R["master"] = r
+    ws.cell(r, 1, "MODEL CHECKS").font = Font(bold=True, size=12)
+    nfail = f'COUNTIF(D{first}:D{lastr},"FAIL")'
+    _put(ws, r, 4, f'=IF({nfail}=0,"{CHECK_STATUS_OK}","FAIL: "&{nfail}&IF({nfail}=1," check"," checks"))', None,
+         bold=True)
+    for col in range(1, 5):
+        ws.cell(r, col).fill = _fill(pal.light)
+    ws.conditional_formatting.add(f"D{first}:D{r}", FormulaRule(formula=[f'LEFT(D{first},4)="FAIL"'],
+                                                                font=Font(color="9C0006", bold=True),
+                                                                fill=_fill("FFC7CE")))
+    ws.conditional_formatting.add(f"D{first}:D{r}", FormulaRule(formula=[f'D{first}="{CHECK_STATUS_OK}"'],
+                                                                font=Font(color="006100", bold=True),
+                                                                fill=_fill("C6EFCE")))
+    return R, first, r
+
+
+def write_flag_blocks(ws, ctx: Ctx, r: int, R: Dict[str, int], company_note: str) -> int:
+    """Two blocks of flags (static text, at build): the model family, then the company family, each with its
+    high / awaiting-response count. Neither feeds the MODEL CHECKS master cell; they need the analyst's answer, not
+    a model fix. Returns the next free row."""
+    pal = ctx.palette
     resp = ctx.flag_responses or {}
-    # two blocks of flags (static text, at build): the model family, then the company family. Neither feeds the
-    # MODEL CHECKS master cell above; they need the analyst's answer, not a model fix.
     blocks = (("flags", "Model credibility flags (at build)", model_flags(ctx.flags)),
               ("company_flags", f"{CATEGORY_TITLES[COMPANY]} (at build)", company_flags(ctx.flags)))
     for key, heading, family in blocks:
@@ -142,9 +166,7 @@ def write_checks(wb, ctx: Ctx):
         ws.cell(r, 4, (f"{len(hi)} high, {len(waiting)} awaiting response" if hi else "no high flags")).font = \
             Font(bold=True, color="C00000" if waiting else BLACK)
         if key == "company_flags":
-            ws.cell(r, 5, "Earnings quality and governance of the company (cash conversion, receivable days, "
-                          "promoter stake, other income, promoter pledge when supplied); not part of MODEL "
-                          "CHECKS").font = Font(size=9, color=GREY)
+            ws.cell(r, 5, company_note).font = Font(size=9, color=GREY)
         r += 1
         _head_row(ws, r, ["Flag", "Severity", "Code", "Status", "Message"], pal)
         for fl in flags:
@@ -160,9 +182,4 @@ def write_checks(wb, ctx: Ctx):
             r += 1
             ws.cell(r, 1, "None.").font = Font(size=9, color=GREY)
         r += 2
-    ctx.rows[S_CHK] = R
-    ctx.refs["model_checks"] = f"{q(S_CHK)}!$D${R['master']}"
-    ctx.refs["flag_status"] = f"{q(S_CHK)}!$D${R['flags']}"
-    ctx.refs["company_flag_status"] = f"{q(S_CHK)}!$D${R['company_flags']}"
-    ws.freeze_panes = "A5"
-    ws.sheet_view.showGridLines = False
+    return r

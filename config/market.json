@@ -107,5 +107,64 @@
       "pledge_source": "Pledged share of the promoter holding, from the sourced promoter_pledge analyst input only (Screener has no pledge figure). Above 10%: medium; above 25%: high. A rise of 2% of the promoter holding or more since the previous disclosure: medium, or high when the level is already above 10%."
     }
   },
-  "max_peers": 6
+  "max_peers": 6,
+  "bank": {
+    "method": "Lenders (banks and NBFCs), roadmap step 4. Automatic core forecast on total assets (growth, net interest income / average assets, other income / average assets, one combined expense ratio for operating costs and provisions, tax, payout); valuation = residual income, own price-to-book history and P/E. Formulas: docs/upgrade/bank-model.md.",
+    "target_weights": {
+      "bank": {"residual_income": 0.60, "pb": 0.25, "pe": 0.15},
+      "nbfc": {"residual_income": 0.50, "pb": 0.20, "pe": 0.30}
+    },
+    "target_weights_source": "Decided in docs/upgrade/ROADMAP.md step 4: banks 60 / 25 / 15, NBFCs 50 / 20 / 30 (residual income / price to book / P/E), renormalised over the methods available. Small finance banks take bank weights, housing finance companies NBFC weights.",
+    "anchors": {
+      "years": 10,
+      "start_years": 3,
+      "growth_cap": 0.20,
+      "glide_to_year": 5,
+      "method": "Long-run anchors reached in forecast year 5: the median of the company's own last 10 yearly values (fewer when Screener has less history) of net interest income / average total assets, other income excluding exceptional items / average total assets and (expenses + depreciation) / average total assets. Growth in total assets: the lower of the 10-year median and the 3-year median of yearly growth (a balance sheet is not assumed to re-accelerate), bounded between terminal growth and 20%. Medians, not a compound rate, so one merger year does not set the anchor. FY1: the three profit-and-loss flows from the reported quarters (year to date + last year's remaining quarters x (1 + year-to-date growth), as in the industrial model) divided by FY1 average assets; asset growth from the half-year balance sheet, annualised as (1 + half-year growth)^2 - 1, else the median of the last 3 years. Without usable quarters a ratio starts at its 3-year average. Tax rate = 3-year median; minority share and payout = 3-year average; balance-sheet shares = last reported year."
+    },
+    "scenarios": {
+      "asset_growth_offset": 0.02,
+      "spread_offset_share": 0.06,
+      "expense_percentiles": {"bull": 0.25, "bear": 0.75},
+      "cost_of_equity_offset": {"bull": -0.01, "bear": 0.01},
+      "credit_cost_mult": {"bull": 0.75, "bear": 1.5},
+      "cost_to_income_offset": 0.02,
+      "method": "Roadmap step 4 bull / bear table. Growth in total assets (loan growth with a bank build) +/- 2 points; net interest income / average assets +/- 6% of its long-run anchor (about 20 basis points for a bank earning 3% on assets, about 60 for an NBFC earning 10%); the combined expense ratio at the 25th (bull) and 75th (bear) percentile of the company's own last 10 years (Excel PERCENTILE.INC), not a fixed offset, because it is the only place a credit cycle can show; cost of equity -/+ 1 point; price to book and P/E at their bull / bear multiples (1 SD band, as for the industrial P/E). In FY1 an offset applies only to the part of the year not yet reported. With a bank build: credit cost x 0.75 / x 1.5 and cost to income -/+ 2 points, stressed separately. Terminal growth and the cost of equity used for the 12-month roll-forward are not changed."
+    },
+    "leverage": {
+      "years": 10,
+      "headroom": 0.10,
+      "ceiling": {"bank": 20.0, "nbfc": 12.0},
+      "source": "Forecast leverage (total assets / net worth) is flagged above the lower of (a) the company's own highest year-end leverage of the last 10 years + 10% and (b) an absolute ceiling of 20x for banks and 12x for NBFCs. The forecast issues no new equity, so leverage above the bound means the growth assumed needs equity the company does not have (the shortfall is in the flag). 20x is roughly a 5% equity-to-assets floor; 12x is in line with the leverage housing finance companies have run."
+    },
+    "pb": {
+      "history_years": 5,
+      "reversion": 0.5,
+      "outlier_multiple": 2.0,
+      "peer_ratio_max": 1.5,
+      "method": "Price to book: fiscal-year-end price / book value per share (equity capital + reserves on that year's share count) for the last 5 years; years above 2x the median excluded. Base multiple = current P/B (market cap / latest reported net worth) + 50% of the gap to the median; bear = min(current, base - 1 SD), bull = max(current, base + 1 SD); applied to book value per share 12 months ahead. Cross-check, not a leg: peer median P/B x (company ROE / peer median ROE); a flag when the base multiple is more than 1.5x that figure or less than 1 / 1.5 of it."
+    },
+    "group": {
+      "profit_excess_min": 0.05,
+      "source": "A lender is treated as a group when its consolidated net profit of the last reported year exceeds the standalone net profit by more than 5% (Screener has both views, so no list is needed). The roadmap's starting value was 10%; on the December 2026 Screener figures that misses the groups the roadmap names (FY26: HDFC Bank 6.1%, State Bank of India 8.3%), so 5% is used. A group without a sourced sum-of-the-parts (bank_group in analyst_inputs.json) is valued on consolidated figures and gets a high flag."
+    },
+    "build": {
+      "min_history_years": 3,
+      "nim_assets_band": [0.70, 1.10],
+      "ppop_tolerance": 0.05,
+      "advances_share_band": [0.30, 1.0],
+      "source": "Bank build (analyst_inputs.json bank_build): every KPI needs a source and at least 3 reported years including the last. Reconciliation, else the build is rejected (exit 6): (1) reported net interest income / (base-year NIM x average total assets) must lie between 0.70 and 1.10 (NIM is quoted on interest-earning assets, a little below total assets); (2) pre-provision profit from the build, (net interest income + other income) x (1 - cost to income), must be within 5% of reported profit before tax and exceptional items + credit cost x average advances; (3) advances must be 30%-100% of total assets."
+    },
+    "checks": {
+      "ri_multiples_ratio_max": 2.0,
+      "npa_min_quarters": 4,
+      "npa_quarters": 8,
+      "npa_rise_pp": 0.25,
+      "npa_rise_high_pp": 1.0,
+      "npa_rising_quarters_high": 4,
+      "roe_below_coe_years": 3,
+      "anchor_gap_max": 0.25,
+      "source": "Residual income vs multiples: high when the residual-income value and the average of the P/B and P/E values differ more than 2x (the industrial DCF limit) or the residual-income value is not positive. Gross NPA (quarterly, % of advances): medium when the latest figure is 0.25 points or more above the figure four quarters earlier; high when it is 1 point or more above the lowest of the last 8 quarters, or has risen in each of the last 4 quarters by 0.25 points or more in total. ROE below the cost of equity while the share trades above book: medium for the last year; high when ROE was below the cost of equity in each of the last 3 years and stays below it in the first two forecast years. Anchors: medium when the pre-tax return on assets implied by the 10-year anchors differs from the last 3 years by more than 25%."
+    }
+  }
 }

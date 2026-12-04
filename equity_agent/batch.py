@@ -35,7 +35,7 @@ from typing import Callable, Dict, List, Optional
 SCHEMA = 1
 COVERAGE_FILE = "coverage.json"
 OK, REJECTED, FAILED = "ok", "rejected", "failed"
-REJECTION_CODES = (2, 3)  # symbol not found; bank / financial company not supported
+REJECTION_CODES = (2, 3)  # symbol not found; company type not supported (insurers, holding companies)
 NETWORK_CODE = 5
 FRESH_SECONDS = 24 * 3600
 NETWORK_RETRY_WAIT = 30.0  # seconds before the end-of-run retry of tickers that failed on the network

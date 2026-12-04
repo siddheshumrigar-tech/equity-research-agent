@@ -206,7 +206,7 @@ def _fmt(x, key="") -> str:
     if x is None:
         return "n/a"
     if isinstance(x, (int, float)):
-        return f"{x:,.2f}" if key in ("eps", "target") else f"{x:,.0f}"
+        return f"{x:,.2f}" if key in ("eps", "target", "bvps") else f"{x:,.0f}"
     return str(x)
 
 
@@ -220,7 +220,7 @@ def note_lines(note: dict) -> List[str]:
     lines = [f"Latest quarter: {q['old'] or 'n/a'} -> {q['new'] or 'n/a'} (compared with the "
              f"{cw.get('report_stage') or ''} {cw.get('source')} of {cw.get('as_of')})".replace("  ", " ")]
     for r in note["estimates"]:
-        unit = "" if r["key"] == "eps" else " Cr"
+        unit = "" if r["key"] in ("eps", "bvps") else " Cr"
         lines.append(f"{r['item']}: Rs {_fmt(r['old'], r['key'])}{unit} -> Rs {_fmt(r['new'], r['key'])}{unit}"
                      f"{_chg(r['change'])}")
     t, r = note["target"], note["rating"]

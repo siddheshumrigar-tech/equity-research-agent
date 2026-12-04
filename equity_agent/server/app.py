@@ -27,7 +27,8 @@ Two-step flow, without touching the server's file system:
 4. start_render(ticker, narrative, analyst_inputs) -> job id. Poll job_status until 'done'.
 5. get_summary_and_files(ticker): summary.json content and the output files (base64 on request, or download).
 
-A failed job carries the CLI exit code: 2 symbol not found, 3 bank / financial company not supported,
+A failed job carries the CLI exit code: 2 symbol not found, 3 company type not supported (insurers,
+financial holding / investment companies; banks and NBFCs run through the lender model),
 4 data validation failed, 5 network failure, 6 narrative or analyst inputs invalid, 1 other error.
 Never type model numbers in the narrative: use the tokens from the research pack."""
 

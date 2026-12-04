@@ -1,0 +1,92 @@
+{
+ "subject": "SBIN",
+ "source": "Screener.in peer table (same industry, by market cap)",
+ "fetched_at": "2026-12-04 18:45",
+ "warnings": [],
+ "peers": [
+  {
+   "symbol": "HDFCBANK",
+   "name": "HDFC Bank Ltd",
+   "consolidated": true,
+   "price": 862.0,
+   "market_cap": 1331425.0,
+   "book_value": 391.0,
+   "pb": 2.20460358056266,
+   "pe": 16.6,
+   "roe": 0.14301420411464388,
+   "roe_year": "Mar 2026",
+   "industry": "Private Sector Bank",
+   "notes": []
+  },
+  {
+   "symbol": "ICICIBANK",
+   "name": "ICICI Bank Ltd",
+   "consolidated": true,
+   "price": 1663.0,
+   "market_cap": 1198570.0,
+   "book_value": 540.0,
+   "pb": 3.0796296296296295,
+   "pe": 20.3,
+   "roe": 0.17116369212043145,
+   "roe_year": "Mar 2026",
+   "industry": "Private Sector Bank",
+   "notes": []
+  },
+  {
+   "symbol": "PNB",
+   "name": "Punjab National Bank",
+   "consolidated": true,
+   "price": 149.0,
+   "market_cap": 171713.0,
+   "book_value": 140.0,
+   "pb": 1.0642857142857143,
+   "pe": 7.51,
+   "roe": 0.13045766501478218,
+   "roe_year": "Mar 2026",
+   "industry": "Public Sector Bank",
+   "notes": []
+  },
+  {
+   "symbol": "BANKBARODA",
+   "name": "Bank of Baroda",
+   "consolidated": true,
+   "price": 289.0,
+   "market_cap": 149750.0,
+   "book_value": 338.0,
+   "pb": 0.8550295857988166,
+   "pe": 6.32,
+   "roe": 0.1285006338596289,
+   "roe_year": "Mar 2026",
+   "industry": "Public Sector Bank",
+   "notes": []
+  },
+  {
+   "symbol": "CANBK",
+   "name": "Canara Bank",
+   "consolidated": true,
+   "price": 131.0,
+   "market_cap": 119373.0,
+   "book_value": 141.0,
+   "pb": 0.9290780141843972,
+   "pe": 5.85,
+   "roe": 0.17669257177687542,
+   "roe_year": "Mar 2026",
+   "industry": "Public Sector Bank",
+   "notes": []
+  },
+  {
+   "symbol": "BANKINDIA",
+   "name": "Bank of India",
+   "consolidated": true,
+   "price": 169.0,
+   "market_cap": 76815.0,
+   "book_value": 207.0,
+   "pb": 0.8164251207729468,
+   "pe": 6.14,
+   "roe": 0.12079703309644194,
+   "roe_year": "Mar 2026",
+   "industry": "Public Sector Bank",
+   "notes": []
+  }
+ ]
+}

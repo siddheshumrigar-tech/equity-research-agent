@@ -56,6 +56,24 @@ DEFAULTS = {
     # guidance scoring (equity_agent/guidance_score.py): a point value is met within 0.5 pp (% metrics) or 2% of
     # the value (₹ Cr metrics); a range is met inside it
     "guidance_scoring": {"point_tolerance_pp": 0.005, "point_tolerance_rel": 0.02},
+    # lenders (banks and NBFCs); rationale and source texts are in config/market.json -> bank
+    "bank": {
+        "target_weights": {"bank": {"residual_income": 0.60, "pb": 0.25, "pe": 0.15},
+                           "nbfc": {"residual_income": 0.50, "pb": 0.20, "pe": 0.30}},
+        "anchors": {"years": 10, "start_years": 3, "growth_cap": 0.20, "glide_to_year": 5},
+        "scenarios": {"asset_growth_offset": 0.02, "spread_offset_share": 0.06,
+                      "expense_percentiles": {"bull": 0.25, "bear": 0.75},
+                      "cost_of_equity_offset": {"bull": -0.01, "bear": 0.01},
+                      "credit_cost_mult": {"bull": 0.75, "bear": 1.5}, "cost_to_income_offset": 0.02},
+        "leverage": {"years": 10, "headroom": 0.10, "ceiling": {"bank": 20.0, "nbfc": 12.0}},
+        "pb": {"history_years": 5, "reversion": 0.5, "outlier_multiple": 2.0, "peer_ratio_max": 1.5},
+        "group": {"profit_excess_min": 0.05},
+        "build": {"min_history_years": 3, "nim_assets_band": [0.70, 1.10], "ppop_tolerance": 0.05,
+                  "advances_share_band": [0.30, 1.0]},
+        "checks": {"ri_multiples_ratio_max": 2.0, "npa_min_quarters": 4, "npa_quarters": 8, "npa_rise_pp": 0.25,
+                   "npa_rise_high_pp": 1.0, "npa_rising_quarters_high": 4, "roe_below_coe_years": 3,
+                   "anchor_gap_max": 0.25},
+    },
 }
 
 

@@ -136,8 +136,9 @@ def check_page(html: str, symbol: str = "", expect_embedded_peers: bool = True) 
         return [_p(ERROR, "company page", "data-company-id", f"{who}{exc}")]
     if is_bank_layout(parsed["tables"]):
         return [_p(ERROR, "company page", "(layout)",
-                   f"{who}the page has the bank statement layout; the canary checks the non-financial layout. "
-                   f"Use a non-financial ticker.")]
+                   f"{who}the page has the bank statement layout; the canary checks the non-financial layout "
+                   f"(a lender's page is validated by the lender model on every run). Use a non-financial "
+                   f"ticker.")]
     out = check_tables(parsed["tables"], symbol)
     top = {k.lower() for k in parsed["top_ratios"]}
     for level, key in ((ERROR, "required"), (WARNING, "optional")):

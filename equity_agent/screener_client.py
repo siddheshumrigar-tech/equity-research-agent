@@ -279,6 +279,20 @@ def unsupported_financial(sector_path: List[str]) -> Optional[str]:
     return None
 
 
+# ``fetch_company`` reads the industrial statement layout only. ``pipeline.analyse`` catches this error and hands
+# the company to the lender engine (``bank.pipeline.analyse_lender``), which models banks and NBFCs.
+BANK_LAYOUT_MESSAGE = ("{name} ({symbol}) reports in Screener's bank / financial statement layout, which the "
+                       "industrial model does not read.")
+
+
+def bank_layout_error(name: str, symbol: str) -> BankNotSupported:
+    """The error ``fetch_company`` raises for a page in the bank / financial layout; ``bank_layout`` marks it so
+    the pipeline can tell it from the rejection of an insurer or a holding company."""
+    exc = BankNotSupported(BANK_LAYOUT_MESSAGE.format(name=name, symbol=symbol))
+    exc.bank_layout = True
+    return exc
+
+
 def _has_annual_data(tables: Dict[str, Table]) -> bool:
     pl = tables.get("profit-loss")
     return pl is not None and (pl.has_data("Sales") or pl.has_data("Revenue"))
@@ -469,7 +483,7 @@ class ScreenerClient:
         if html is not None:
             parsed = parse_company_page(html, symbol)
             if is_bank_layout(parsed["tables"]):
-                raise BankNotSupported(f"{parsed['name']} ({symbol}) is a bank/financial company; banks are not yet supported.")
+                raise bank_layout_error(parsed["name"], symbol)
         if parsed is None or not _has_annual_data(parsed["tables"]):
             consolidated = False
             html = self.fetch_page(symbol, consolidated=False)
@@ -477,7 +491,7 @@ class ScreenerClient:
                 raise SymbolNotFound(f"Screener.in has no company page for '{symbol}'. Pass the exact NSE symbol (e.g. TATATECH).")
             parsed = parse_company_page(html, symbol)
         if is_bank_layout(parsed["tables"]):
-            raise BankNotSupported(f"{parsed['name']} ({symbol}) is a bank/financial company; banks are not yet supported.")
+            raise bank_layout_error(parsed["name"], symbol)
         if not _has_annual_data(parsed["tables"]):
             raise DataValidationError(f"Screener.in shows no annual Profit & Loss data for {symbol}.")
         self._reject_unsupported_financial(symbol, parsed, consolidated)

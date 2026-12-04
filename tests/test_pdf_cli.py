@@ -95,11 +95,17 @@ def test_cli_offline_success(tmp_path, fixtures_dir):
     assert s["status"] == "ok" and s["files"]["pdf"] is None
 
 
-def test_cli_bank_exit_code(tmp_path, fixtures_dir):
-    code = _cli(["--ticker", "HDFCBANK", "--offline", "--cache-dir", str(fixtures_dir), "--output-dir", str(tmp_path)])
+def test_cli_unsupported_company_type_exit_code(tmp_path):
+    """Exit 3 is for insurers and financial holding / investment companies; banks and NBFCs run (lender model).
+    The insurer is synthetic (``coverage_helpers``): no insurer page is captured."""
+    from coverage_helpers import INSURER, rejected_cache
+
+    code = _cli(["--ticker", INSURER, "--offline", "--cache-dir", str(rejected_cache()), "--output-dir", str(tmp_path)])
     assert code == 3
-    s = json.loads((tmp_path / "HDFCBANK_summary.json").read_text(encoding="utf-8"))
-    assert s["status"] == "error" and s["error_type"] == "BankNotSupported"
+    s = json.loads((tmp_path / f"{INSURER}_summary.json").read_text(encoding="utf-8"))
+    assert s["status"] == "error" and s["error_type"] == "BankNotSupported" and s["exit_code"] == 3
+    assert "insurer" in s["message"] and "not supported" in s["message"]
+    assert "bank" not in s["message"].lower()  # the message no longer says banks are unsupported
 
 
 def test_cli_offline_cache_miss_exit_code(tmp_path, fixtures_dir):

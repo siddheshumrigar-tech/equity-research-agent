@@ -20,8 +20,11 @@ from equity_agent.server.config import ServerConfig  # noqa: E402
 
 pytestmark = pytest.mark.filterwarnings("ignore:Use `streamable_http_client` instead:DeprecationWarning")
 
+from coverage_helpers import INSURER, rejected_cache  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[1]
-FIXTURES = ROOT / "tests" / "fixtures" / "screener"
+# the industrial fixtures plus a synthetic insurer, the company type that is still rejected with exit 3
+FIXTURES = rejected_cache()
 AGENT = ROOT / "tests" / "fixtures" / "agent"
 TOKEN = "test-token-0123456789abcdef"
 TOOLS = {"start_draft", "start_render", "job_status", "get_research_pack", "validate_inputs",
@@ -144,7 +147,7 @@ def test_two_step_report_through_tool_calls_only(server):
         out["result"] = await _call(session, "get_summary_and_files", job_id=render["job"]["job_id"],
                                     include_content=["pdf"])
         out["bad_ticker"] = await _call(session, "start_draft", ticker="../../etc/passwd")
-        out["bank"] = await poll(session, (await _call(session, "start_draft", ticker="HDFCBANK"))["job"]["job_id"])
+        out["bank"] = await poll(session, (await _call(session, "start_draft", ticker=INSURER))["job"]["job_id"])
         return out, started["job"]["job_id"]
 
     out, draft_id = _session(base, fn)

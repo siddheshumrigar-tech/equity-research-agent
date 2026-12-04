@@ -23,7 +23,10 @@ every ticker ended ok or was cleanly rejected (exit 2 or 3), 5 when the only fai
 Two-step agent workflow: run once (draft), write {SYMBOL}_narrative.json (and optionally
 {SYMBOL}_analyst_inputs.json) from the research pack, then run again with --render.
 
-Exit codes: 0 ok, 2 symbol not found, 3 bank/financial not supported,
+Banks and NBFCs ("lenders") run through the lender model (equity_agent/bank) with the same two steps and files.
+
+Exit codes: 0 ok, 2 symbol not found, 3 company type not supported (insurers, financial holding / investment
+companies and other non-lenders in the financial layout),
 4 data validation failed, 5 network failure, 6 narrative / analyst inputs invalid, 1 other error.
 On failure a summary JSON with "status": "error" is still written.
 """
@@ -342,6 +345,10 @@ def _coverage_digest(cov: dict, out: Path) -> str:
 
 
 def _digest(res) -> str:
+    if getattr(res, "is_lender", False):
+        from .bank.pipeline import lender_digest
+
+        return lender_digest(res)
     f, v = res.fin, res.valuation
     lines = [
         f"{f.name} ({f.symbol}) - {f.sector} / {f.industry}",

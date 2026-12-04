@@ -1,0 +1,92 @@
+{
+ "subject": "LICHSGFIN",
+ "source": "Screener.in peer table (same industry, by market cap)",
+ "fetched_at": "2026-12-04 18:46",
+ "warnings": [],
+ "peers": [
+  {
+   "symbol": "BAJAJHFL",
+   "name": "Bajaj Housing Finance Ltd",
+   "consolidated": false,
+   "price": 79.6,
+   "market_cap": 66325.0,
+   "book_value": 28.8,
+   "pb": 2.763888888888889,
+   "pe": 23.6,
+   "roe": 0.12055568636684719,
+   "roe_year": "Mar 2026",
+   "industry": "Housing Finance Company",
+   "notes": []
+  },
+  {
+   "symbol": "PNBHOUSING",
+   "name": "PNB Housing Finance Ltd",
+   "consolidated": true,
+   "price": 1163.0,
+   "market_cap": 30365.0,
+   "book_value": 776.0,
+   "pb": 1.4987113402061856,
+   "pe": 12.9,
+   "roe": 0.12698500678990107,
+   "roe_year": "Mar 2026",
+   "industry": "Housing Finance Company",
+   "notes": []
+  },
+  {
+   "symbol": "CANFINHOME",
+   "name": "Can Fin Homes Ltd",
+   "consolidated": false,
+   "price": 776.0,
+   "market_cap": 10314.0,
+   "book_value": 482.0,
+   "pb": 1.6099585062240664,
+   "pe": 8.95,
+   "roe": 0.19657887591637252,
+   "roe_year": "Mar 2026",
+   "industry": "Housing Finance Company",
+   "notes": []
+  },
+  {
+   "symbol": "HOMEFIRST",
+   "name": "Home First Finance Company India Ltd",
+   "consolidated": false,
+   "price": 958.0,
+   "market_cap": 10020.0,
+   "book_value": 446.0,
+   "pb": 2.1479820627802693,
+   "pe": 16.2,
+   "roe": 0.15702239022971795,
+   "roe_year": "Mar 2026",
+   "industry": "Housing Finance Company",
+   "notes": []
+  },
+  {
+   "symbol": "REPCOHOME",
+   "name": "Repco Home Finance Ltd",
+   "consolidated": true,
+   "price": 355.0,
+   "market_cap": 2215.0,
+   "book_value": 684.0,
+   "pb": 0.5190058479532164,
+   "pe": 4.51,
+   "roe": 0.12398851474810754,
+   "roe_year": "Mar 2026",
+   "industry": "Housing Finance Company",
+   "notes": []
+  },
+  {
+   "symbol": "GICHSGFIN",
+   "name": "GIC Housing Finance Ltd",
+   "consolidated": false,
+   "price": 127.0,
+   "market_cap": 685.0,
+   "book_value": 399.0,
+   "pb": 0.3182957393483709,
+   "pe": 4.17,
+   "roe": 0.07565708671088185,
+   "roe_year": "Mar 2026",
+   "industry": "Housing Finance Company",
+   "notes": []
+  }
+ ]
+}

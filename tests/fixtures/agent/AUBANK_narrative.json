@@ -1,0 +1,177 @@
+{
+  "symbol": "AUBANK",
+  "prepared_by": "TEST FIXTURE - illustrative text to exercise the renderer, not research",
+  "as_of": "2026-12-04",
+  "headline": "Test fixture: returns above the cost of equity are in the price; {{rating}} with a {{target_price}} target",
+  "thesis_points": [
+    {
+      "title": "Sample claim one",
+      "summary": "Sample summary one for page 1 [1].",
+      "text": "Net interest income was {{net_interest_income_latest}} in {{latest_fy}} on total assets of {{total_assets_latest}}, and the sample source says deposit growth is keeping pace [1].",
+      "exhibit": "nii_profit"
+    },
+    {
+      "title": "Sample claim two",
+      "text": "Return on equity of {{roe}} is above the {{cost_of_equity}} cost of equity at {{leverage}} leverage; the forecast needs leverage to rise [2].",
+      "exhibit": "leverage"
+    },
+    {
+      "title": "Sample claim three",
+      "text": "At {{price}} the stock trades on {{current_pb}} book against a {{median_pb}} five-year median and peers that earn less on equity [2].",
+      "exhibit": "peers_pb_roe"
+    }
+  ],
+  "company_overview": "Sample overview text for the test fixture: a small finance bank [1].",
+  "business_model": "Sample business model text: secured retail lending funded by deposits [1].",
+  "management": "Sample management text [2].",
+  "industry": "Sample industry text with an uncited figure of 450 to trigger the lint.",
+  "market_share": [
+    {
+      "company": "AU Small Finance Bank",
+      "share": 0.35,
+      "metric": "Sample share of small finance bank advances",
+      "source_ids": [
+        1
+      ]
+    },
+    {
+      "company": "Sample Peer A",
+      "share": 0.15,
+      "metric": "Sample share of small finance bank advances",
+      "source_ids": [
+        1
+      ]
+    },
+    {
+      "company": "Sample Peer B",
+      "share": 0.1,
+      "metric": "Sample share of small finance bank advances",
+      "source_ids": [
+        2
+      ]
+    }
+  ],
+  "porter": {
+    "new_entrants": {
+      "rating": "low",
+      "evidence": "Sample evidence [1]"
+    },
+    "supplier_power": {
+      "rating": "moderate",
+      "evidence": "Sample evidence on depositors [1]"
+    },
+    "buyer_power": {
+      "rating": "high",
+      "evidence": "Sample evidence on borrowers [2]"
+    },
+    "substitutes": {
+      "rating": "moderate",
+      "evidence": "Sample evidence [2]"
+    },
+    "rivalry": {
+      "rating": "high",
+      "evidence": "Sample evidence [2]"
+    }
+  },
+  "swot": {
+    "strengths": [
+      "Sample strength one [1]",
+      "Sample strength two [1]",
+      "Sample strength three [2]"
+    ],
+    "weaknesses": [
+      "Sample weakness one [1]",
+      "Sample weakness two [2]",
+      "Sample weakness three [2]"
+    ],
+    "opportunities": [
+      "Sample opportunity one [2]",
+      "Sample opportunity two [1]",
+      "Sample opportunity three [1]"
+    ],
+    "threats": [
+      "Sample threat one [2]",
+      "Sample threat two [1]",
+      "Sample threat three [2]"
+    ]
+  },
+  "pestle": {
+    "political": "Sample political factor [1]",
+    "economic": "Sample economic factor [2]",
+    "social": "Sample social factor [1]",
+    "technological": "Sample technology factor [1]",
+    "legal": "Sample legal factor: banking regulation [2]",
+    "environmental": "Sample environmental factor [1]"
+  },
+  "esg": {
+    "environmental": "Sample environmental text [1].",
+    "social": "Sample social text [2].",
+    "governance": "Sample governance text [2]."
+  },
+  "risks": [
+    {
+      "risk": "Credit costs rise",
+      "impact": "Sample impact: slippages in unsecured loans [1]",
+      "shock": {
+        "driver": "credit_cost",
+        "delta": 0.005,
+        "years": [
+          "FY27E",
+          "FY28E"
+        ]
+      },
+      "mitigant": "Sample mitigant: secured book"
+    },
+    {
+      "risk": "Deposit costs rise",
+      "impact": "Sample impact: the spread narrows [2]",
+      "shock": {
+        "driver": "nii_ratio",
+        "delta": -0.002,
+        "years": [
+          "FY27E",
+          "FY28E",
+          "FY29E"
+        ]
+      },
+      "mitigant": "Sample"
+    },
+    {
+      "risk": "Sample risk three",
+      "impact": "Sample impact [2]",
+      "impact_on_tp_pct": -0.05,
+      "mitigant": "Sample"
+    }
+  ],
+  "corporate_actions": [
+    {
+      "date": "2026-04-01",
+      "event": "Sample merger completed [2]"
+    }
+  ],
+  "flag_responses": {
+    "RI_MULTIPLES_DIVERGENCE": "Sample response: the market pays for growth beyond the fade [1].",
+    "BANK_GROUP_NO_SOTP": "Sample response.",
+    "EXTREME_UPSIDE": "Sample response.",
+    "BEAR_ABOVE_PRICE": "Sample response.",
+    "ROE_BELOW_COE_PREMIUM": "Sample response.",
+    "GROSS_NPA_RISING": "Sample response.",
+    "FORECAST_LEVERAGE": "Sample response: growth is funded by retained profit [2]."
+  },
+  "sources": [
+    {
+      "id": 1,
+      "type": "annual_report",
+      "title": "SAMPLE Annual Report FY26",
+      "url": "https://example.com/ar",
+      "date": "2026-06-30"
+    },
+    {
+      "id": 2,
+      "type": "concall",
+      "title": "SAMPLE Q2 FY27 call",
+      "url": "https://example.com/q2",
+      "date": "2026-10-20"
+    }
+  ]
+}

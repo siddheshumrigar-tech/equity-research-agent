@@ -3,7 +3,7 @@ and defined names."""
 from __future__ import annotations
 
 import re
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 from openpyxl.utils import get_column_letter
 
@@ -124,10 +124,11 @@ def _drawing_end(ws, drawing):
     return col, row
 
 
-def _finalize(wb, ctx: Ctx):
+def _finalize(wb, ctx: Ctx, names: Optional[Dict[str, str]] = None):
     """Formats without negative zero; every sheet protected without a password (input cells unlocked, columns and
     rows can still be resized); print areas, landscape A4 fitted to the page width with the frozen rows / columns as
-    print titles (the Dashboard on one page); workbook names for the main inputs and results."""
+    print titles (the Dashboard on one page); workbook names for the main inputs and results (``names``: the
+    defined names of another workbook layout, e.g. the lender workbook; default: the industrial ``NAMED_RANGES``)."""
     from openpyxl.workbook.defined_name import DefinedName
 
     cache: Dict[str, str] = {}
@@ -162,6 +163,10 @@ def _finalize(wb, ctx: Ctx):
                 ws.print_title_rows = f"1:{row_ - 1}"
             if col != "A":
                 ws.print_title_cols = f"A:{get_column_letter(max(1, ws[col + '1'].column - 1))}"
+    if names is not None:
+        for name, ref in names.items():
+            wb.defined_names[name] = DefinedName(name, attr_text=ref)
+        return
     names = {"Scenario": "Drivers!$C$4", "SelectedYear": f"{S_DASH}!$E$6",
              "WACC": f"{q(S_DCF)}!$C${DCF_ROWS['wacc']}", "g": f"{q(S_DCF)}!$C${DCF_ROWS['g']}",
              "Target": ctx.refs["target"], "Shares": ctx.drv["shares"]}

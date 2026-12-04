@@ -32,7 +32,12 @@ The package has one module per sheet or group of related sheets:
 * ``finalize``: workbook hygiene (``safe_format``, protection, print setup, names)
 * ``workbook``: ``build_workbook`` (the order of the sheet writers) and ``write_model``
 
+* ``bank_base``, ``bank_statements``, ``bank_drivers``, ``bank_residual``, ``bank_valuation``, ``bank_scenarios``,
+  ``bank_checks``, ``bank_workbook``: the lender workbook (banks and NBFCs; ``write_lender_model``), built on the same helpers; it does not change the
+  industrial workbook
+
 The Dashboard and Dashboard_Calc sheets are in ``equity_agent/dashboard.py``. ``equity_agent/excel_writer.py``
 re-exports the names of this package for existing imports.
 """
+from .bank_workbook import build_lender_workbook, write_lender_model  # noqa: F401
 from .workbook import build_workbook, write_model  # noqa: F401

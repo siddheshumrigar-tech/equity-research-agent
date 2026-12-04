@@ -1,0 +1,92 @@
+{
+ "subject": "AUBANK",
+ "source": "Screener.in peer table (same industry, by market cap)",
+ "fetched_at": "2026-12-04 18:45",
+ "warnings": [],
+ "peers": [
+  {
+   "symbol": "IDFCFIRSTB",
+   "name": "IDFC First Bank Ltd",
+   "consolidated": false,
+   "price": 86.5,
+   "market_cap": 74664.0,
+   "book_value": 57.0,
+   "pb": 1.5175438596491229,
+   "pe": 25.4,
+   "roe": 0.038300362870186115,
+   "roe_year": "Mar 2026",
+   "industry": "Private Sector Bank",
+   "notes": []
+  },
+  {
+   "symbol": "UJJIVANSFB",
+   "name": "Ujjivan Small Finance Bank Ltd",
+   "consolidated": false,
+   "price": 54.3,
+   "market_cap": 10590.0,
+   "book_value": 38.1,
+   "pb": 1.4251968503937007,
+   "pe": 9.21,
+   "roe": 0.10745018993720444,
+   "roe_year": "Mar 2026",
+   "industry": "Other Bank",
+   "notes": []
+  },
+  {
+   "symbol": "EQUITASBNK",
+   "name": "Equitas Small Finance Bank Ltd",
+   "consolidated": false,
+   "price": 50.0,
+   "market_cap": 5717.0,
+   "book_value": 57.3,
+   "pb": 0.8726003490401396,
+   "pe": 8.12,
+   "roe": 0.01688801442859485,
+   "roe_year": "Mar 2026",
+   "industry": "Other Bank",
+   "notes": []
+  },
+  {
+   "symbol": "JSFB",
+   "name": "Jana Small Finance Bank Ltd",
+   "consolidated": false,
+   "price": 403.0,
+   "market_cap": 4260.0,
+   "book_value": 462.0,
+   "pb": 0.8722943722943723,
+   "pe": 8.97,
+   "roe": 0.0759198882161155,
+   "roe_year": "Mar 2026",
+   "industry": "Other Bank",
+   "notes": []
+  },
+  {
+   "symbol": "ESAFSFB",
+   "name": "ESAF Small Finance Bank Ltd",
+   "consolidated": false,
+   "price": 42.8,
+   "market_cap": 2208.0,
+   "book_value": 39.2,
+   "pb": 1.0918367346938773,
+   "pe": 8.15,
+   "roe": -0.08886509635974305,
+   "roe_year": "Mar 2026",
+   "industry": "Other Bank",
+   "notes": []
+  },
+  {
+   "symbol": "SURYODAY",
+   "name": "Suryoday Small Finance Bank Ltd",
+   "consolidated": false,
+   "price": 144.0,
+   "market_cap": 1540.0,
+   "book_value": 209.0,
+   "pb": 0.6889952153110048,
+   "pe": 6.47,
+   "roe": 0.07590511860174781,
+   "roe_year": "Mar 2026",
+   "industry": "Other Bank",
+   "notes": []
+  }
+ ]
+}

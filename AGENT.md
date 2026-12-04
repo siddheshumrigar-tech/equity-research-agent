@@ -11,7 +11,9 @@ The tool needs the exact symbol used in the Screener.in URL
 (`https://www.screener.in/company/<SYMBOL>/`). Examples: Tata Technologies `TATATECH`,
 Asian Paints `ASIANPAINT`, Reliance Industries `RELIANCE`, Infosys `INFY`. If you are not
 sure, look it up on nseindia.com or ask the user. US and other non-Indian stocks are not
-supported; banks, NBFCs, insurers and financial holding / investment companies are rejected (exit code 3).
+supported. Banks and NBFCs ("lenders") are supported through a lender model: the steps and files are the same,
+the contract differs in the ways listed in section 3c. Insurers and financial holding / investment companies
+(including investment companies that use Screener's bank layout) are rejected (exit code 3).
 
 ## 2. Step 1 - draft run
 
@@ -206,6 +208,115 @@ revenue growth by more than 2 points in any year, and `Revenue build currency ch
 US$ revenue x average USD/INR differs from rupee revenue by more than 2% in the base year. Fix the series or
 explain the gap to the user.
 
+## 3c. Banks and NBFCs (lenders)
+
+The research pack of a lender says so: `company.company_type` is `"lender"`, `company.lender_type` is `"bank"` or
+`"nbfc"`, and `summary.company_type` is `"lender"`. Read `how_to_use`, `writing_rules`, `narrative_schema`,
+`narrative_rules`, `analyst_inputs_schema` and `analyst_inputs_rules` in the pack: they are the lender versions and
+are complete, so both files can be written from the pack alone. Everything in sections 2 to 5 applies, except:
+
+**What the model is.** Forecast: total assets (a growth driver), net interest income, other income and ONE combined
+expense ratio (operating costs, provisions and depreciation), each as a share of average total assets; net worth
+grows with retained profit; funding is the balancing item. Valuation: residual income (60% for a bank, 50% for an
+NBFC), the lender's own five-year price to book (25% / 20%) and its own P/E (15% / 30%). There is no revenue,
+EBITDA, free cash flow, WACC, DCF or EV/EBITDA. Formulas: `docs/upgrade/bank-model.md`.
+
+**Tokens.** Use only the tokens in the pack's `tokens`. Shared names mean the same (`{{target_price}}`,
+`{{rating}}`, `{{price}}`, `{{upside}}`, `{{expected_total_return}}`, `{{cost_of_equity}}`, `{{beta}}`,
+`{{terminal_growth}}`, `{{pe_value}}`, `{{current_pe}}`, `{{target_pe}}`, `{{roe}}`, `{{eps_latest}}`,
+`{{bull_value}}`, `{{base_value}}`, `{{bear_value}}`, `{{latest_fy}}`, `{{fy1}}`, the return and holding tokens).
+Lender tokens: `{{lender_type}}`, `{{residual_income_value}}`, `{{residual_income_value_12m}}`, `{{pb_value}}`,
+`{{subsidiaries_value}}`, `{{current_pb}}`, `{{median_pb}}`, `{{target_pb}}`, `{{book_value_per_share}}`,
+`{{interest_earned_latest}}`, `{{net_interest_income_latest}}`, `{{net_profit_latest}}`,
+`{{attributable_profit_latest}}`, `{{net_worth_latest}}`, `{{total_assets_latest}}`, `{{roa}}`, `{{leverage}}`,
+`{{nii_to_assets_latest}}`, `{{expense_ratio_latest}}`, `{{asset_growth_fy1}}`, `{{asset_growth_long_run}}`,
+`{{nii_to_assets_long_run}}`, `{{expense_ratio_long_run}}`, `{{roe_fy1}}`, `{{roe_final}}`, `{{net_profit_fy1}}`,
+`{{net_profit_fy2}}`, `{{eps_ntm}}`, `{{gross_npa_latest}}`, `{{gross_npa_quarter}}`. Industrial tokens
+(`{{revenue_latest}}`, `{{ebitda_latest}}`, `{{wacc}}`, `{{dcf_value}}`, `{{ev_ebitda_value}}`, `{{roic}}` ...)
+are unknown tokens for a lender and stop the render.
+
+**Thesis exhibit keys** (`narrative_rules.thesis_exhibits`): `nii_profit`, `roe`, `roa_tree`, `asset_growth`,
+`asset_quality`, `pb_band`, `leverage`, `peers_pb_roe`, `price`. The industrial keys (`rev_ebitda`, `margins`,
+`fcf`, `wc_days`, `peers_pe`, `quarterly_margin`, `revenue_build`, `segment_mix`, `cc_growth`, `peer_scatter`)
+fail validation.
+
+**Risks.** A `shock` re-runs the lender model (forecast, residual income, price to book and P/E) with one driver
+moved in the named forecast years; every other driver and year keeps its value. The accepted drivers, their units
+and the largest change are in `narrative_rules.risk_shock_drivers`:
+
+| Driver | What it is | Largest change |
+|---|---|---|
+| `asset_growth` | Growth in total assets (loan growth with a bank build) | 0.20 |
+| `nii_ratio` | Net interest income / average total assets | 0.03 |
+| `other_income_ratio` | Other income / average total assets | 0.02 |
+| `expense_ratio` | Operating costs and provisions / average total assets. Without a bank build this is the only way a credit shock enters. Not accepted with a bank build | 0.03 |
+| `cost_to_income` | Only with a bank build | 0.20 |
+| `credit_cost` | Provisions / average advances. Only with a bank build | 0.05 |
+| `tax_rate`, `dividend_payout` | | 0.15, 0.50 |
+
+All are fractions: `{"driver": "expense_ratio", "delta": 0.003, "years": ["FY27E", "FY28E"]}` raises costs and
+provisions by 0.3% of average total assets in two years. A plain `impact_on_tp_pct` works as for other companies.
+
+**Analyst inputs.** `driver_overrides`, `revenue_build`, `sotp`, `peers` and `segments` are rejected for a lender
+(exit 6, with the reason). `terminal.growth` (not `terminal.ronic`), `catalysts`, `guidance` and `promoter_pledge`
+work as usual; for a lender only `net_profit` and `tax_rate` guidance is scored. Two lender blocks:
+
+* `bank_build` (optional, recommended): replaces the automatic core drivers. `basis` must be the view the model
+  uses (`lender.view_modelled` in the pack: `consolidated` or `standalone`). KPIs under `kpis`, each with a
+  `source`, a `history` of at least 3 reported years including the last (`{"FY24": ..., "FY25": ..., "FY26": ...}`)
+  and a value for every forecast year:
+
+  | KPI | History | Forecast field | Unit |
+  |---|---|---|---|
+  | `advances` | Year-end advances | `growth` (loan growth) | Rs Cr; growth as a decimal |
+  | `net_interest_margin` | Reported NIM | `forecast` | Decimal (0.035) |
+  | `cost_to_income` | Operating costs / (net interest income + other income) | `forecast` | Decimal |
+  | `credit_cost` | Provisions / average advances | `forecast` | Decimal |
+
+  Optional `info` items (history and source only; they change no number): `casa_ratio`, `capital_adequacy`,
+  `slippages`. The base year must reconcile with the reported figures or the run stops with exit 6 and says which
+  check failed: advances 30%-100% of total assets; NIM x average total assets against reported net interest income
+  within a calibration of 0.70-1.10 (NIM is quoted on interest-earning assets); pre-provision profit from the
+  build within 5% of reported profit before tax and exceptional items + credit cost x average advances. With a
+  build, bull / bear stress cost to income (-/+ 2 points) and credit cost (x 0.75 / x 1.5) separately, and the
+  flag `LENDER_CORE_FORECAST` goes away.
+* `bank_group` (for a bank with large subsidiaries; needed to clear the high flag `BANK_GROUP_NO_SOTP`, raised
+  when consolidated profit exceeds standalone profit by more than 5%): `investment_in_subsidiaries_cost_cr`,
+  `subsidiary_dividends_cr` (the last reported year) and `holding_company_discount`, each `{"value", "source"}`,
+  and `subsidiaries[]` with `name`, `stake` (0-1), `listed`, `value_cr` (the value of 100% of the subsidiary: its
+  market capitalisation on the valuation date when listed, which you look up and source, because the engine does
+  not fetch it; a sourced estimate with `method` when unlisted) and `source`. The bank is then valued on Screener's
+  STANDALONE figures: the cost comes out of net worth, the dividends out of profit, the bank's own multiples are
+  scaled to the bank alone, and the subsidiaries are added at stake x value x (1 - discount). A `bank_build`
+  supplied with a `bank_group` must be on the `standalone` basis. Known gap: Screener's standalone page for SBIN
+  is inconsistent in FY17-FY18, so a `bank_group` for SBIN stops with exit 4.
+
+**Flags** (answer every high one in `flag_responses`; thresholds in `config/market.json` under `bank`):
+
+| Code | Family | Severity | Meaning |
+|---|---|---|---|
+| `RI_MULTIPLES_DIVERGENCE` | model | high | Residual income and the average of the price-to-book and P/E values are more than 2x apart |
+| `EXTREME_UPSIDE`, `BEAR_ABOVE_PRICE`, `SCENARIO_ORDER` | model | high | As for other companies |
+| `BANK_GROUP_NO_SOTP` | model | high | A bank group valued on consolidated figures; supply `bank_group` or explain |
+| `FORECAST_LEVERAGE` | model | medium; high above the absolute ceiling | The forecast needs more leverage than the bound; the message states the net-worth shortfall |
+| `LENDER_CORE_FORECAST` | model | medium | No bank build: provisions are inside the expense ratio, which understates a credit shock |
+| `ANCHOR_VS_RECENT` | model | medium | The long-run anchors imply a return on assets far from the last 3 years |
+| `PB_PEER_DIVERGENCE`, `LENDER_PEERS_MISSING` | model | medium / low | Own price to book against peers adjusted for ROE |
+| `ROE_BELOW_COE_PREMIUM` | company | medium; high when persistent | ROE below the cost of equity while the stock trades above book |
+| `GROSS_NPA_RISING` | company | medium / high | Gross NPA % rising over the last 4 to 8 quarters |
+| `PROMOTER_STAKE_FALLING`, `PROMOTER_PLEDGE` | company | as for other companies | |
+
+**What to research for a lender** (none of it is on Screener; cite it): advances and their mix, deposits and CASA,
+net interest margin, cost to income, credit cost, slippages and provision coverage, capital adequacy, and for a
+group the subsidiaries. Say in the narrative when the report runs on the automatic core.
+
+**Result.** `summary.json` has the usual keys plus `company_type` and `lender` (classification, view modelled,
+history ratios, anchors, leverage bound, asset quality, the bank build with its reconciliation, group detection and
+the sum of the parts). `valuation` has `residual_income_value_12m`, `pb_value`, `pe_value`, `core_value`,
+`subsidiaries_value` and the lender `weights`; `estimates` and the history record hold FY1 / FY2
+`net_interest_income`, `profit_attributable`, `eps` and `bvps`. A sample pair of files (labelled as a sample, not
+research) is in `tests/fixtures/agent/AUBANK_narrative.json` and `AUBANK_analyst_inputs.json`.
+
 ## 4. Step 3 - final render
 
 ```bash
@@ -232,7 +343,7 @@ Read `output/<SYMBOL>_summary.json`:
   the model. Quote the track record when you write about management credibility; do not restate a `not_scored`
   entry as met or missed
 * `latest_quarter` (the last quarter in Screener's quarterly table) and `estimates` (FY1 / FY2 revenue, EBITDA
-  and EPS of this run)
+  and EPS of this run; for a lender net interest income, attributable profit, EPS and book value per share)
 * `files.excel`, `files.pdf`, `files.research_pack`, `files.history` (final only), `files.analyst_inputs_draft`
   (null unless a draft was written, section 3b)
 * `change_in_estimates` (final only, null for the first report): `previous_date` and rows (FY1 /
@@ -250,7 +361,7 @@ Read `output/<SYMBOL>_summary.json`:
 |---|---|---|
 | 0 | Success | Share files, rating, target, return, flags and warnings |
 | 2 | Symbol not found | Ask for the correct NSE symbol |
-| 3 | Bank / NBFC / insurer / financial holding or investment company | Not supported yet |
+| 3 | Insurer, financial holding / investment company, or another non-lender in the financial layout (broker, exchange, asset manager). Banks and NBFCs are supported | Tell the user the company type is not covered; do not retry |
 | 4 | Screener data failed validation | Report the message; do not build numbers yourself |
 | 5 | Network failure (after 3 attempts per request with back-off) | Retry later |
 | 6 | narrative.json / analyst_inputs.json invalid or missing | Fix the listed errors and run `--render` again |
@@ -332,7 +443,8 @@ Tukey-trimmed peer median; weights 50 / 25 / 25 (config), or a sourced sum-of-th
 ADD >= 5%, REDUCE >= -5%, else SELL. Credibility checks flag, among others, a terminal value
 above 75% of EV, DCF vs multiples more than 2x apart, |upside| above 40%, negative FCFF, a bear
 case above the price, an FY1 below trailing revenue and a multi-segment company without a
-sum of the parts; answer every high flag. A second family of flags (category `company`) questions the company's
+sum of the parts; answer every high flag. Banks and NBFCs use the lender model instead (section 3c): assets-based
+forecast, residual income / price to book / P/E. A second family of flags (category `company`) questions the company's
 earnings quality and governance: weak cash conversion, receivable days stretching, a falling promoter stake, profit
 resting on other income and, when you supply it, promoter pledge; they change no number. Market inputs live in `config/market.json`; update
 them when they go stale (`python scripts/refresh_market_inputs.py` shows the current 10-year G-sec yield against

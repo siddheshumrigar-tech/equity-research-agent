@@ -36,6 +36,33 @@ Apply these whenever you edit the engine.
 * Scenarios stress growth, margin, capex, WACC, terminal growth and multiples. Bear must stay below base, base below
   bull.
 
+## Lenders (banks and NBFCs): `equity_agent/bank/`, formulas in `docs/upgrade/bank-model.md`
+
+* Classification: Screener sector "Banks" (incl. small finance banks) = bank; a lending industry inside "Finance"
+  (NBFC, housing finance, financial institution, microfinance) = NBFC; the Deposits row is the cross-check. Insurers
+  and holding / investment companies exit 3 before anything is modelled.
+* Data: net interest income = interest earned - interest expended; "Expenses" holds operating costs AND provisions
+  (never split them by assumption); depreciation is added to expenses; net worth = equity capital + reserves.
+  "Loans n Advances" is never read. The view with the later last year is modelled; standalone with a `bank_group`.
+* Forecast: asset growth, net interest income, other income and the combined expense ratio as shares of average
+  total assets. FY1 from the reported quarters and the half-year balance sheet; a straight line to the 10-year
+  median by FY5. Net worth = opening + attributable profit - dividends; funding is the plug. No equity issuance,
+  no growth cap, no circular reference: leverage is an output with a flag.
+* A sourced `bank_build` (advances, NIM, cost to income, credit cost) replaces the core drivers and must reconcile
+  with the base year (exit 6 otherwise). A sourced `bank_group` values the bank on standalone figures and adds
+  the subsidiaries at value; the cost of the investment comes out of net worth and the dividends out of profit.
+* Valuation: residual income (5 explicit + 5 fade years, excess return fading to a share of its year-5 level),
+  own 5-year price to book and own P/E by the industrial reversion rule. Weights 60 / 25 / 15 for banks and
+  50 / 20 / 30 for NBFCs from config. Peers' price to book x ROE is a cross-check and a flag, never a leg.
+* Scenarios: asset growth +/- 2 points, spread +/- 6% of its anchor, expense ratio at its own 25th / 75th
+  percentile (with a build: cost to income and credit cost separately), cost of equity -/+ 1 point, multiples.
+* Risk shocks in the narrative re-run the lender model on the drivers in `bank.narrative.shock_drivers`.
+* The lender workbook (`excel/bank_*.py`) and the lender report (`report/bank_builder.py`,
+  `report/sections/bank_*.py`) read only `LenderResult`; do not branch inside industrial sheets or sections where
+  the content differs. Parity: `tests/test_bank_workbook.py`; report: `tests/test_bank_report.py`.
+* Known limits, stated in README and the report, not to be papered over: the core understates a credit shock;
+  10-year medians lag a changed business; residual income sits below the price for strong franchises.
+
 ## Definition of done for an engine change
 
 1. The Excel workbook has the matching live formula.

@@ -31,6 +31,10 @@ Give it an NSE symbol and it returns, built from **reported Screener.in data**:
    that uses the same numbers.
 3. **A `summary.json`** and a **`research_pack.json`** for the AI agent (Claude, Hermes, Codex, Cursor) that ran it.
 
+**Banks and NBFCs** ("lenders") go through the same two steps and get the same files from a lender model:
+net interest income, return on assets and leverage instead of revenue, EBITDA and free cash flow; residual income,
+price to book and P/E instead of a DCF and EV/EBITDA. See [Banks and NBFCs (lenders)](#banks-and-nbfcs-lenders).
+
 The tool makes no LLM calls. The host agent researches the company and writes the qualitative sections
 (`<SYMBOL>_narrative.json`, every fact cited) and, optionally, sourced changes to the forecast
 (`<SYMBOL>_analyst_inputs.json`); the second run renders the final report. No login, API key or browser is
@@ -73,6 +77,8 @@ flowchart LR
   sum-of-the-parts replaces the blend (required for multi-segment companies).
 * runs credibility checks, for example a terminal value above 75% of enterprise value, a target more than 40% away
   from the share price or a bear case above the price.
+* for a bank or an NBFC, runs the lender model instead of the five bullets above (forecast on total assets,
+  valuation on residual income, price to book and P/E, lender flags); the files and the steps are the same.
 * writes a watermarked draft PDF, the Excel model, `summary.json` and `research_pack.json`. The research pack
   lists the company's primary-source documents (annual reports, call transcripts, presentations, credit ratings,
   announcements) from the Screener page.
@@ -83,7 +89,7 @@ flowchart LR
 **Between the steps: research.** The host agent reads `research_pack.json`, which holds the model numbers, the flags it must answer, peers, quarterly results, shareholding and technicals. It researches from primary sources first (annual report, earnings-call transcripts, investor presentations, exchange filings). Then it writes:
 
 * `<SYMBOL>_narrative.json`: thesis, company overview, industry, Porter's five forces, SWOT, PESTLE, ESG, risks (each with a model shock or an estimated impact on the target), corporate actions and the sources list. Every fact carries a citation. Frameworks that are present must be complete.
-* `<SYMBOL>_analyst_inputs.json` (optional): sourced changes to forecast drivers, terminal growth, the peer list, a revenue build by segment, sum-of-the-parts segments and catalysts; and two records that change no number: management `guidance` and the `promoter_pledge` figure.
+* `<SYMBOL>_analyst_inputs.json` (optional): sourced changes to forecast drivers, terminal growth, the peer list, a revenue build by segment, sum-of-the-parts segments and catalysts; and two records that change no number: management `guidance` and the `promoter_pledge` figure. For a lender: a sourced bank build (advances, net interest margin, cost to income, credit cost) and, for a bank group, the sum-of-the-parts inputs; the industrial blocks are rejected.
 
 **Step 2: final render.** `--render` reuses the cached data, so the numbers match the draft. It validates the narrative, applies the analyst inputs and writes the final files. Each final render also appends a line to `output/history/<SYMBOL>.jsonl`, which the next report uses for the change in estimates and the target-price history. The host agent then reads `summary.json` and passes the rating, target, flags and warnings on to the user.
 
@@ -94,8 +100,10 @@ flowchart LR
 * **Flags need answers.** Every high-severity flag needs a written response in the narrative, or the host agent must fix the inputs and render again. This covers both families: flags on the model and flags on the company's earnings quality and governance.
 * **Analyst inputs are labelled.** The Excel and PDF outputs mark them as analyst inputs, so readers can tell them apart from reported figures.
 * **Review status is stated.** Every report says whether a human analyst reviewed it (a `review` block in the narrative); until then the PDF lists the narrative checks for the reviewer.
-* **Scope.** Banks and NBFCs are rejected with exit code 3 because they use a different statement format. Insurers
-  and financial holding / investment companies are rejected the same way: an operating-company DCF does not value them.
+* **Scope.** Non-financial companies, banks and NBFCs are covered. Insurers and financial holding / investment
+  companies (including investment companies that use Screener's bank layout) are rejected with exit code 3:
+  neither an operating-company DCF nor the lender model values them. Brokers, exchanges and asset managers in
+  the financial layout are rejected the same way.
 
 ### Example output
 
@@ -126,7 +134,11 @@ The TCS summary from the 17 November 2026 run, trimmed:
 
 ### Limits
 
-* The engine covers NSE-listed companies that are not banks or NBFCs. Use the symbol from the Screener.in URL.
+* The engine covers NSE-listed non-financial companies, banks and NBFCs; insurers and financial holding /
+  investment companies are out of scope (exit code 3). Use the symbol from the Screener.in URL.
+* The lender model has its own limits (provisions are not separated from operating costs without a sourced bank
+  build; residual-income values sit below market prices for strong franchises): see
+  [Limits of the lender model](#limits-of-the-lender-model).
 * It reads Screener.in pages and yfinance data. If Screener changes its page layout, the run fails loudly and names
   the table and row; `python scripts/canary.py` checks the layout against two live tickers.
 * A list of tickers (`--tickers`, `--watchlist`) produces drafts only; see "Coverage mode".
@@ -152,8 +164,24 @@ totals do not add up, the run stops with a clear error instead of filling gaps. 
 `./cache` and requests are rate-limited to about one per second. Screener has no official API; if its page layout
 changes, the run fails loudly.
 
-Banks and NBFCs use a different statement format and are rejected for now (exit code 3), as are insurers and
-financial holding / investment companies (matched on Screener's industry classification).
+Banks and NBFCs use Screener's bank / financial statement format and are read by the lender model
+(`equity_agent/bank/`):
+
+| Lender data | Source |
+|---|---|
+| Interest earned and expended, expenses (operating costs and provisions together), other income, depreciation, profit before tax, net profit, EPS, dividend payout (8-12 years) | Screener.in company page, consolidated and standalone (both are read) |
+| Employee cost, exceptional items, minority share, profit for EPS / for P/E | Screener.in schedules |
+| Equity capital, reserves, deposits, borrowings, other liabilities, investments, fixed assets, total assets; the latest half-year balance sheet | Screener.in balance sheet |
+| Gross and net NPA % by quarter | Screener.in quarterly table (shown on one page only, usually standalone; the report says which) |
+| Bank or NBFC | Screener's industry classification, cross-checked with the Deposits row |
+| Peers' price to book, P/E and return on equity | Screener.in peer table and each peer's page (lenders only) |
+| Advances, net interest margin, cost to income, credit cost, CASA, capital adequacy, slippages; subsidiaries' stakes and values | NOT on Screener in a usable form: the host agent supplies them with sources (`bank_build`, `bank_group`) |
+
+Screener does not separate provisions from operating costs and has no usable history of advances ("Loans n
+Advances" holds the loan book only in the latest half-year column), so neither is read as history.
+
+Insurers and financial holding / investment companies are rejected (exit code 3), matched on Screener's industry
+classification. `EQUITY_AGENT_BANKS=0` switches lender coverage off (a bank or NBFC then exits with code 3).
 
 ## The Excel model
 
@@ -265,6 +293,110 @@ installed) and recalculates when opened.
   from CCIL, RBI as fallback; dry run unless `--write`). A report run never refreshes them, so a draft and its
   final render use the same rates. After a refresh the fixture snapshots must be re-created.
 
+## Banks and NBFCs (lenders)
+
+A company in Screener's bank / financial layout that Screener classifies as a bank (sector "Banks", including small
+finance banks) or as a lending NBFC (NBFC, housing finance, financial institution, microfinance) runs through
+`equity_agent/bank/`. Both steps, every file name, the tokens-and-citations rules, the flags that need answers, the
+history file, coverage mode and the tool server work as for a non-financial company. What differs:
+
+**The report.** Same frame (front page with rating, target and data sidebar, contents and bookmarks, numbered
+exhibits, flags in two families, sources, disclosures). Sections: story in charts (net interest income and profit,
+ROE against the cost of equity, total assets and growth, margin on assets, price-to-book band, gross and net NPA),
+quarterly results with gross and net NPA, financial analysis (return on assets x leverage), balance sheet,
+funding and leverage, peers (price to book against ROE), forecasts against the record with the driver paths (and
+the bank build when supplied), valuation (methods to target, cost of equity, residual-income table, own
+price-to-book and P/E bands, sensitivities, football field, bull / base / bear, peer cross-check, the sum of the
+parts when supplied, change in estimates, flags), technical view, the narrative sections, income statement and
+balance sheet, data notes and methodology. There is no working-capital, capex / free-cash-flow, EV/EBITDA or DCF
+section.
+
+**The workbook** (`equity_agent/excel/bank_*.py`; every number a live formula, parity-tested):
+
+| Tab | What it holds |
+|---|---|
+| Cover Page | Live summary (price, cost of equity, the three values, target, return, rating, MODEL CHECKS, flag status), sources, contents, flags, warnings |
+| Drivers | Scenario switch (C4), the driver table (history, base / bull / bear, FY1-FY5 paths), the valuation inputs and the anchor block (10-year medians and percentiles, the FY1 anchors) |
+| Analyst Inputs | Every applied input with its source |
+| Bank Build | Only with a sourced build: advances, loan growth, margin, cost to income, credit cost, the lines they add and the base-year reconciliation |
+| Income Statement, Balance Sheet, Quarterly | Reported years (blue) and forecast formulas; quarters with gross and net NPA and the FY1 estimate of each flow |
+| Capital & Returns | Yearly driver ratios, ROE, ROA, leverage against its bound, per-share figures |
+| Cost of Equity, Residual Income | CAPM, roll-forward, the 10-column residual-income table and the value per share |
+| Valuation Summary | Own price-to-book and P/E bands, the three legs, weights, target, return, rating, the peer cross-check and, when supplied, the sum of the parts |
+| Peers | Peer price to book, P/E and ROE with live medians |
+| Scenarios | Bull / base / bear snapshot and the cost of equity x terminal growth grids, with stale checks |
+| Checks | Integrity checks behind MODEL CHECKS, credibility items and both flag families (a final render marks answered flags) |
+
+There is no Dashboard tab for a lender.
+
+**Method.** Formulas for every line are in [docs/upgrade/bank-model.md](docs/upgrade/bank-model.md).
+
+* **Forecast (automatic core).** Total assets grow with a growth driver; net interest income, other income and one
+  combined expense ratio (operating costs, provisions and depreciation) are shares of average total assets. FY1 =
+  year to date + last year's remaining quarters x (1 + year-to-date growth), and asset growth from the latest
+  half-year balance sheet, annualised. Each ratio then moves in a straight line to its long-run anchor by FY5: the
+  10-year median of the lender's own yearly ratio (asset growth: the lower of the 10-year and 3-year medians,
+  between terminal growth and 20%). Net worth = opening + attributable profit - dividends; funding (deposits and
+  borrowings) is the balancing item, so the balance sheet always balances. No equity is issued and growth is not
+  capped: leverage is an output, checked against a bound (own 10-year high x 1.10, ceiling 20x for banks, 12x for
+  NBFCs).
+* **Bank build** (optional, sourced by the host agent): year-end advances and loan growth, net interest margin,
+  cost to income and credit cost (provisions / average advances), each with at least 3 reported years and all five
+  forecast years. It replaces the core growth, spread and expense drivers; bull / bear then stress cost to income
+  and credit cost separately. The base year must reconcile with reported figures (margin x average assets against
+  reported net interest income within a band; pre-provision profit within 5%) or the run stops with exit code 6.
+  CASA, capital adequacy and slippages are information only.
+* **Valuation.** Cost of equity = risk-free rate + Blume beta x equity risk premium. Residual income: attributable
+  profit - cost of equity x opening net worth for 5 explicit years, 5 fade years (growth to terminal growth, the
+  excess return competed away to 50% of its year-5 level, to zero when negative) and a terminal value; rolled to
+  the valuation date and 12 months further at cost of equity - dividend yield. Price to book: current + 50% of the
+  gap to the median fiscal-year-end multiple of the last 5 years, on book value per share 12 months ahead; P/E by
+  the same rule on next-twelve-months EPS. Target = 60 / 25 / 15 for banks and 50 / 20 / 30 for NBFCs (residual
+  income / price to book / P/E), renormalised when a leg is missing. Peers' price to book and ROE are a cross-check
+  and a flag, never a leg. Rating bands as for non-financial companies.
+* **Scenarios.** Asset growth +/- 2 points, the spread +/- 6% of its anchor, the expense ratio at the 25th / 75th
+  percentile of the lender's own 10 years (with a build: cost to income -/+ 2 points, credit cost x 0.75 / x 1.5),
+  cost of equity -/+ 1 point, the bear / bull multiples.
+* **Bank groups.** When consolidated profit exceeds standalone profit by more than 5%, the lender is a group. Without
+  inputs it is valued on consolidated figures and gets the high flag `BANK_GROUP_NO_SOTP`. With a sourced
+  `bank_group` (investment in subsidiaries at cost, their dividends, each subsidiary's stake and value, the
+  holding-company discount) the bank is valued on standalone figures, with the cost taken out of net worth and the
+  dividends out of profit, and the subsidiaries are added at stake x value x (1 - discount).
+* **Flags.** Model family: `RI_MULTIPLES_DIVERGENCE` (residual income and the multiples more than 2x apart),
+  `EXTREME_UPSIDE`, `BEAR_ABOVE_PRICE`, `SCENARIO_ORDER`, `FORECAST_LEVERAGE`, `BANK_GROUP_NO_SOTP`,
+  `LENDER_CORE_FORECAST` (medium, always present without a bank build), `ANCHOR_VS_RECENT`, `PB_PEER_DIVERGENCE`.
+  Company family: `ROE_BELOW_COE_PREMIUM` (ROE below the cost of equity while the stock trades above book),
+  `GROSS_NPA_RISING`, `PROMOTER_STAKE_FALLING`, `PROMOTER_PLEDGE`. Thresholds are in `config/market.json` under
+  `bank`.
+* **Risks in the narrative.** A risk `shock` re-runs the lender model with one driver moved in the named years
+  (`asset_growth`, `nii_ratio`, `other_income_ratio`, `expense_ratio`, `tax_rate`, `dividend_payout`; with a bank
+  build `cost_to_income` and `credit_cost` instead of `expense_ratio`).
+* **History and coverage mode.** A final render records FY1 / FY2 net interest income, attributable profit, EPS and
+  book value per share; the change in estimates, the coverage table and the results-day note use them. Guidance
+  scoring covers net profit and the tax rate only.
+
+### Limits of the lender model
+
+* The automatic core cannot separate provisions from operating costs (Screener does not), so it understates a
+  credit shock: good years for operating costs can hide bad years for provisions. A sourced bank build removes
+  this; without one every report carries the flag `LENDER_CORE_FORECAST`.
+* Long-run anchors are 10-year medians of the lender's own ratios. They pull HDFC Bank (merged with HDFC Ltd in
+  FY24; consolidated figures include insurance from then) and State Bank of India (the bad-loan years) toward
+  older levels. The flag `ANCHOR_VS_RECENT` reports a large gap.
+* Residual-income values sit well below market prices for strong franchises at the configured cost of equity.
+  On the fixtures of 4 December 2026 the 12-month residual-income value is 57% of the price for Bajaj Finance,
+  63% for SBI and 74% for HDFC Bank and AU Small Finance Bank (128% for LIC Housing Finance). The flag
+  `RI_MULTIPLES_DIVERGENCE` is raised when it is more than 2x away from the multiples (Bajaj Finance); the method
+  is not tuned to the price.
+* The bank-group threshold is 5% of profit. The roadmap's starting value was 10%, which misses HDFC Bank and SBI
+  on FY26 figures; at 5% Bajaj Finance is detected too.
+* Screener's standalone page for State Bank of India is inconsistent in FY17-FY18 (borrowings include deposits),
+  so a sum of the parts for SBIN stops with exit code 4.
+* Listed subsidiaries' market values are sourced inputs, not fetched.
+* The bank build and the sum of the parts are tested on synthetic inputs only (constructed to reconcile with the
+  fixtures); no real sourced build has been run through them.
+* No lender Dashboard tab; no guidance block inside the PDF; Screener's cash-flow statement is not used for lenders.
+
 ## Command-line options
 
 ```
@@ -293,7 +425,8 @@ scripts (`docs/upgrade/step5-source-spike.md`); take the links from the company'
 nseindia.com. The segment table feeds the research pack and `<SYMBOL>_analyst_inputs.draft.json`; it changes no
 number. A file ending in `.draft.json`, or analyst inputs still marked `draft`, are rejected (exit 6).
 
-Exit codes: 0 ok, 2 symbol not found, 3 bank / financial company not supported, 4 data validation failed, 5 network failure,
+Exit codes: 0 ok, 2 symbol not found, 3 company type not supported (insurers, financial holding / investment
+companies and other non-lenders in the financial layout; banks and NBFCs run), 4 data validation failed, 5 network failure,
 6 narrative / analyst inputs invalid or missing, 1 other.
 Email uses `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` environment variables.
 
@@ -323,7 +456,7 @@ How a batch runs:
 * **One ticker after another.** Screener is rate-limited to about one request per second per process, so nothing
   runs in parallel. A first run takes about a minute per ticker (downloads, peers, workbook and PDF).
 * **One failed ticker never stops the run.** Each ticker ends as `ok`, `rejected` (a clean answer that will not
-  change on a retry: exit 2 symbol not found, exit 3 bank / financial company not supported) or `failed`
+  change on a retry: exit 2 symbol not found, exit 3 company type not supported) or `failed`
   (exit 1, 4, 5 or 6).
 * **Resumable.** `coverage.json` is rewritten after every ticker. Run the same command again and tickers whose
   `ok` or `rejected` result is younger than 24 hours (`--fresh-hours`) are reused, not run; failed and missing
@@ -335,8 +468,8 @@ How a batch runs:
 
 **Batch exit code:** `0` when every ticker ended `ok` or `rejected`; `5` when the only failures are network
 failures (including a `--refresh-if-new-results` check that could not reach Screener); `1` when any ticker ended
-in another error. A watchlist with a bank in it therefore still exits 0, and the bank is listed under
-"Rejected" with the reason.
+in another error. A watchlist with an insurer in it therefore still exits 0, and the insurer is listed under
+"Rejected" with the reason. Banks and NBFCs in a list run through the lender model and are ranked with the rest.
 
 Files written to the output folder, besides each ticker's usual files:
 
@@ -573,7 +706,10 @@ python -m pytest
 ```
 
 Tests run offline against saved Screener responses in `tests/fixtures/` (TATATECH, ASIANPAINT, TCS, RELIANCE,
-MARUTI; refresh them with `python scripts/capture_fixture.py TATATECH ASIANPAINT HDFCBANK`). Workbook formulas are
+MARUTI; refresh them with `python scripts/capture_fixture.py TATATECH ASIANPAINT HDFCBANK`) and, for lenders,
+`tests/fixtures/lenders/` (HDFCBANK, SBIN, AUBANK, LICHSGFIN, BAJFINANCE, both views; `capture_fixture.py
+--lenders`). The company type that is still rejected is tested with a synthetic insurer derived from a fixture
+page (`tests/coverage_helpers.py`); `tests/fixtures/agent/AUBANK_*.json` are labelled sample host-agent files. Workbook formulas are
 recalculated with LibreOffice when installed, otherwise with the `formulas` package, and compared to the Python
 engine. Number formats are checked in Excel when it is installed (Windows, pywin32). Set `EQUITY_AGENT_CACHE_VALUES=0`
 to skip saving calculated values and `EQUITY_AGENT_NO_HISTORY=1` to switch the estimate history and the run log
@@ -604,11 +740,16 @@ equity_agent/               cli, screener_client, financials, quarterly, drivers
                             batch (coverage mode), coverage (coverage.xlsx / .pdf), retry, guidance_score,
                             results_day, track_record, layout_check,
                             excel_writer (re-exports equity_agent/excel/ for existing imports)
+equity_agent/bank/          lender model: data (both views, bank / NBFC classification), financials, drivers,
+                            forecast, valuation, checks, build (bank build, bank groups), peers, narrative
+                            (exhibit keys, risk shocks), pipeline (analyse_lender, outputs, research pack)
 equity_agent/excel/         workbook package, one module per sheet or group of sheets: base (sheet names, formats,
                             context, cell helpers), layout, drivers, analyst_inputs, revenue_build, statements,
                             quarterly, schedules, wacc, dcf, peers, valuation_summary, valuation_extras, scenarios,
-                            ratios, checks, cover, finalize, workbook (build_workbook, write_model)
-equity_agent/report/        PDF package: styles, layout, charts, metrics, builder, sections/
+                            ratios, checks, cover, finalize, workbook (build_workbook, write_model); bank_*
+                            modules for the lender workbook
+equity_agent/report/        PDF package: styles, layout, charts, metrics, builder, sections/; bank_builder and
+                            sections/bank_* for the lender report
 equity_agent/server/        tool server: security, config, jobs, service (the six tools), http, app (MCP)
 config/market.json          market inputs with sources
 legacy/                     previous single-file generator (kept for the banking code)

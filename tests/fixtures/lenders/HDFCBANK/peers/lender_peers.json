@@ -1,0 +1,92 @@
+{
+ "subject": "HDFCBANK",
+ "source": "Screener.in peer table (same industry, by market cap)",
+ "fetched_at": "2026-12-04 18:44",
+ "warnings": [],
+ "peers": [
+  {
+   "symbol": "ICICIBANK",
+   "name": "ICICI Bank Ltd",
+   "consolidated": true,
+   "price": 1663.0,
+   "market_cap": 1198570.0,
+   "book_value": 540.0,
+   "pb": 3.0796296296296295,
+   "pe": 20.3,
+   "roe": 0.17116369212043145,
+   "roe_year": "Mar 2026",
+   "industry": "Private Sector Bank",
+   "notes": []
+  },
+  {
+   "symbol": "SBIN",
+   "name": "State Bank of India",
+   "consolidated": true,
+   "price": 1127.0,
+   "market_cap": 1041148.0,
+   "book_value": 728.0,
+   "pb": 1.5480769230769231,
+   "pe": 12.2,
+   "roe": 0.16002333896804463,
+   "roe_year": "Mar 2026",
+   "industry": "Public Sector Bank",
+   "notes": []
+  },
+  {
+   "symbol": "KOTAKBANK",
+   "name": "Kotak Mahindra Bank Ltd",
+   "consolidated": true,
+   "price": 530.0,
+   "market_cap": 528622.0,
+   "book_value": 196.0,
+   "pb": 2.704081632653061,
+   "pe": 24.9,
+   "roe": 0.11388925793070871,
+   "roe_year": "Mar 2026",
+   "industry": "Private Sector Bank",
+   "notes": []
+  },
+  {
+   "symbol": "AXISBANK",
+   "name": "Axis Bank Ltd",
+   "consolidated": true,
+   "price": 1443.0,
+   "market_cap": 450036.0,
+   "book_value": 738.0,
+   "pb": 1.9552845528455285,
+   "pe": 15.0,
+   "roe": 0.13199062323657434,
+   "roe_year": "Mar 2026",
+   "industry": "Private Sector Bank",
+   "notes": []
+  },
+  {
+   "symbol": "FEDERALBNK",
+   "name": "Federal Bank Ltd",
+   "consolidated": true,
+   "price": 356.0,
+   "market_cap": 88029.0,
+   "book_value": 173.0,
+   "pb": 2.0578034682080926,
+   "pe": 17.0,
+   "roe": 0.12043281800994891,
+   "roe_year": "Mar 2026",
+   "industry": "Private Sector Bank",
+   "notes": []
+  },
+  {
+   "symbol": "INDUSINDBK",
+   "name": "IndusInd Bank Ltd",
+   "consolidated": true,
+   "price": 919.0,
+   "market_cap": 71755.0,
+   "book_value": 870.0,
+   "pb": 1.0563218390804598,
+   "pe": 23.9,
+   "roe": 0.01361659110403137,
+   "roe_year": "Mar 2026",
+   "industry": "Private Sector Bank",
+   "notes": []
+  }
+ ]
+}

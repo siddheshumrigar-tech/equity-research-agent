@@ -26,6 +26,8 @@ equity-agent-server                                           # tool server (nee
 python -m pytest                                              # full offline suite
 python -m pytest tests/test_parity.py                         # Excel vs Python parity
 python scripts/capture_fixture.py TATATECH ASIANPAINT HDFCBANK
+python scripts/capture_fixture.py --lenders HDFCBANK SBIN AUBANK LICHSGFIN BAJFINANCE   # lender fixtures (both views)
+python -m pytest tests/test_bank_workbook.py tests/test_bank_report.py   # lender workbook parity and lender report
 python scripts/snapshot_results.py --out tests/fixtures/v2_snapshot.json
 python generate_equity_report.py --ticker TCS --fetch-filing <XBRL url or file>   # segment table -> draft inputs
 python scripts/refresh_market_inputs.py            # G-sec yield: old vs new (dry run); --write updates the config

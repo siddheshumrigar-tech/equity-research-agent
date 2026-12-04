@@ -1,0 +1,41 @@
+{
+ "Building": {
+  "Mar 2014": "9",
+  "Mar 2015": "9",
+  "Mar 2016": "9",
+  "Mar 2017": "7"
+ },
+ "Equipments": {
+  "Mar 2014": "8",
+  "Mar 2015": "13",
+  "Mar 2016": "22",
+  "Mar 2017": "29"
+ },
+ "Furniture n fittings": {
+  "Mar 2014": "7",
+  "Mar 2015": "9",
+  "Mar 2016": "12",
+  "Mar 2017": "12"
+ },
+ "Other fixed assets": {
+  "Mar 2014": "9",
+  "Mar 2015": "11",
+  "Mar 2016": "14",
+  "Mar 2017": "18"
+ },
+ "Gross Block": {
+  "Mar 2014": "33",
+  "Mar 2015": "42",
+  "Mar 2016": "58",
+  "Mar 2017": "66",
+  "setAttributes": {
+   "class": "strong"
+  }
+ },
+ "Accumulated Depreciation": {
+  "Mar 2014": "10",
+  "Mar 2015": "18",
+  "Mar 2016": "27",
+  "Mar 2017": "30"
+ }
+}

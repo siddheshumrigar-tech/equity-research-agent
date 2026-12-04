@@ -37,6 +37,16 @@ equity_agent/
   track_record.py           past reports in the history file against the share price since
   layout_check.py           the tables and rows the parser depends on (scripts/canary.py runs it live)
   brand.py                  logo and brand colour (WCAG contrast)
+  bank/                     lender model (banks and NBFCs); pipeline.analyse hands a bank-layout company to it
+    data.py                 both Screener views, bank / NBFC classification, rejection of insurers and holding companies
+    financials.py           BankFinancials and its validation
+    drivers.py, forecast.py asset-based drivers (10-year anchors, FY1 from quarters) and the forecast
+    valuation.py            residual income, own price to book and P/E, weights, scenarios, sensitivity grids
+    checks.py               lender flags (model and company families), leverage bound
+    build.py                analyst inputs for lenders: bank_build, bank_group (sum of the parts), group detection
+    peers.py                peer price to book and ROE (cross-check only)
+    narrative.py            lender thesis exhibit keys, risk-shock drivers and the model re-run for a shock
+    pipeline.py             analyse_lender -> LenderResult; outputs (workbook, PDF, pack, summary, history), tokens
   excel/                    workbook package: one module per sheet or group of sheets, live formulas
     base.py                 sheet names, formats, colours, Ctx (build context), cell helpers; imports no sheet module
     layout.py               row layouts of the statement sheets (build_layouts runs before any sheet is written)
@@ -53,17 +63,22 @@ equity_agent/
     scenarios.py, ratios.py, checks.py, cover.py   the sheets of the same names
     finalize.py             hygiene, run last: safe_format, protection, print setup, defined names
     workbook.py             build_workbook (order of the sheet writers) and write_model (the entry point)
+    bank_base.py, bank_statements.py, bank_drivers.py, bank_residual.py, bank_valuation.py, bank_scenarios.py,
+    bank_checks.py, bank_workbook.py   lender workbook (banks and NBFCs):
+                            write_lender_model; same helpers, industrial workbook unchanged (docs/upgrade/bank-model.md)
   excel_writer.py           re-exports the names of excel/ so existing imports keep working; no code
   dashboard.py              Dashboard and Dashboard_Calc sheets
   recalc.py                 LibreOffice recalculation and cached values
   pdf_report.py             thin wrapper: write_pdf(path, res)
   pipeline.py               orchestrates draft and render runs
-  report/                   PDF package: styles, layout, charts, metrics, builder, sections/
+  report/                   PDF package: styles, layout, charts, metrics, builder, sections/;
+                            bank_builder.py and sections/bank_*.py: the lender report (same frame, lender sections)
   server/                   tool server (MCP over HTTP): security, config, jobs, service, http, app
 config/market.json          market inputs with sources and as-of date
 scripts/                    capture_fixture, snapshot_results, baseline_report, compare_workbooks, refresh_market_inputs,
                             trim_filing_sample, canary (live layout check; not a test)
-tests/                      offline tests; fixtures/screener/<SYMBOL>/, fixtures/agent/, fixtures/filings/, fixtures/market/
+tests/                      offline tests; fixtures/screener/<SYMBOL>/, fixtures/lenders/<SYMBOL>/ (both views),
+                            fixtures/agent/, fixtures/filings/, fixtures/market/
 docs/superpowers/specs/     design docs, plans, baseline and HANDOFF tracker
 legacy/                     previous single-file generator (kept for the banking code)
 output/                     generated files (git-ignored); output/agent/ holds host-agent JSON
@@ -80,5 +95,8 @@ output/                     generated files (git-ignored); output/agent/ holds h
 * A new narrative field: schema and validation in `narrative.py`, rendering in `report/sections/research.py`,
   documentation in `AGENT.md`.
 * A new table or row the parser reads from Screener: add it to `layout_check.py` so the canary watches it.
+* Lenders: engine in `bank/`, sheets in `excel/bank_*.py`, report sections in `report/sections/bank_*.py`. Shared
+  frames (front-page sidebar, thesis, flags, disclosures) take a lender through a parameter; content that differs
+  gets its own lender module.
 * Coverage mode: `batch.py` runs tickers through the CLI's own single-ticker run; the coverage table is a view of
   the per-ticker summaries and computes no valuation number of its own.

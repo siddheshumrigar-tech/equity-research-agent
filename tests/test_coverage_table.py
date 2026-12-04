@@ -96,7 +96,7 @@ def test_workbook(covered):
     assert (get("Past reports"), get("Direction right"), get("Hit rate"), get("Last report return")) == (2, 0, 0.0, 0.25)
     text = "\n".join(str(c.value) for r in ws.iter_rows() for c in r if c.value is not None)
     assert "Report stage: DRAFT" in ws["A2"].value and "narrative" in ws["A3"].value
-    assert "Rejected (a clean answer: not covered)" in text and "X is a bank" in text
+    assert "Rejected (a clean answer: not covered)" in text and "X is an insurer" in text
     assert "Failed (run again)" in text and "Could not reach Screener.in" in text
     assert "Track record of past reports: hit rate by rating" in text
     assert ws.freeze_panes == "C6" and ws.auto_filter.ref.startswith("A5:")
@@ -112,7 +112,7 @@ def test_pdf_is_one_page_and_lists_rejected_and_failed_separately(covered):
     assert text.index("BBB") < text.index("AAA") < text.index("DDD") < text.index("CCC")
     for s in ("Coverage table", "Report stage: DRAFT", "TV_SHARE_HIGH!", "1 lower", "upgrade from REDUCE",
               "3 scored: 1 met, 1 beaten, 1 missed", "0 of 2 right", "Rejected (a clean answer: not covered)",
-              "BANK", "X is a bank", "Failed (run again)", "DOWN", "exit 5 (NetworkError)", "no earlier report",
+              "BANK", "X is an insurer", "Failed (run again)", "DOWN", "exit 5 (NetworkError)", "no earlier report",
               "not investment advice"):
         assert s in text, s
     assert text.index("Rejected (") > text.index("CCC") and text.index("Failed (") > text.index("Rejected (")
