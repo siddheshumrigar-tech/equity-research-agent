@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import math
 import re
 import threading
 import time
@@ -21,10 +22,11 @@ from typing import Callable, Deque, Dict, Iterable, Optional, Tuple
 class SecurityError(Exception):
     """A request broke an access rule. ``code`` is the machine-readable error code returned to the caller."""
 
-    def __init__(self, code: str, message: str):
+    def __init__(self, code: str, message: str, **extra):
         super().__init__(message)
         self.code = code
         self.message = message
+        self.extra = extra
 
 
 # --------------------------------------------------------------------------- #
@@ -86,6 +88,8 @@ def check_size(name: str, text: str, limit: int) -> int:
 # bearer tokens
 # --------------------------------------------------------------------------- #
 MIN_TOKEN_LENGTH = 16
+DEFAULT_TOKEN_ID = "default"
+TOKEN_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 
 
 def parse_tokens(raw: Optional[str]) -> Tuple[str, ...]:
@@ -96,6 +100,23 @@ def parse_tokens(raw: Optional[str]) -> Tuple[str, ...]:
 def token_id(token: str) -> str:
     """A short, non-reversible label for a token (logs, job records, rate-limit key). Never the token itself."""
     return "tok-" + hashlib.sha256(token.encode("utf-8")).hexdigest()[:12]
+
+
+def normalise_token_id(tid: Optional[str] = None) -> str:
+    """Safe, deterministic workspace identifier for a token (or ``'default'`` for direct unit-test calls)."""
+    if tid is None:
+        return DEFAULT_TOKEN_ID
+    if not isinstance(tid, str):
+        raise SecurityError("path_not_allowed", "token_id must be a string.")
+    val = tid.strip() or DEFAULT_TOKEN_ID
+    if not TOKEN_ID_RE.fullmatch(val) or val == "history":
+        raise SecurityError("path_not_allowed", "invalid token workspace identifier.")
+    return val
+
+
+def token_workspace(output_dir, tid: Optional[str] = None) -> Path:
+    """Per-token output directory ``<output_dir>/<token_id>``, strictly confined inside ``output_dir``."""
+    return confine(output_dir, normalise_token_id(tid))
 
 
 class TokenSet:
@@ -137,9 +158,11 @@ class TokenSet:
 class RateLimiter:
     """At most ``limit`` events per ``window`` seconds for each key (sliding window, in memory, thread-safe)."""
 
-    def __init__(self, limit: int, window: float, clock: Callable[[], float] = time.monotonic):
+    def __init__(self, limit: int, window: float, clock: Callable[[], float] = time.monotonic,
+                 label: str = "job-start"):
         self.limit = int(limit)
         self.window = float(window)
+        self.label = label
         self._clock = clock
         self._events: Dict[str, Deque[float]] = {}
         self._lock = threading.Lock()
@@ -165,6 +188,7 @@ class RateLimiter:
             if len(q) >= self.limit:
                 wait = max(0.0, self.window - (now - q[0]))
                 raise SecurityError("rate_limited",
-                                    f"job-start limit reached ({self.limit} per {self.window:.0f} s); "
-                                    f"try again in {wait:.0f} s.")
+                                    f"{self.label} limit reached ({self.limit} per {self.window:.0f} s); "
+                                    f"try again in {wait:.0f} s.",
+                                    retry_after=max(1, int(math.ceil(wait))))
             q.append(now)

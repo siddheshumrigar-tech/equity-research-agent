@@ -750,7 +750,7 @@ def test_server_runs_both_steps_for_a_lender(lender_service):
     assert r["ok"] and r["started"]
     job = svc.jobs.wait(r["job"]["job_id"], 300)
     assert (job.status, job.exit_code, job.report_stage) == ("done", 0, "draft"), job.log_tail
-    pack = svc.get_research_pack("AUBANK")
+    pack = svc.get_research_pack("AUBANK", token_id="tok")
     assert pack["ok"] and pack["research_pack"]["company"]["company_type"] == "lender"
     assert "nii_profit" in pack["research_pack"]["narrative_rules"]["thesis_exhibits"]
     nar = (AGENT / "AUBANK_narrative.json").read_text(encoding="utf-8")
@@ -770,7 +770,7 @@ def test_server_runs_both_steps_for_a_lender(lender_service):
     assert r["ok"], r
     job = svc.jobs.wait(r["job"]["job_id"], 300)
     assert (job.status, job.exit_code, job.report_stage) == ("done", 0, "final"), job.log_tail
-    res = svc.get_summary_and_files("AUBANK")
+    res = svc.get_summary_and_files("AUBANK", token_id="tok")
     assert res["ok"] and res["summary"]["report_stage"] == "final" and res["summary"]["company_type"] == "lender"
     assert res["summary"]["high_flags_unanswered"] == []
     keys = {f["key"] for f in res["files"]}

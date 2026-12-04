@@ -113,6 +113,13 @@ def test_six_tools_are_listed(server):
     assert set(tools["start_draft"].inputSchema["properties"]) == {"ticker", "refresh"}
     assert set(tools["start_render"].inputSchema["properties"]) == {"ticker", "narrative", "analyst_inputs"}
     assert tools["start_render"].inputSchema["required"] == ["ticker", "narrative"]
+    for tool_name in ("start_render", "validate_inputs"):
+        props = tools[tool_name].inputSchema["properties"]
+        for param in ("narrative", "analyst_inputs"):
+            schema = props[param]
+            assert schema != {} and "anyOf" in schema, (tool_name, param, schema)
+            advertised = {branch.get("type") for branch in schema["anyOf"]}
+            assert {"object", "string"} <= advertised, (tool_name, param, schema)
 
 
 def test_two_step_report_through_tool_calls_only(server):
@@ -169,6 +176,256 @@ def test_two_step_report_through_tool_calls_only(server):
     assert status == 200 and body == pdf
     # the token that made the calls is what the rate limit counted
     assert {j.token_id for j in service.jobs.jobs()} == {"tok-" + __import__("hashlib").sha256(TOKEN.encode()).hexdigest()[:12]}
+
+
+def test_mcp_multi_token_isolation_on_tcs(tmp_path):
+    import uvicorn
+    from equity_agent.server.jobs import JobManager
+    from equity_agent.server.service import ToolService
+
+    tok_a = "token-alpha-0123456789abcdef"
+    tok_b = "token-bravo-0123456789abcdef"
+
+    def runner(job, cmd, env, manager):
+        ws = manager.workspace(job.token_id)
+        ws.mkdir(parents=True, exist_ok=True)
+        (ws / f"{job.ticker}_research_pack.json").write_text(json.dumps({"owner": job.token_id}))
+        (ws / f"{job.ticker}_summary.json").write_text(
+            json.dumps({"status": "ok", "owner": job.token_id,
+                        "report_stage": "final" if job.kind == "render" else "draft"})
+        )
+        (ws / f"{job.ticker}_Equity_Research_Report.pdf").write_bytes(f"%PDF-{job.token_id}".encode())
+        return 0, ""
+
+    cfg = ServerConfig(tokens=(tok_a, tok_b), output_dir=tmp_path / "out", cache_dir=FIXTURES,
+                       offline=True, rate_limit=100).validate()
+    service = ToolService(cfg, JobManager(cfg, runner=runner))
+    app, _ = build_app(cfg, service=service)
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    srv = uvicorn.Server(uvicorn.Config(app, log_level="warning", access_log=False))
+    thread = threading.Thread(target=lambda: srv.run(sockets=[sock]), daemon=True)
+    thread.start()
+    try:
+        end = time.time() + 20
+        while not srv.started and time.time() < end:
+            time.sleep(0.02)
+        assert srv.started
+        base = f"http://127.0.0.1:{port}"
+
+        async def run_a(session):
+            started = await _call(session, "start_draft", ticker="TCS")
+            assert started["ok"] and started["started"]
+            jid = started["job"]["job_id"]
+            for _ in range(200):
+                st = await _call(session, "job_status", job_id=jid)
+                if st["job"]["status"] == "done":
+                    break
+                await asyncio.sleep(0.02)
+            r = await _call(session, "start_render", ticker="TCS", narrative={"symbol": "TCS", "who": "A"},
+                            analyst_inputs={"symbol": "TCS", "v": 1})
+            rid = r["job"]["job_id"]
+            for _ in range(200):
+                st = await _call(session, "job_status", job_id=rid)
+                if st["job"]["status"] == "done":
+                    break
+                await asyncio.sleep(0.02)
+            return jid, rid
+
+        draft_a, render_a = _session(base, run_a, token=tok_a)
+
+        async def probe_from_b(session):
+            # token_b cannot see token_a's jobs or TCS outputs
+            s1 = await _call(session, "job_status", job_id=draft_a)
+            s2 = await _call(session, "job_status", job_id=render_a)
+            p1 = await _call(session, "get_research_pack", ticker="TCS")
+            p2 = await _call(session, "get_research_pack", job_id=draft_a)
+            f1 = await _call(session, "get_summary_and_files", ticker="TCS")
+            f2 = await _call(session, "get_summary_and_files", job_id=render_a)
+            # token_b starting TCS does NOT reuse token_a's fresh draft
+            db = await _call(session, "start_draft", ticker="TCS")
+            for _ in range(200):
+                if (await _call(session, "job_status", job_id=db["job"]["job_id"]))["job"]["status"] == "done":
+                    break
+                await asyncio.sleep(0.02)
+            # token_b renders without analyst_inputs
+            rb = await _call(session, "start_render", ticker="TCS", narrative={"symbol": "TCS", "who": "B"})
+            for _ in range(200):
+                if (await _call(session, "job_status", job_id=rb["job"]["job_id"]))["job"]["status"] == "done":
+                    break
+                await asyncio.sleep(0.02)
+            return s1, s2, p1, p2, f1, f2, db
+
+        # Before token_b runs TCS, /files/TCS/pdf returns 404 for token_b while returning 200 for token_a
+        assert _http(f"{base}/files/TCS/pdf", tok_b)[0] == 404
+        st_a, pdf_a = _http(f"{base}/files/TCS/pdf", tok_a)
+        assert st_a == 200 and b"PDF-tok-" in pdf_a
+
+        s1, s2, p1, p2, f1, f2, db = _session(base, probe_from_b, token=tok_b)
+        for bad in (s1, s2, p2, f2):
+            assert not bad["ok"] and bad["error"]["code"] == "job_not_found"
+        for missing in (p1, f1):
+            assert not missing["ok"] and missing["error"]["code"] == "not_found"
+        assert db["ok"] and db["started"] is True and db["job"]["job_id"] != draft_a
+
+        # token_a's narrative, analyst_inputs, and PDF were NOT overwritten by token_b
+        assert _http(f"{base}/files/TCS/pdf", tok_a)[1] != _http(f"{base}/files/TCS/pdf", tok_b)[1]
+        assert json.loads(_http(f"{base}/files/TCS/narrative", tok_a)[1])["who"] == "A"
+        assert json.loads(_http(f"{base}/files/TCS/analyst_inputs", tok_a)[1])["v"] == 1
+        assert json.loads(_http(f"{base}/files/TCS/narrative", tok_b)[1])["who"] == "B"
+        assert _http(f"{base}/files/TCS/analyst_inputs", tok_b)[0] == 404
+    finally:
+        srv.should_exit = True
+        thread.join(20)
+        service.jobs.shutdown()
+
+
+def test_mcp_rejects_oversized_content_length_and_chunked_bodies(tmp_path):
+    import http.client
+    import uvicorn
+
+    cfg = ServerConfig(tokens=(TOKEN,), output_dir=tmp_path / "out", cache_dir=FIXTURES,
+                       offline=True, max_request_bytes=512).validate()
+    app, service = build_app(cfg)
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    srv = uvicorn.Server(uvicorn.Config(app, log_level="warning", access_log=False))
+    thread = threading.Thread(target=lambda: srv.run(sockets=[sock]), daemon=True)
+    thread.start()
+    try:
+        end = time.time() + 20
+        while not srv.started and time.time() < end:
+            time.sleep(0.02)
+        assert srv.started
+        base = f"http://127.0.0.1:{port}"
+
+        # 1. Oversized Content-Length -> 413
+        status, body = _http(f"{base}/mcp", TOKEN, "POST", b"{" + b" " * 1024 + b"}")
+        assert status == 413
+        data = json.loads(body)
+        assert data["ok"] is False and data["error"] == "request_too_large"
+
+        # 2. Oversized chunked body (no Content-Length) -> 413
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        conn.putrequest("POST", "/mcp")
+        conn.putheader("Authorization", f"Bearer {TOKEN}")
+        conn.putheader("Content-Type", "application/json")
+        conn.putheader("Accept", "application/json, text/event-stream")
+        conn.putheader("Transfer-Encoding", "chunked")
+        conn.endheaders()
+        for chunk in (b'{"pad":"' + b"x" * 300, b"y" * 300 + b'"}'):
+            conn.send(f"{len(chunk):X}\r\n".encode("ascii") + chunk + b"\r\n")
+        conn.send(b"0\r\n\r\n")
+        resp = conn.getresponse()
+        raw = resp.read()
+        conn.close()
+        assert resp.status == 413
+        data = json.loads(raw)
+        assert data["ok"] is False and data["error"] == "request_too_large"
+    finally:
+        srv.should_exit = True
+        thread.join(20)
+        service.jobs.shutdown()
+
+
+def test_mcp_validate_limits_and_queue_caps(tmp_path):
+    import uvicorn
+    from equity_agent.server.jobs import JobManager
+    from equity_agent.server.service import ToolService
+
+    tok_a = "token-alpha-0123456789abcdef"
+    tok_b = "token-bravo-0123456789abcdef"
+    tok_c = "token-charlie-0123456789abcd"
+    narrative = (AGENT / "TATATECH_narrative.json").read_text(encoding="utf-8")
+
+    job_gate = threading.Event()
+    job_started = threading.Event()
+
+    def runner(job, cmd, env, manager):
+        job_started.set()
+        assert job_gate.wait(20)
+        return 0, ""
+
+    cfg = ServerConfig(tokens=(tok_a, tok_b, tok_c), output_dir=tmp_path / "out", cache_dir=FIXTURES,
+                       offline=True, max_parallel=1, max_queued_per_token=2, max_queued=3,
+                       max_validates_per_hour=1, rate_limit=10).validate()
+    service = ToolService(cfg, JobManager(cfg, runner=runner))
+    app, _ = build_app(cfg, service=service)
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    srv = uvicorn.Server(uvicorn.Config(app, log_level="warning", access_log=False))
+    thread = threading.Thread(target=lambda: srv.run(sockets=[sock]), daemon=True)
+    thread.start()
+    try:
+        end = time.time() + 20
+        while not srv.started and time.time() < end:
+            time.sleep(0.02)
+        assert srv.started
+        base = f"http://127.0.0.1:{port}"
+
+        # 1. Queue caps (per-token and global) and queue_position via MCP job_status
+        async def queue_a(session):
+            r0 = await _call(session, "start_draft", ticker="TCS")
+            for _ in range(100):
+                if (await _call(session, "job_status", job_id=r0["job"]["job_id"]))["job"]["status"] == "running":
+                    break
+                await asyncio.sleep(0.02)
+            r1 = await _call(session, "start_draft", ticker="RELIANCE")
+            r2 = await _call(session, "start_draft", ticker="MARUTI")
+            r_full = await _call(session, "start_draft", ticker="TATATECH")
+            s0 = await _call(session, "job_status", job_id=r0["job"]["job_id"])
+            s1 = await _call(session, "job_status", job_id=r1["job"]["job_id"])
+            s2 = await _call(session, "job_status", job_id=r2["job"]["job_id"])
+            return r0, r1, r2, r_full, s0, s1, s2
+
+        r0, r1, r2, r_full, s0, s1, s2 = _session(base, queue_a, token=tok_a)
+        assert s0["job"]["status"] == "running" and s0["job"]["queue_position"] is None
+        assert s1["job"]["status"] == "queued" and s1["job"]["queue_position"] == 1
+        assert s2["job"]["status"] == "queued" and s2["job"]["queue_position"] == 2
+        assert not r_full["ok"] and r_full["error"]["code"] == "queue_full"
+
+        async def queue_b(session):
+            rb = await _call(session, "start_draft", ticker="TCS")
+            sb = await _call(session, "job_status", job_id=rb["job"]["job_id"])
+            return rb, sb
+
+        rb, sb = _session(base, queue_b, token=tok_b)
+        assert sb["job"]["status"] == "queued" and sb["job"]["queue_position"] == 3
+
+        # Global queue cap (3 queued total) rejects tok_c
+        rc = _session(base, lambda s: _call(s, "start_draft", ticker="TCS"), token=tok_c)
+        assert not rc["ok"] and rc["error"]["code"] == "queue_full"
+
+        # 2. Concurrent validate_inputs returns busy + retry_after=2 over MCP without stalling job_status
+        assert service._validate_lock.acquire(blocking=False)
+        try:
+            busy = _session(base, lambda s: _call(s, "validate_inputs", ticker="TATATECH", narrative=narrative),
+                            token=tok_a)
+            assert not busy["ok"] and busy["error"]["code"] == "busy" and busy["error"]["retry_after"] == 2
+            st_check = _session(base, lambda s: _call(s, "job_status", job_id=r1["job"]["job_id"]), token=tok_a)
+            assert st_check["ok"] and st_check["job"]["queue_position"] == 1
+        finally:
+            service._validate_lock.release()
+
+        # 3. Per-token validate_inputs rate limit (max_validates_per_hour=1)
+        v1 = _session(base, lambda s: _call(s, "validate_inputs", ticker="TATATECH", narrative=narrative), token=tok_a)
+        assert v1["ok"] and v1["valid"]
+        v2 = _session(base, lambda s: _call(s, "validate_inputs", ticker="TATATECH", narrative=narrative), token=tok_a)
+        assert not v2["ok"] and v2["error"]["code"] == "rate_limited" and v2["error"]["retry_after"] >= 1
+        vb = _session(base, lambda s: _call(s, "validate_inputs", ticker="TATATECH", narrative=narrative), token=tok_b)
+        assert vb["ok"] and vb["valid"]
+
+        job_gate.set()
+        for jid in (r0["job"]["job_id"], r1["job"]["job_id"], r2["job"]["job_id"], rb["job"]["job_id"]):
+            assert service.jobs.wait(jid, 10).public()["queue_position"] is None
+    finally:
+        job_gate.set()
+        srv.should_exit = True
+        thread.join(20)
+        service.jobs.shutdown()
 
 
 def test_server_command_refuses_to_start_without_token_or_tls(monkeypatch, capsys, tmp_path):
