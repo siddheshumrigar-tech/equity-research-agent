@@ -236,6 +236,10 @@ python generate_equity_report.py --ticker SYMBOL [--output-dir DIR] [--cache-dir
                                  [--render] [--narrative PATH] [--analyst-inputs PATH]
 ```
 
+Installed with `pip install .` (or `pip install -e .`), the same program is the `equity-agent` command;
+`equity-agent --version` prints the version (`equity_agent.__version__`). `pip install ".[server]"` adds the tool
+server.
+
 `--render` is step 2: it reuses the cached data, requires `<SYMBOL>_narrative.json` and applies
 `<SYMBOL>_analyst_inputs.json` when present (both default to the output folder).
 
@@ -247,6 +251,156 @@ Module demos: `python -m equity_agent.screener_client TATATECH`, `python -m equi
 `python -m equity_agent.model_engine TATATECH --scenario bull`, `python -m equity_agent.valuation TATATECH`,
 `python -m equity_agent.brand TATATECH`.
 
+## Tool server (MCP over HTTP)
+
+A remote host agent (Hermes, Claude, Codex) can run the whole two-step flow through tool calls instead of a shell
+and the file system. The server wraps the same CLI, so numbers, exit codes and output files are identical. It makes
+no LLM calls.
+
+```bash
+pip install -r requirements.txt            # or: pip install ".[server]"
+export EQUITY_AGENT_SERVER_TOKEN="$(openssl rand -hex 32)"
+equity-agent-server                        # or: python -m equity_agent.server
+# -> http://127.0.0.1:8765/mcp  (streamable HTTP, stateless, JSON responses)
+```
+
+### The six tools
+
+| Tool | Arguments | Returns |
+|---|---|---|
+| `start_draft` | `ticker`, `refresh` (optional) | A job id, at once. Step 1: data download, model, draft report, research pack |
+| `start_render` | `ticker`, `narrative`, `analyst_inputs` (optional) | A job id, at once. Step 2: final report from the cached data |
+| `job_status` | `job_id` | `queued`, `running`, `done` or `failed`, the CLI exit code and a structured error |
+| `get_research_pack` | `ticker` or `job_id` | `research_pack.json` of a finished draft |
+| `validate_inputs` | `ticker`, `narrative` and / or `analyst_inputs` | Every error and the narrative lint, without rendering |
+| `get_summary_and_files` | `ticker` or `job_id`, `include_content` (optional) | `summary.json`, the file list, and file content on request |
+
+Every tool returns JSON with `ok`. A refusal is `{"ok": false, "error": {"code": "...", "message": "..."}}` with a
+stable code (`invalid_ticker`, `rate_limited`, `content_too_large`, `invalid_json`, `missing_content`,
+`job_not_found`, `job_not_finished`, `not_found`, `draft_required`). A failed job carries the CLI exit code and its
+name:
+
+| Exit code | `error.code` |
+|---|---|
+| 1 | `engine_error` |
+| 2 | `symbol_not_found` |
+| 3 | `company_type_not_supported` |
+| 4 | `data_validation_failed` |
+| 5 | `network_failure` |
+| 6 | `inputs_invalid` |
+| none | `timeout` (job ran longer than the limit) or `interrupted` (server restart) |
+
+### Job flow
+
+1. `start_draft("TATATECH")` returns `{"job": {"job_id": ..., "status": "queued"}}` at once. A draft makes about one
+   Screener request a second and can run for minutes, longer than most clients wait for a tool call, so it runs in
+   the background.
+2. Poll `job_status(job_id)` until `done` (or `failed`: read `exit_code` and `error`).
+3. `get_research_pack`, research the company, write the narrative and optional analyst inputs.
+4. `validate_inputs` in a loop until `valid` is true. It applies the same checks as the render on cached data and
+   answers in about a second.
+5. `start_render` with the two contents, poll `job_status`, then `get_summary_and_files`.
+
+Job rules:
+
+* One job per ticker at a time. A start for a ticker with a queued or running job returns that job with
+  `started: false` and a `note`; a render asked for while a draft runs is not started.
+* A draft finished less than 24 hours ago (and with its research pack still on disk) is returned instead of a new
+  run, unless `refresh` is true.
+* One job runs at a time by default; others wait in the queue. This keeps the Screener request rate at the CLI's.
+* Job state is written to `<output-dir>/.jobs/<job id>.json` on every change. After a restart finished jobs are
+  still there; jobs that were queued or running are marked `failed` with `interrupted: true`.
+* A render uses exactly the contents passed to `start_render`. Without `analyst_inputs`, none are applied and an
+  analyst-inputs file left by an earlier render is removed.
+* A failed render leaves `summary.json` with `"status": "error"`, as the CLI does.
+
+### Getting the files
+
+`get_summary_and_files` lists each output file with size, SHA-256 and modified time. Two ways to fetch one:
+
+* In the tool call: `include_content=["pdf", "excel"]` returns base64 content for files up to
+  `EQUITY_AGENT_SERVER_MAX_FILE_BYTES` (default 8 MB; a report PDF is about 1.3 MB). This needs nothing but MCP.
+* Over HTTP: `GET /files/<TICKER>/<key>` with the same `Authorization` header (keys: `excel`, `pdf`, `summary`,
+  `research_pack`, `narrative`, `analyst_inputs`, `history`). Better for large files and for handing a link to
+  another program.
+
+Both serve only the ticker's known output files; no other path can be named.
+
+### Security
+
+* **Bearer token.** `EQUITY_AGENT_SERVER_TOKEN` is required (at least 16 characters; several tokens separated by
+  commas, one per client). The server does not start without it. Every request, including downloads, must send
+  `Authorization: Bearer <token>`; the comparison is constant-time. Only `GET /healthz` is open and returns
+  `{"status": "ok"}`.
+* **HTTPS only.** Give the server a certificate (`--tls-cert`, `--tls-key`) and it serves HTTPS itself. Or put it
+  behind a TLS-terminating proxy and say so with `EQUITY_AGENT_SERVER_BEHIND_TLS_PROXY=1`. Without either it
+  refuses any address except loopback (`127.0.0.1`, the default), where plain HTTP never leaves the machine.
+* **Files.** Tools read and write only inside the output directory (and the engine its cache directory). Paths are
+  resolved, symlinks included, and anything outside is refused.
+* **Ticker.** Checked against `[A-Z0-9][A-Z0-9&-_.]{0,19}` after upper-casing and dropping `.NS` / `.BO`; `..` is
+  refused. The ticker becomes part of a file name, a URL and a command line.
+* **Content, not paths.** The narrative and analyst inputs are passed as JSON content (a string or an object),
+  each capped at `EQUITY_AGENT_SERVER_MAX_INPUT_BYTES` (default 512 KB). A file path is rejected as invalid JSON.
+* **Rate limit.** 20 new jobs per hour per token by default. Returning an existing job does not count.
+  `validate_inputs` never uses the network.
+
+### Environment variables
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `EQUITY_AGENT_SERVER_TOKEN` | none (required) | Bearer token(s), comma-separated. Environment only, never a flag |
+| `EQUITY_AGENT_SERVER_HOST` / `--host` | `127.0.0.1` | Bind address |
+| `EQUITY_AGENT_SERVER_PORT` / `--port` | `8765` | Port |
+| `EQUITY_AGENT_SERVER_TLS_CERT`, `EQUITY_AGENT_SERVER_TLS_KEY` / `--tls-cert`, `--tls-key` | none | Certificate and key files; the server then serves HTTPS |
+| `EQUITY_AGENT_SERVER_BEHIND_TLS_PROXY` / `--behind-tls-proxy` | off | A TLS proxy is in front: allow plain HTTP on a non-loopback address |
+| `EQUITY_AGENT_SERVER_ALLOWED_HOSTS` | none | Comma-separated `Host` header values to accept (DNS-rebinding check). On loopback only localhost names are accepted by default |
+| `EQUITY_AGENT_OUTPUT_DIR` / `--output-dir` | `./output` | Output folder; job state is in `.jobs/` inside it |
+| `EQUITY_AGENT_CACHE_DIR` / `--cache-dir` | `./cache` | Screener / yfinance cache |
+| `EQUITY_AGENT_SERVER_OFFLINE` / `--offline` | off | Run the engine on cached data only |
+| `EQUITY_AGENT_SERVER_RATE_LIMIT`, `EQUITY_AGENT_SERVER_RATE_WINDOW` | `20`, `3600` | New jobs per window (seconds), per token |
+| `EQUITY_AGENT_SERVER_MAX_INPUT_BYTES` | `524288` | Size cap for the narrative and for the analyst inputs |
+| `EQUITY_AGENT_SERVER_MAX_FILE_BYTES` | `8388608` | Largest file returned as base64 |
+| `EQUITY_AGENT_SERVER_DRAFT_TTL` | `86400` | Seconds a finished draft counts as fresh |
+| `EQUITY_AGENT_SERVER_JOB_TIMEOUT` | `1800` | Seconds before a running job is stopped |
+| `EQUITY_AGENT_SERVER_MAX_PARALLEL` | `1` | Jobs running at once |
+
+### Client configuration
+
+Hermes (`~/.hermes/config.yaml`; key names as in the Hermes Agent MCP documentation at the time of writing, check
+your version):
+
+```yaml
+mcp_servers:
+  equity_research:
+    url: "https://equity.example.com/mcp"
+    headers:
+      Authorization: "Bearer ${EQUITY_AGENT_SERVER_TOKEN}"
+    timeout: 120
+```
+
+Claude Code / Cursor (`.mcp.json`):
+
+```json
+{
+  "mcpServers": {
+    "equity-research": {
+      "type": "http",
+      "url": "https://equity.example.com/mcp",
+      "headers": { "Authorization": "Bearer ${EQUITY_AGENT_SERVER_TOKEN}" }
+    }
+  }
+}
+```
+
+Check a deployment with `curl`:
+
+```bash
+curl -s https://equity.example.com/mcp \
+  -H "Authorization: Bearer $EQUITY_AGENT_SERVER_TOKEN" \
+  -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"start_draft","arguments":{"ticker":"TATATECH"}}}'
+```
+
 ## Docker / cloud
 
 ```bash
@@ -255,6 +409,19 @@ docker run --rm -v "$PWD/output:/app/output" equity-agent --ticker ASIANPAINT
 ```
 
 The image includes LibreOffice Calc, so the workbook is saved with calculated values.
+
+The same image runs the tool server; override the entry point. Behind a TLS-terminating proxy:
+
+```bash
+docker run -d -p 127.0.0.1:8765:8765 \
+  -v "$PWD/output:/app/output" -v "$PWD/cache:/app/cache" \
+  -e EQUITY_AGENT_SERVER_TOKEN="$(openssl rand -hex 32)" -e EQUITY_AGENT_SERVER_BEHIND_TLS_PROXY=1 \
+  --entrypoint equity-agent-server equity-agent --host 0.0.0.0
+```
+
+With its own certificate instead: mount it (`-v "$PWD/certs:/certs:ro"`), drop the proxy variable and add
+`--tls-cert /certs/fullchain.pem --tls-key /certs/privkey.pem`. Inside a container the server must bind to
+`0.0.0.0`, which it accepts only with one of the two.
 
 ## Tests
 
@@ -266,7 +433,10 @@ Tests run offline against saved Screener responses in `tests/fixtures/` (TATATEC
 MARUTI; refresh them with `python scripts/capture_fixture.py TATATECH ASIANPAINT HDFCBANK`). Workbook formulas are
 recalculated with LibreOffice when installed, otherwise with the `formulas` package, and compared to the Python
 engine. Number formats are checked in Excel when it is installed (Windows, pywin32). Set `EQUITY_AGENT_CACHE_VALUES=0`
-to skip saving calculated values and `EQUITY_AGENT_NO_HISTORY=1` to switch the estimate history off.
+to skip saving calculated values and `EQUITY_AGENT_NO_HISTORY=1` to switch the estimate history and the run log
+(`memory/learnings.json`; `EQUITY_AGENT_RUN_LOG_DIR` moves it) off.
+The tool-server tests run real draft and render jobs against the fixtures; only `tests/test_server_mcp.py` needs the
+`mcp` package (it starts the server on a loopback port and calls it with the SDK client).
 CI (`.github/workflows/tests.yml`) runs the suite on Python 3.10, 3.11 and 3.12, with LibreOffice on 3.11. It sets
 `EQUITY_AGENT_REQUIRE_RECALC` (`1`: any engine, `libreoffice`: LibreOffice), which turns a missing recalculation
 engine into a failure instead of a skip, and fails on any unexpected skipped test.
@@ -276,12 +446,14 @@ engine into a failure instead of a skip, and fails on any unexpected skipped tes
 ## Project layout
 
 ```
-generate_equity_report.py   CLI
-equity_agent/               screener_client, financials, quarterly, drivers, revenue_build, model_engine,
+generate_equity_report.py   CLI (thin script; the program is equity_agent/cli.py)
+pyproject.toml              package metadata; console commands equity-agent and equity-agent-server
+equity_agent/               cli, screener_client, financials, quarterly, drivers, revenue_build, model_engine,
                             market_data, ratios, valuation, checks, peers, technicals, analyst_inputs,
                             narrative, research_pack, history, brand, excel_writer, dashboard, recalc,
                             pdf_report, pipeline
 equity_agent/report/        PDF package: styles, layout, charts, metrics, builder, sections/
+equity_agent/server/        tool server: security, config, jobs, service (the six tools), http, app (MCP)
 config/market.json          market inputs with sources
 legacy/                     previous single-file generator (kept for the banking code)
 scripts/                    capture_fixture, snapshot_results, baseline_report

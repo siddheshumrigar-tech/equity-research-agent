@@ -1,0 +1,280 @@
+"""Tool server access rules: ticker pattern, path confinement, bearer tokens, rate limit, start-up rules and the
+ASGI bearer check. None of this needs the ``mcp`` package."""
+import asyncio
+import json
+import os
+
+import pytest
+
+from equity_agent.server.config import ConfigError, ServerConfig
+from equity_agent.server.http import SCOPE_KEY, BearerAuth
+from equity_agent.server.security import (RateLimiter, SecurityError, TokenSet, check_size, confine,
+                                          normalise_ticker, parse_tokens, token_id)
+
+TOKEN = "test-token-0123456789abcdef"
+OTHER = "other-token-0123456789abcdef"
+
+
+# --------------------------------------------------------------------------- #
+# ticker
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("raw, want", [
+    ("TATATECH", "TATATECH"), (" tatatech\n", "TATATECH"), ("tcs.ns", "TCS"), ("RELIANCE.BO", "RELIANCE"),
+    ("M&M", "M&M"), ("BAJAJ-AUTO", "BAJAJ-AUTO"), ("MCDOWELL-N", "MCDOWELL-N"), ("3MINDIA", "3MINDIA"),
+    ("A" * 20, "A" * 20),
+])
+def test_ticker_accepted(raw, want):
+    assert normalise_ticker(raw) == want
+
+
+@pytest.mark.parametrize("raw", [
+    "", " ", "A" * 21, "../etc/passwd", "..", "A..B", "A/B", "A\\B", "TCS/../X", ".HIDDEN", "-RENDER", "--refresh",
+    "_X", "TC S", "TC\nS", "TCS\x00", "TCS;ls", "TCS$(id)", "TCS%2F", "TCS.", "ÀBC", "tcs/", None, 123,
+    ["TCS"],
+])
+def test_ticker_rejected(raw):
+    with pytest.raises(SecurityError) as exc:
+        normalise_ticker(raw)
+    assert exc.value.code == "invalid_ticker"
+
+
+# --------------------------------------------------------------------------- #
+# paths
+# --------------------------------------------------------------------------- #
+def test_confine_keeps_paths_inside(tmp_path):
+    base = tmp_path / "out"
+    base.mkdir()
+    assert confine(base, "TCS_summary.json") == base.resolve() / "TCS_summary.json"
+    assert confine(base, "history", "TCS.jsonl") == base.resolve() / "history" / "TCS.jsonl"
+    assert confine(base) == base.resolve()
+    assert confine(base, "a/../b.json") == base.resolve() / "b.json"
+
+
+@pytest.mark.parametrize("parts", [("..",), ("../x.json",), ("a", "..", "..", "x"), ("/etc/passwd",),
+                                   ("history/../../x",), ("x\x00y",)])
+def test_confine_rejects_escapes(tmp_path, parts):
+    base = tmp_path / "out"
+    base.mkdir()
+    with pytest.raises(SecurityError) as exc:
+        confine(base, *parts)
+    assert exc.value.code == "path_not_allowed"
+
+
+def test_confine_rejects_symlink_out(tmp_path):
+    base = tmp_path / "out"
+    base.mkdir()
+    secret = tmp_path / "secret.json"
+    secret.write_text("{}")
+    link = base / "TCS_summary.json"
+    try:
+        os.symlink(secret, link)
+    except (OSError, NotImplementedError):  # no symlink right on this platform: nothing to escape through
+        return
+    with pytest.raises(SecurityError):
+        confine(base, "TCS_summary.json")
+
+
+def test_sibling_directory_with_same_prefix_is_outside(tmp_path):
+    base = tmp_path / "out"
+    base.mkdir()
+    (tmp_path / "out2").mkdir()
+    with pytest.raises(SecurityError):
+        confine(base, "../out2/x.json")
+
+
+# --------------------------------------------------------------------------- #
+# tokens
+# --------------------------------------------------------------------------- #
+def test_token_check():
+    ts = TokenSet([TOKEN, OTHER])
+    assert ts.identify(TOKEN) == token_id(TOKEN)
+    assert ts.identify(OTHER) == token_id(OTHER) != token_id(TOKEN)
+    for bad in (None, "", TOKEN[:-1], TOKEN + "x", TOKEN.upper(), "x"):
+        assert ts.identify(bad) is None
+    assert ts.identify_header(f"Bearer {TOKEN}") == token_id(TOKEN)
+    assert ts.identify_header(f"bearer {TOKEN}") == token_id(TOKEN)
+    for bad in (None, "", TOKEN, f"Basic {TOKEN}", "Bearer", "Bearer ", f"Bearer {TOKEN} extra"):
+        assert ts.identify_header(bad) is None
+    assert TOKEN not in token_id(TOKEN)
+
+
+def test_token_comparison_is_constant_time(monkeypatch):
+    import equity_agent.server.security as sec
+
+    calls = []
+    real = sec.hmac.compare_digest
+    monkeypatch.setattr(sec.hmac, "compare_digest", lambda a, b: calls.append((len(a), len(b))) or real(a, b))
+    ts = TokenSet([TOKEN, OTHER])
+    assert ts.identify(TOKEN) is not None  # a match on the first token still checks the second
+    assert ts.identify("short") is None
+    assert calls == [(32, 32)] * 4  # every token every time, on equal-length digests
+
+
+def test_token_set_rules():
+    with pytest.raises(ValueError):
+        TokenSet([])
+    with pytest.raises(ValueError):
+        TokenSet(["short"])
+    assert parse_tokens(f" {TOKEN} , {OTHER},, ") == (TOKEN, OTHER)
+    assert parse_tokens(None) == ()
+
+
+def test_size_cap():
+    assert check_size("narrative", "abc", 3) == 3
+    with pytest.raises(SecurityError) as exc:
+        check_size("narrative", "abcd", 3)
+    assert exc.value.code == "content_too_large"
+    with pytest.raises(SecurityError):
+        check_size("narrative", "é" * 2, 3)  # bytes, not characters
+
+
+# --------------------------------------------------------------------------- #
+# rate limit
+# --------------------------------------------------------------------------- #
+def test_rate_limit_sliding_window_per_key():
+    now = [1000.0]
+    rl = RateLimiter(2, 60, clock=lambda: now[0])
+    rl.hit("a")
+    rl.hit("a")
+    with pytest.raises(SecurityError) as exc:
+        rl.hit("a")
+    assert exc.value.code == "rate_limited"
+    assert rl.retry_after("a") == pytest.approx(60)
+    rl.hit("b")  # another token has its own allowance
+    now[0] += 59
+    with pytest.raises(SecurityError):
+        rl.hit("a")
+    now[0] += 1.5
+    assert rl.retry_after("a") == 0
+    rl.hit("a")
+
+
+# --------------------------------------------------------------------------- #
+# start-up rules
+# --------------------------------------------------------------------------- #
+def _cfg(tmp_path, **kw):
+    kw.setdefault("tokens", (TOKEN,))
+    return ServerConfig(output_dir=tmp_path / "out", cache_dir=tmp_path / "cache", **kw)
+
+
+def test_refuses_to_start_without_token(tmp_path):
+    with pytest.raises(ConfigError, match="EQUITY_AGENT_SERVER_TOKEN"):
+        _cfg(tmp_path, tokens=()).validate()
+    with pytest.raises(ConfigError, match="at least 16"):
+        _cfg(tmp_path, tokens=("short",)).validate()
+    with pytest.raises(ConfigError):
+        ServerConfig.from_env({"EQUITY_AGENT_OUTPUT_DIR": str(tmp_path)}).validate()
+
+
+def test_plain_http_only_on_loopback_or_behind_proxy(tmp_path):
+    assert _cfg(tmp_path).validate().host == "127.0.0.1"
+    for host in ("localhost", "127.0.0.1", "::1"):
+        _cfg(tmp_path, host=host).validate()
+    for host in ("0.0.0.0", "192.168.1.5", "example.com", "::"):
+        with pytest.raises(ConfigError, match="plain HTTP"):
+            _cfg(tmp_path, host=host).validate()
+        assert _cfg(tmp_path, host=host, behind_tls_proxy=True).validate().scheme == "http"
+
+
+def test_tls_needs_cert_and_key(tmp_path):
+    cert, key = tmp_path / "c.pem", tmp_path / "k.pem"
+    with pytest.raises(ConfigError, match="both"):
+        _cfg(tmp_path, host="0.0.0.0", tls_cert=str(cert)).validate()
+    with pytest.raises(ConfigError, match="not found"):
+        _cfg(tmp_path, host="0.0.0.0", tls_cert=str(cert), tls_key=str(key)).validate()
+    cert.write_text("x")
+    key.write_text("x")
+    cfg = _cfg(tmp_path, host="0.0.0.0", tls_cert=str(cert), tls_key=str(key)).validate()
+    assert cfg.tls and cfg.scheme == "https"
+
+
+def test_config_from_env_and_flags(tmp_path):
+    env = {"EQUITY_AGENT_SERVER_TOKEN": f"{TOKEN},{OTHER}", "EQUITY_AGENT_SERVER_PORT": "9001",
+           "EQUITY_AGENT_OUTPUT_DIR": str(tmp_path / "o"), "EQUITY_AGENT_CACHE_DIR": str(tmp_path / "c"),
+           "EQUITY_AGENT_SERVER_OFFLINE": "1", "EQUITY_AGENT_SERVER_RATE_LIMIT": "3",
+           "EQUITY_AGENT_SERVER_BEHIND_TLS_PROXY": "true", "EQUITY_AGENT_SERVER_HOST": "0.0.0.0",
+           "EQUITY_AGENT_SERVER_ALLOWED_HOSTS": "a.example, b.example"}
+    cfg = ServerConfig.from_env(env, port=None, host=None).validate()
+    assert (cfg.port, cfg.offline, cfg.rate_limit, cfg.behind_tls_proxy) == (9001, True, 3, True)
+    assert cfg.tokens == (TOKEN, OTHER) and cfg.allowed_hosts == ("a.example", "b.example")
+    assert cfg.output_dir == (tmp_path / "o").resolve() and cfg.output_dir.is_dir() and cfg.cache_dir.is_dir()
+    assert ServerConfig.from_env(env, port=9002).port == 9002  # a flag wins over the environment
+    with pytest.raises(ConfigError):
+        ServerConfig.from_env({**env, "EQUITY_AGENT_SERVER_PORT": "abc"})
+
+
+# --------------------------------------------------------------------------- #
+# ASGI bearer check and download route
+# --------------------------------------------------------------------------- #
+def _request(app, path, token=None, method="GET", scheme="Bearer"):
+    seen = {}
+
+    async def inner(scope, receive, send):
+        seen["token_id"] = scope.get(SCOPE_KEY)
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"inner"})
+
+    headers = [(b"authorization", f"{scheme} {token}".encode())] if token is not None else []
+    scope = {"type": "http", "method": method, "path": path, "headers": headers}
+    sent = []
+
+    async def send(msg):
+        sent.append(msg)
+
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    asyncio.run(app(inner)(scope, receive, send))
+    status = sent[0]["status"]
+    body = b"".join(m.get("body", b"") for m in sent[1:])
+    return status, dict(sent[0]["headers"]), body, seen
+
+
+@pytest.fixture()
+def out(tmp_path):
+    d = tmp_path / "out"
+    (d / "history").mkdir(parents=True)
+    (d / "TCS_summary.json").write_text('{"status": "ok"}')
+    (d / "TCS_Equity_Research_Report.pdf").write_bytes(b"%PDF-" + b"x" * 200_000)
+    (d / "TCS_private_notes.txt").write_text("not an output file")
+    (d / ".jobs").mkdir()
+    (d / ".jobs" / "abc.json").write_text("{}")
+    (tmp_path / "secret.txt").write_text("secret")
+    return d
+
+
+def test_every_request_needs_the_token(out):
+    app = lambda inner: BearerAuth(inner, TokenSet([TOKEN]), output_dir=out)  # noqa: E731
+    for path in ("/mcp", "/files/TCS/summary", "/", "/anything"):
+        for token, scheme in ((None, "Bearer"), ("wrong-token-0123456789", "Bearer"), (TOKEN, "Basic"), ("", "Bearer")):
+            status, headers, body, seen = _request(app, path, token, scheme=scheme)
+            assert status == 401 and seen == {}, (path, token)  # the wrapped app is never reached
+            assert headers[b"www-authenticate"].startswith(b"Bearer")
+            assert TOKEN.encode() not in body
+    status, _, body, seen = _request(app, "/mcp", TOKEN, method="POST")
+    assert (status, body) == (200, b"inner") and seen["token_id"] == token_id(TOKEN)
+
+
+def test_health_route_needs_no_token_and_says_nothing(out):
+    app = lambda inner: BearerAuth(inner, TokenSet([TOKEN]), output_dir=out)  # noqa: E731
+    status, _, body, seen = _request(app, "/healthz")
+    assert status == 200 and json.loads(body) == {"status": "ok"} and seen == {}
+
+
+def test_download_route_serves_only_output_files(out):
+    app = lambda inner: BearerAuth(inner, TokenSet([TOKEN]), output_dir=out)  # noqa: E731
+    status, headers, body, _ = _request(app, "/files/TCS/pdf", TOKEN)
+    assert status == 200 and body == (out / "TCS_Equity_Research_Report.pdf").read_bytes()
+    assert headers[b"content-type"] == b"application/pdf" and headers[b"content-length"] == str(len(body)).encode()
+    status, _, body, _ = _request(app, "/files/tcs/TCS_summary.json", TOKEN)  # by file name; ticker is normalised
+    assert status == 200 and json.loads(body) == {"status": "ok"}
+    status, headers, body, _ = _request(app, "/files/TCS/pdf", TOKEN, method="HEAD")
+    assert status == 200 and body == b"" and int(headers[b"content-length"]) > 200_000
+    for path in ("/files/TCS/TCS_private_notes.txt", "/files/TCS/../secret.txt", "/files/TCS/..%2Fsecret.txt",
+                 "/files/TCS/.jobs/abc.json", "/files/TCS/excel", "/files/TCS/", "/files/TCS", "/files/TCS/pdf/x",
+                 "/files/../TCS/pdf", "/files/..%2F/pdf", "/files/TCS//etc/passwd", "/files/NOPE/pdf"):
+        status, _, body, _ = _request(app, path, TOKEN)
+        assert status in (400, 404), path
+        assert b"secret" not in body and b"not an output file" not in body
+    assert _request(app, "/files/TCS/pdf", TOKEN, method="POST")[0] == 405
+    assert _request(app, "/files/TCS/pdf")[0] == 401

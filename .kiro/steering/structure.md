@@ -5,8 +5,10 @@ inclusion: always
 # Project structure
 
 ```
-generate_equity_report.py   CLI entry point (flags, exit codes)
+generate_equity_report.py   CLI entry point (thin script over equity_agent/cli.py)
+pyproject.toml              package metadata, console commands equity-agent and equity-agent-server
 equity_agent/
+  cli.py                    CLI: flags, exit codes, email, run digest
   screener_client.py        Screener.in fetch, parse, cache, rate limit
   financials.py             reported statements, tax, minority, exceptional items, validation
   quarterly.py              last 12 quarters, YTD, FY1 anchor
@@ -22,7 +24,7 @@ equity_agent/
   analyst_inputs.py         sourced overrides, validation
   narrative.py              narrative schema, tokens, citations, lint, framework completeness
   research_pack.py          research_pack.json for the host agent
-  history.py                output/history/<SYMBOL>.jsonl, change in estimates
+  history.py                output/history/<SYMBOL>.jsonl, change in estimates; run log (learnings.json)
   brand.py                  logo and brand colour (WCAG contrast)
   excel_writer.py           workbook sheets and live formulas
   dashboard.py              Dashboard and Dashboard_Calc sheets
@@ -30,6 +32,7 @@ equity_agent/
   pdf_report.py             thin wrapper: write_pdf(path, res)
   pipeline.py               orchestrates draft and render runs
   report/                   PDF package: styles, layout, charts, metrics, builder, sections/
+  server/                   tool server (MCP over HTTP): security, config, jobs, service, http, app
 config/market.json          market inputs with sources and as-of date
 scripts/                    capture_fixture, snapshot_results, baseline_report
 tests/                      offline tests; fixtures/screener/<SYMBOL>/, fixtures/agent/

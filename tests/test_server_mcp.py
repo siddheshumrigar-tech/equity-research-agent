@@ -1,0 +1,180 @@
+"""The thin MCP layer, over real HTTP: a uvicorn server on a loopback port and the SDK's streamable-HTTP client.
+Covers the bearer check on the MCP endpoint, the six registered tools and a full two-step report made only through
+tool calls. Needs the optional ``mcp`` package (requirements.txt installs it; the engine does not need it)."""
+import asyncio
+import base64
+import json
+import socket
+import threading
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("mcp", reason="the optional 'mcp' package (tool server) is not installed")
+
+from equity_agent.server.app import build_app, main  # noqa: E402
+from equity_agent.server.config import ServerConfig  # noqa: E402
+
+pytestmark = pytest.mark.filterwarnings("ignore:Use `streamable_http_client` instead:DeprecationWarning")
+
+ROOT = Path(__file__).resolve().parents[1]
+FIXTURES = ROOT / "tests" / "fixtures" / "screener"
+AGENT = ROOT / "tests" / "fixtures" / "agent"
+TOKEN = "test-token-0123456789abcdef"
+TOOLS = {"start_draft", "start_render", "job_status", "get_research_pack", "validate_inputs",
+         "get_summary_and_files"}
+
+
+@pytest.fixture(scope="module")
+def server(tmp_path_factory):
+    import uvicorn
+
+    cfg = ServerConfig(tokens=(TOKEN,), output_dir=tmp_path_factory.mktemp("server_mcp") / "out", cache_dir=FIXTURES,
+                       offline=True, rate_limit=100).validate()
+    app, service = build_app(cfg)
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    srv = uvicorn.Server(uvicorn.Config(app, log_level="warning", access_log=False))
+    thread = threading.Thread(target=lambda: srv.run(sockets=[sock]), daemon=True)
+    thread.start()
+    end = time.time() + 20
+    while not srv.started and time.time() < end:
+        time.sleep(0.02)
+    assert srv.started
+    yield f"http://127.0.0.1:{port}", service
+    srv.should_exit = True
+    thread.join(20)
+    service.jobs.shutdown()
+
+
+def _http(url, token=None, method="GET", body=None):
+    req = urllib.request.Request(url, method=method, data=body)
+    req.add_header("Accept", "application/json, text/event-stream")
+    req.add_header("Content-Type", "application/json")
+    if token:
+        req.add_header("Authorization", f"Bearer {token}")
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            return resp.status, resp.read()
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.read()
+
+
+def _session(base, fn, token=TOKEN):
+    from mcp import ClientSession
+    from mcp.client.streamable_http import streamablehttp_client
+
+    async def go():
+        async with streamablehttp_client(f"{base}/mcp", headers={"Authorization": f"Bearer {token}"}) as (r, w, _):
+            async with ClientSession(r, w) as session:
+                await session.initialize()
+                return await fn(session)
+
+    return asyncio.run(go())
+
+
+async def _call(session, name, **args):
+    result = await session.call_tool(name, args)
+    assert not result.isError, result.content
+    return json.loads(result.content[0].text)
+
+
+def test_mcp_endpoint_refuses_requests_without_the_token(server):
+    base, _ = server
+    init = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                       "params": {"protocolVersion": "2025-03-26", "capabilities": {},
+                                  "clientInfo": {"name": "t", "version": "0"}}}).encode()
+    for token in (None, "wrong-token-0123456789abcdef"):
+        status, body = _http(f"{base}/mcp", token, "POST", init)
+        assert status == 401 and b"unauthorized" in body
+        assert _http(f"{base}/files/TATATECH/pdf", token)[0] == 401
+    status, body = _http(f"{base}/mcp", TOKEN, "POST", init)
+    assert status == 200 and b"equity-research-agent" in body
+    assert _http(f"{base}/healthz") == (200, b'{"status": "ok"}')
+
+
+def test_six_tools_are_listed(server):
+    base, _ = server
+
+    async def fn(session):
+        return await session.list_tools()
+
+    tools = {t.name: t for t in _session(base, fn).tools}
+    assert set(tools) == TOOLS
+    for tool in tools.values():
+        assert tool.description and "ctx" not in tool.inputSchema.get("properties", {})
+    assert set(tools["start_draft"].inputSchema["properties"]) == {"ticker", "refresh"}
+    assert set(tools["start_render"].inputSchema["properties"]) == {"ticker", "narrative", "analyst_inputs"}
+    assert tools["start_render"].inputSchema["required"] == ["ticker", "narrative"]
+
+
+def test_two_step_report_through_tool_calls_only(server):
+    base, service = server
+    narrative = (AGENT / "TATATECH_narrative.json").read_text(encoding="utf-8")
+    analyst = json.loads((AGENT / "TATATECH_analyst_inputs.json").read_text(encoding="utf-8"))
+
+    async def poll(session, job_id):
+        for _ in range(3000):
+            job = (await _call(session, "job_status", job_id=job_id))["job"]
+            if job["status"] in ("done", "failed"):
+                return job
+            await asyncio.sleep(0.1)
+        raise AssertionError("job did not finish")
+
+    async def fn(session):
+        out = {}
+        started = await _call(session, "start_draft", ticker="tatatech")
+        assert started["ok"] and started["started"] and started["job"]["status"] in ("queued", "running")
+        out["dup"] = await _call(session, "start_draft", ticker="TATATECH")
+        out["draft"] = await poll(session, started["job"]["job_id"])
+        out["pack"] = await _call(session, "get_research_pack", job_id=started["job"]["job_id"])
+        broken = json.loads(narrative)
+        broken["headline"] = ""
+        out["invalid"] = await _call(session, "validate_inputs", ticker="TATATECH", narrative=broken,
+                                     analyst_inputs=analyst)
+        out["valid"] = await _call(session, "validate_inputs", ticker="TATATECH", narrative=narrative,
+                                   analyst_inputs=analyst)  # a JSON string and an object both work
+        render = await _call(session, "start_render", ticker="TATATECH", narrative=narrative,
+                             analyst_inputs=analyst)
+        out["render"] = await poll(session, render["job"]["job_id"])
+        out["result"] = await _call(session, "get_summary_and_files", job_id=render["job"]["job_id"],
+                                    include_content=["pdf"])
+        out["bad_ticker"] = await _call(session, "start_draft", ticker="../../etc/passwd")
+        out["bank"] = await poll(session, (await _call(session, "start_draft", ticker="HDFCBANK"))["job"]["job_id"])
+        return out, started["job"]["job_id"]
+
+    out, draft_id = _session(base, fn)
+    assert out["dup"]["started"] is False and out["dup"]["job"]["job_id"] == draft_id
+    assert out["draft"]["status"] == "done" and out["draft"]["exit_code"] == 0
+    assert out["pack"]["ok"] and "flags_to_answer" in out["pack"]["research_pack"]
+    assert out["invalid"]["valid"] is False and "headline is required" in out["invalid"]["narrative"]["errors"][0]
+    assert out["valid"]["valid"] is True
+    assert out["render"]["status"] == "done" and out["render"]["report_stage"] == "final"
+    result = out["result"]
+    assert result["summary"]["report_stage"] == "final" and result["summary"]["status"] == "ok"
+    pdf = base64.b64decode(result["contents"][0]["content_base64"])
+    assert pdf.startswith(b"%PDF") and len(pdf) == {f["key"]: f for f in result["files"]}["pdf"]["bytes"]
+    assert out["bad_ticker"] == {"ok": False, "error": out["bad_ticker"]["error"]}
+    assert out["bad_ticker"]["error"]["code"] == "invalid_ticker"
+    assert out["bank"]["status"] == "failed" and out["bank"]["exit_code"] == 3
+    # the same file over the authenticated download route
+    status, body = _http(f"{base}/files/TATATECH/pdf", TOKEN)
+    assert status == 200 and body == pdf
+    # the token that made the calls is what the rate limit counted
+    assert {j.token_id for j in service.jobs.jobs()} == {"tok-" + __import__("hashlib").sha256(TOKEN.encode()).hexdigest()[:12]}
+
+
+def test_server_command_refuses_to_start_without_token_or_tls(monkeypatch, capsys, tmp_path):
+    for var in ("EQUITY_AGENT_SERVER_TOKEN", "EQUITY_AGENT_SERVER_HOST", "EQUITY_AGENT_SERVER_BEHIND_TLS_PROXY",
+                "EQUITY_AGENT_SERVER_TLS_CERT", "EQUITY_AGENT_SERVER_TLS_KEY"):
+        monkeypatch.delenv(var, raising=False)
+    args = ["--output-dir", str(tmp_path / "o"), "--cache-dir", str(tmp_path / "c")]
+    assert main(args) == 2
+    assert "EQUITY_AGENT_SERVER_TOKEN" in capsys.readouterr().err
+    monkeypatch.setenv("EQUITY_AGENT_SERVER_TOKEN", TOKEN)
+    assert main(args + ["--host", "0.0.0.0"]) == 2
+    assert "plain HTTP" in capsys.readouterr().err

@@ -1,0 +1,56 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "equity-research-agent"
+dynamic = ["version"]
+description = "Turns an Indian NSE ticker into an Excel valuation model and a PDF research report from Screener.in and yfinance data. No LLM calls: a host AI agent writes the narrative."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+keywords = ["equity research", "valuation", "DCF", "NSE", "India", "MCP"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "License :: OSI Approved :: MIT License",
+    "Intended Audience :: Education",
+    "Topic :: Office/Business :: Financial :: Investment",
+]
+# Mirrors requirements.txt (tests/test_packaging.py checks the two stay in step). requirements.txt additionally
+# installs the test and tool-server extras, because CI and the Docker image install from it.
+dependencies = [
+    "openpyxl>=3.1.2,<4",
+    "reportlab>=4.0.0,<6",
+    "matplotlib>=3.8.0,<4",
+    "numpy>=1.24.0,<3",
+    "yfinance>=0.2.40,<2",
+    "requests>=2.31.0,<3",
+    "beautifulsoup4>=4.12.0,<5",
+    "Pillow>=10.0.0,<14",
+    "pypdf>=3.17.0,<8",
+    "formulas>=1.2.8,<2",
+]
+
+[project.optional-dependencies]
+# The tool server (equity-agent-server): MCP over streamable HTTP. The engine and the CLI do not need it.
+server = ["mcp>=1.25,<2"]
+test = ["pytest>=8.0.0,<10", "mcp>=1.25,<2"]
+
+[project.scripts]
+equity-agent = "equity_agent.cli:run"
+equity-agent-server = "equity_agent.server.app:run"
+
+[project.urls]
+Homepage = "https://github.com/siddheshumrigar-tech/equity-research-agent"
+
+[tool.setuptools.dynamic]
+version = { attr = "equity_agent.__version__" }
+
+[tool.setuptools.packages.find]
+include = ["equity_agent*"]
+
+[tool.setuptools.data-files]
+"share/equity-agent/config" = ["config/market.json"]

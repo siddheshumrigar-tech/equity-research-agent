@@ -133,7 +133,34 @@ Read `output/<SYMBOL>_summary.json`:
 | 6 | narrative.json / analyst_inputs.json invalid or missing | Fix the listed errors and run `--render` again |
 | 1 | Unexpected error | Report the traceback |
 
-## 6. Method in one paragraph
+## 7. Tool server (when you cannot run the CLI)
+
+If you reach this project through its MCP tool server (`equity-agent-server`, see README "Tool server") instead of
+a shell, the same two steps are tool calls. The contract above is unchanged: the same research pack, the same
+`narrative.json` and `analyst_inputs.json` schemas and rules, the same exit codes. You pass the two files as
+**content** (a JSON object or a JSON string), never as paths.
+
+| Step | Tool call | Notes |
+|---|---|---|
+| 1 | `start_draft(ticker)` | Returns `job.job_id` at once. `started: false` means an existing job was returned (already running, or a draft from the last 24 hours); pass `refresh=true` for new data |
+| | `job_status(job_id)` | Poll every few seconds until `status` is `done` or `failed`. A draft can take minutes |
+| 2 | `get_research_pack(ticker)` | The research pack (section 3 above) |
+| | `validate_inputs(ticker, narrative, analyst_inputs)` | Every error and lint without rendering, in about a second. Repeat until `valid` is true. Each entry in `narrative.errors` / `analyst_inputs.errors` would stop the render with exit code 6 |
+| 3 | `start_render(ticker, narrative, analyst_inputs)` | Returns a job id; poll `job_status`. The render uses exactly what you pass: leave `analyst_inputs` out and none are applied |
+| 4 | `get_summary_and_files(ticker)` | `summary` is `summary.json` (section 5). `files` lists the outputs; pass `include_content=["pdf", "excel"]` for base64 content, or download `GET /files/<TICKER>/<key>` with the same bearer token |
+
+Rules for the server:
+
+* Every tool result has `ok`. On `ok: false` read `error.code` and `error.message`; do not retry blindly.
+  `rate_limited` means wait (the message says how long); `invalid_ticker` means ask the user for the NSE symbol.
+* A failed job has `exit_code` and `error` (`code`, `type`, `message`). Use the exit-code table in section 5.
+  `interrupted: true` means the server restarted: start the job again.
+* One job per ticker at a time. If `start_render` returns `started: false`, your render was **not** started; wait
+  for the job it returned and call `start_render` again.
+* Send `Authorization: Bearer <token>` on every request. Never put the token in a narrative, a file or a reply.
+* Pass `summary.warnings`, `flags`, `high_flags_unanswered` and `narrative_lint` on to the user, as with the CLI.
+
+## 8. Method in one paragraph
 
 FY1 comes from the reported quarters (year to date + last year's remaining quarters at the
 YTD growth); years 2-5 glide to long-run growth and margin anchors (company history and

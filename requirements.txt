@@ -11,3 +11,7 @@ Pillow>=10.0.0,<14
 pypdf>=3.17.0,<8
 pytest>=8.0.0,<10
 formulas>=1.2.8,<2
+# Tool server (equity-agent-server). The engine and the CLI run without it: for an engine-only install use
+# `pip install .` (pyproject.toml), which leaves it to the optional extra `.[server]`. It is listed here because
+# CI and the Docker image install from this file and both need it (server tests, server entry point).
+mcp>=1.25,<2

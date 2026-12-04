@@ -1,0 +1,3 @@
+# Only what the tool server adds on top of the engine (same as the `server` extra in pyproject.toml).
+# requirements.txt already includes it; use this file to add the server to an engine-only install.
+mcp>=1.25,<2
