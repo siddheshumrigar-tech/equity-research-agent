@@ -22,6 +22,11 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY . .
 # Installs the console commands `equity-agent` and `equity-agent-server` (editable: the code stays in /app, so
 # output/, cache/ and config/market.json are found exactly as when running the script).
-RUN pip install --no-cache-dir --no-deps -e .
+RUN pip install --no-cache-dir --no-deps -e . \
+    && useradd -r -m -d /home/app -s /usr/sbin/nologin app \
+    && mkdir -p /app/output /app/cache /home/app \
+    && chown -R app:app /app/output /app/cache /home/app
+ENV HOME=/home/app
+USER app
 EXPOSE 8765
 ENTRYPOINT ["python", "generate_equity_report.py"]
