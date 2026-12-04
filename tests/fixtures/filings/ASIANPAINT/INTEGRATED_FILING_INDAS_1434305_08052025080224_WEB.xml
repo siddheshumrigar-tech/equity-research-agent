@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?><!--IFFIndAs--><xbrli:xbrl xmlns:xbrli="http://www.xbrl.org/2003/instance" xmlns:in-capmkt="http://www.sebi.gov.in/xbrl/2025-01-31/in-capmkt" xmlns:in-capmkt-ent="http://www.sebi.gov.in/xbrl/IntegratedFinance_IndAS/2025-01-31/in-capmkt/in-capmkt-ent" xmlns:in-capmkt-roles="http://www.sebi.gov.in/xbrl/IntegratedFinance_IndAS/2025-01-31/in-capmkt-roles" xmlns:in-capmkt-types="http://www.sebi.gov.in/xbrl/2025-01-31/in-capmkt-types" xmlns:iso4217="http://www.xbrl.org/2003/iso4217" xmlns:link="http://www.xbrl.org/2003/linkbase" xmlns:negated="http://www.xbrl.org/2009/role/negated" xmlns:net="http://www.xbrl.org/2009/role/net" xmlns:nonnum="http://www.xbrl.org/dtr/type/non-numeric" xmlns:num="http://www.xbrl.org/dtr/type/numeric" xmlns:xbrldi="http://xbrl.org/2006/xbrldi" xmlns:xbrldt="http://xbrl.org/2005/xbrldt" xmlns:xl="http://www.xbrl.org/2003/XLink" xmlns:xlink="http://www.w3.org/1999/xlink">
+<!-- Trimmed test sample (scripts/trim_filing_sample.py): general information, revenue from operations and the segment table only. Values unchanged. -->
+<link:schemaRef xlink:href="in-capmkt-ent-2025-01-31.xsd" xlink:type="simple"/>
+<xbrli:context id="OneD"><xbrli:entity><xbrli:identifier scheme="http://www.bseindia.com/in-capmkt/ScripCode">500820</xbrli:identifier></xbrli:entity><xbrli:period><xbrli:startDate>2025-01-01</xbrli:startDate><xbrli:endDate>2025-03-31</xbrli:endDate></xbrli:period></xbrli:context>
+<xbrli:context id="FourD"><xbrli:entity><xbrli:identifier scheme="http://www.bseindia.com/in-capmkt/ScripCode">500820</xbrli:identifier></xbrli:entity><xbrli:period><xbrli:startDate>2024-04-01</xbrli:startDate><xbrli:endDate>2025-03-31</xbrli:endDate></xbrli:period></xbrli:context>
+<xbrli:unit id="INR"><xbrli:measure>iso4217:INR</xbrli:measure></xbrli:unit>
+<in-capmkt:ScripCode contextRef="OneD">500820</in-capmkt:ScripCode>
+<in-capmkt:Symbol contextRef="OneD">ASIANPAINT</in-capmkt:Symbol>
+<in-capmkt:ISIN contextRef="OneD">INE021A01026</in-capmkt:ISIN>
+<in-capmkt:NameOfTheCompany contextRef="OneD">Asian Paints Limited</in-capmkt:NameOfTheCompany>
+<in-capmkt:DateOfStartOfFinancialYear contextRef="OneD">2024-04-01</in-capmkt:DateOfStartOfFinancialYear>
+<in-capmkt:DateOfEndOfFinancialYear contextRef="OneD">2025-03-31</in-capmkt:DateOfEndOfFinancialYear>
+<in-capmkt:DateOfBoardMeetingWhenFinancialResultsWereApproved contextRef="OneD">2025-05-08</in-capmkt:DateOfBoardMeetingWhenFinancialResultsWereApproved>
+<in-capmkt:LevelOfRounding contextRef="OneD">Crores</in-capmkt:LevelOfRounding>
+<in-capmkt:TypeOfReportingPeriod contextRef="OneD">Quarterly</in-capmkt:TypeOfReportingPeriod>
+<in-capmkt:ReportingQuarter contextRef="OneD">Fourth quarter</in-capmkt:ReportingQuarter>
+<in-capmkt:IsCompanyReportingMultisegmentOrSingleSegment contextRef="OneD">Single segment</in-capmkt:IsCompanyReportingMultisegmentOrSingleSegment>
+<in-capmkt:DescriptionOfSingleSegment contextRef="OneD">Paints and Home Décor</in-capmkt:DescriptionOfSingleSegment>
+<in-capmkt:DateOfStartOfReportingPeriod contextRef="OneD">2025-01-01</in-capmkt:DateOfStartOfReportingPeriod>
+<in-capmkt:DateOfEndOfReportingPeriod contextRef="OneD">2025-03-31</in-capmkt:DateOfEndOfReportingPeriod>
+<in-capmkt:WhetherResultsAreAuditedOrUnaudited contextRef="OneD">Audited</in-capmkt:WhetherResultsAreAuditedOrUnaudited>
+<in-capmkt:NatureOfReportStandaloneConsolidated contextRef="OneD">Consolidated</in-capmkt:NatureOfReportStandaloneConsolidated>
+<in-capmkt:RevenueFromOperations contextRef="OneD" decimals="-5" unitRef="INR">83589100000</in-capmkt:RevenueFromOperations>
+<in-capmkt:DateOfStartOfReportingPeriod contextRef="FourD">2024-04-01</in-capmkt:DateOfStartOfReportingPeriod>
+<in-capmkt:DateOfEndOfReportingPeriod contextRef="FourD">2025-03-31</in-capmkt:DateOfEndOfReportingPeriod>
+<in-capmkt:WhetherResultsAreAuditedOrUnaudited contextRef="FourD">Audited</in-capmkt:WhetherResultsAreAuditedOrUnaudited>
+<in-capmkt:NatureOfReportStandaloneConsolidated contextRef="FourD">Consolidated</in-capmkt:NatureOfReportStandaloneConsolidated>
+<in-capmkt:RevenueFromOperations contextRef="FourD" decimals="-5" unitRef="INR">339056200000</in-capmkt:RevenueFromOperations>
+</xbrli:xbrl>

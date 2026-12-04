@@ -443,6 +443,9 @@ def validate_analyst_inputs(data: dict, symbol: Optional[str] = None) -> List[st
     errs: List[str] = []
     if not isinstance(data, dict):
         return ["analyst_inputs must be a JSON object."]
+    if any(k in data for k in ("draft", "_draft")):  # draft_inputs.DRAFT_KEYS: a draft never changes the model
+        return ["analyst_inputs is still a draft (it carries 'draft' / '_draft'). Complete it, check every "
+                "figure and source, then delete both keys to confirm it."]
     if symbol and str(data.get("symbol", "")).upper() != symbol.upper():
         errs.append(f"analyst_inputs.symbol '{data.get('symbol')}' does not match '{symbol}'.")
     if data.get("guidance"):
@@ -564,6 +567,9 @@ def load_analyst_inputs(path, symbol: Optional[str] = None) -> Optional[AnalystI
     p = Path(path)
     if not p.exists():
         return None
+    if p.name.lower().endswith(".draft.json"):
+        raise InputValidationError(f"{p.name} is a draft and is never read as analyst inputs. Complete it and "
+                                   f"save it as {p.name[:-len('.draft.json')]}.json.")
     try:
         data = json.loads(p.read_text(encoding="utf-8"))
     except ValueError as exc:

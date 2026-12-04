@@ -8,6 +8,8 @@ Writes to ./output:
     {SYMBOL}_Equity_Research_Report.pdf
     {SYMBOL}_summary.json              machine-readable result for the calling agent
     {SYMBOL}_research_pack.json        numbers, flags and schemas for the host agent's narrative
+    {SYMBOL}_analyst_inputs.draft.json only when results filings were supplied (--fetch-filing): segment history
+                                       pre-filled with sources, forecasts empty; never read by the engine
 
 Two-step agent workflow: run once (draft), write {SYMBOL}_narrative.json (and optionally
 {SYMBOL}_analyst_inputs.json) from the research pack, then run again with --render.
@@ -93,6 +95,10 @@ def main(argv=None) -> int:
                          "<SYMBOL>_analyst_inputs.json (optional) from the output folder")
     ap.add_argument("--narrative", help="Path to narrative.json (default: <output-dir>/<SYMBOL>_narrative.json)")
     ap.add_argument("--analyst-inputs", help="Path to analyst_inputs.json (default: <output-dir>/<SYMBOL>_analyst_inputs.json)")
+    ap.add_argument("--fetch-filing", action="append", default=[], metavar="URL_OR_FILE",
+                    help="Add a results filing (XBRL .xml) to <cache-dir>/<SYMBOL>/filings/: an https URL on the "
+                         "exchange archive hosts is downloaded, a local file is copied. Repeatable. Its segment "
+                         "table pre-fills <SYMBOL>_analyst_inputs.draft.json; it does not change the model")
     args = ap.parse_args(argv)
 
     out = Path(args.output_dir)
@@ -103,6 +109,21 @@ def main(argv=None) -> int:
             symbol = symbol[: -len(suffix)]
     ai_path = Path(args.analyst_inputs) if args.analyst_inputs else out / f"{symbol}_analyst_inputs.json"
     try:
+        if args.fetch_filing:
+            from .errors import NetworkError
+            from .filings import FilingStore
+
+            store = FilingStore.in_cache(args.cache_dir, symbol)
+            for item in args.fetch_filing:
+                if args.offline and str(item).lower().startswith("http"):
+                    raise NetworkError(f"--offline: {item} not downloaded; pass a local file instead.")
+                filing = store.add(item)
+                print(f"Filing added: {filing.file} ({'consolidated' if filing.consolidated else 'standalone'}, "
+                      f"{len(filing.periods)} period(s))", file=sys.stderr)
+                if str(item).lower().startswith("http") and item != args.fetch_filing[-1]:
+                    import time
+
+                    time.sleep(1.0)  # one request per second to the archive host
         res = analyse(symbol, cache_dir=args.cache_dir, offline=args.offline, refresh=args.refresh and not args.render,
                       analyst_inputs_path=ai_path if ai_path.exists() else None, frozen_cache=args.render)
         if args.render:
@@ -154,6 +175,8 @@ def _digest(res) -> str:
         f"JSON:  {res.summary_path}",
         f"Pack:  {res.pack_path}",
     ]
+    if getattr(res, "draft_path", None):
+        lines.append(f"Draft: {res.draft_path} (analyst inputs pre-filled from filings; not read until confirmed)")
     hi = [fl for fl in res.flags if fl.severity == "high"]
     if hi:
         lines.append("High-severity model and company flags (answer in narrative.json flag_responses):")

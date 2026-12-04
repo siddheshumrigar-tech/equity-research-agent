@@ -114,6 +114,7 @@ class RawCompany:
     schedules: Dict[str, Dict[str, Dict[str, ScheduleItem]]]  # section -> parent -> item -> data
     source_url: str
     fetched_at: str
+    documents: List[dict] = field(default_factory=list)  # documents.parse_documents: primary-source links
 
     def schedule(self, section: str, parent: str) -> Dict[str, ScheduleItem]:
         return self.schedules.get(section, {}).get(parent, {})
@@ -208,7 +209,10 @@ def parse_company_page(html: str, symbol: str = "") -> dict:
             t = _parse_table(node)
             if t is not None:
                 tables[sec] = t
+    from .documents import parse_documents
+
     return {
+        "documents": parse_documents(soup),
         "name": name,
         "company_id": company_id,
         "warehouse_id": wh["data-warehouse-id"] if wh else None,
@@ -492,6 +496,7 @@ class ScreenerClient:
             schedules=schedules,
             source_url=f"{BASE_URL}/company/{symbol}/" + ("consolidated/" if consolidated else ""),
             fetched_at=fetched,
+            documents=parsed.get("documents", []),
         )
 
 

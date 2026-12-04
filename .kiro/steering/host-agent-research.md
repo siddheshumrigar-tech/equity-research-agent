@@ -12,7 +12,9 @@ the render.
 1. Read `output/<SYMBOL>_research_pack.json` first: `flags_to_answer`, `tokens`, `drivers`, `narrative_schema`,
    `analyst_inputs_schema`, `revenue_build.detected_template` and `required_kpis`.
 2. Research primary sources first: annual report, earnings-call transcripts, investor presentations, exchange
-   filings. Then industry and news sources.
+   filings (the pack's `documents.items` lists the links). Then industry and news sources. If the pack says
+   `analyst_inputs_draft.written`, complete `<SYMBOL>_analyst_inputs.draft.json` and save it without the `draft`
+   and `_draft` keys as `<SYMBOL>_analyst_inputs.json`; the draft itself is never read (see `AGENT.md` 3b).
 3. Be specific to the company. Generic sector statements alone are not acceptable.
 4. Cite every fact with `[n]` matching `sources[].id`. Each source has type, title, url or document, and date.
 5. Never type model numbers. Use tokens such as `{{target_price}}`, `{{wacc}}`, `{{revenue_latest}}`.

@@ -46,6 +46,9 @@ MIN_HISTORY = 3
 BASE_YEAR_TOLERANCE = 0.02
 FY1_LINT = 0.03
 EBITDA_LINT = 0.05  # segment EBITDA vs reported EBITDA in the base year (a note, not a block)
+# Reconciliation lints on the history the host agent supplied (notes, never a block; no number changes):
+HISTORY_KPI_LINT = 0.02  # growth implied by a segment's historical KPIs vs its reported revenue growth (points)
+FX_REVENUE_LINT = 0.02  # US$ revenue x USD/INR vs rupee revenue in the base year (share of rupee revenue)
 FALLBACK_WARNING = "Revenue build not provided; top-down growth used"
 _FY = re.compile(r"^FY(\d{2})E?$", re.I)
 
@@ -96,6 +99,10 @@ class Template:
     company_kpis: Tuple[KPI, ...] = ()  # one set for the company (``revenue_build.company_kpis``)
     cross_check: Optional[CrossCheck] = None
     margin_kpi: Optional[str] = None  # segment EBITDA margin KPI: the build also sets the EBITDA margin
+    # segment revenue (Rs Cr) implied by one year's KPI values in another currency (IT services: US$ revenue x
+    # USD/INR); compared with revenue_cr in the base year, a lint above FX_REVENUE_LINT
+    fx_revenue: Optional[Callable[[Vals], float]] = None
+    fx_text: str = ""
     allows_other: bool = True  # segments of kind "other" allowed
 
     @property
@@ -140,6 +147,8 @@ REGISTRY: Dict[str, Template] = {
                                    "-1"),
         formula_text="US$ revenue = last year x (1 + cc growth + cross-currency); revenue growth = (US$ revenue x "
                      "USD/INR) / last year's - 1",
+        fx_revenue=lambda k: k["usd_revenue_mn"] * k["usdinr"] / 10,  # US$ mn x Rs per US$ = Rs mn = Rs Cr x 10
+        fx_text="US$ revenue x average USD/INR",
         cross_check=CrossCheck(
             "Headcount x revenue per employee (₹ Cr)",
             implied=lambda k: k["headcount"] * k["revenue_per_employee_lakh"] / 100,
@@ -558,6 +567,8 @@ def build_revenue(fin, raw: Optional[dict], labels: List[str], fy1_anchor=None, 
             rb.lint.append(f"Revenue build cross-check: {xc.label.split(' (')[0].lower()} differs from build revenue "
                            f"by more than {xc.tolerance:.0%} ({', '.join(off)}); the build is used.")
 
+    rb.lint += reconciliation_lints(rb)
+
     if fy1_anchor is not None:
         rb.fy1_quarters = float(fy1_anchor.sales)
         d = rb.fy1_vs_quarters
@@ -567,6 +578,79 @@ def build_revenue(fin, raw: Optional[dict], labels: List[str], fy1_anchor=None, 
                            f"({rb.fy1_quarters:,.0f} Cr); the build is used.")
     rb.warnings = list(rb.lint)
     return rb
+
+
+def _hist_vals(sb: Optional[SegmentBuild], year: int) -> Vals:
+    """One reported year's KPI values (KPIs without a value for the year are left out)."""
+    if sb is None:
+        return {}
+    return {k: h[year] for k, h in sb.history.items() if year in h}
+
+
+def reconciliation_lints(rb: RevenueBuild) -> List[str]:
+    """Two checks of the supplied history against itself. Lint only: they never block a render or change a number.
+
+    1. Historical KPIs vs segment revenue: for every pair of consecutive reported years the segment's growth rule
+       is run on the historical KPI values and compared with the growth of its reported revenue. A gap above
+       ``HISTORY_KPI_LINT`` means the KPIs do not describe the revenue they are meant to forecast (a volume series
+       for a different perimeter, a mix-up of units, a typing error).
+    2. Currency (templates with ``fx_revenue``, i.e. IT services): US$ revenue x average USD/INR in the base year
+       against rupee revenue, per segment and in total. A gap above ``FX_REVENUE_LINT`` usually means the US$
+       series and the rupee series come from different perimeters or the rate is not the year's average.
+    """
+    if not rb.provided:
+        return []
+    out: List[str] = []
+    tpl = rb.tpl
+    fy = lambda y: f"FY{y % 100:02d}"  # noqa: E731
+
+    gaps: List[str] = []
+    for s in rb.segments:
+        st = tpl.segment(s.kind)
+        rev = s.history.get("revenue_cr", {})
+        for y in sorted(rev):
+            if y - 1 not in rev or not rev[y - 1]:
+                continue
+            cur = {**_hist_vals(rb.company, y), **_hist_vals(s, y)}
+            last = {**_hist_vals(rb.company, y - 1), **_hist_vals(s, y - 1)}
+            try:
+                implied = st.growth(cur, last)
+            except (KeyError, ZeroDivisionError):
+                continue  # a KPI without a value in one of the two years: nothing to compare
+            actual = rev[y] / rev[y - 1] - 1
+            if abs(implied - actual) > HISTORY_KPI_LINT:
+                gaps.append(f"{s.name} {fy(y)} KPIs {implied:+.1%} vs revenue {actual:+.1%}")
+    if gaps:
+        out.append(f"Revenue build history: growth implied by the historical KPIs differs from reported segment "
+                   f"revenue growth by more than {HISTORY_KPI_LINT:.0%} ({'; '.join(gaps)}). Check the KPI series "
+                   "and its perimeter; the build is used as supplied.")
+
+    if tpl.fx_revenue is not None and rb.base_year is not None:
+        y = rb.base_year
+        off: List[str] = []
+        tot_fx = tot_inr = 0.0
+        complete = True
+        for s in rb.segments:
+            if s.kind == "other":
+                complete = False  # no US$ series for this segment: the total cannot be compared
+                continue
+            try:
+                fx = tpl.fx_revenue({**_hist_vals(rb.company, y), **_hist_vals(s, y)})
+                inr = s.history["revenue_cr"][y]
+            except KeyError:
+                complete = False
+                continue
+            tot_fx += fx
+            tot_inr += inr
+            if inr and abs(fx / inr - 1) > FX_REVENUE_LINT:
+                off.append(f"{s.name} {fx:,.0f} vs {inr:,.0f} Cr ({fx / inr - 1:+.1%})")
+        total_gap = tot_fx / tot_inr - 1 if tot_inr else None
+        if off or (complete and total_gap is not None and abs(total_gap) > FX_REVENUE_LINT):
+            detail = "; ".join(off) if off else f"total {tot_fx:,.0f} vs {tot_inr:,.0f} Cr ({total_gap:+.1%})"
+            out.append(f"Revenue build currency check: {tpl.fx_text} in {fy(y)} differs from rupee revenue by more "
+                       f"than {FX_REVENUE_LINT:.0%} ({detail}). Check that both series cover the same business and "
+                       "that USD/INR is the year's average; the build is used as supplied.")
+    return out
 
 
 def link_sotp(rb: RevenueBuild, analyst) -> None:

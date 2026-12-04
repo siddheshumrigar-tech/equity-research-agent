@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?><!--IFIndAs V2.0 (06-02-2026)--><xbrli:xbrl xmlns:xbrli="http://www.xbrl.org/2003/instance" xmlns:in-capmkt="http://www.sebi.gov.in/xbrl/2026-01-31/in-capmkt" xmlns:in-capmkt-ent="http://www.sebi.gov.in/xbrl/IntegratedFinance_IndAS/2026-01-31/in-capmkt/in-capmkt-ent" xmlns:in-capmkt-roles="http://www.sebi.gov.in/xbrl/IntegratedFinance_IndAS/2026-01-31/in-capmkt-roles" xmlns:in-capmkt-types="http://www.sebi.gov.in/xbrl/2026-01-31/in-capmkt-types" xmlns:iso4217="http://www.xbrl.org/2003/iso4217" xmlns:link="http://www.xbrl.org/2003/linkbase" xmlns:negated="http://www.xbrl.org/2009/role/negated" xmlns:net="http://www.xbrl.org/2009/role/net" xmlns:nonnum="http://www.xbrl.org/dtr/type/non-numeric" xmlns:num="http://www.xbrl.org/dtr/type/numeric" xmlns:xbrldi="http://xbrl.org/2006/xbrldi" xmlns:xbrldt="http://xbrl.org/2005/xbrldt" xmlns:xl="http://www.xbrl.org/2003/XLink" xmlns:xlink="http://www.w3.org/1999/xlink">
+<!-- Trimmed test sample (scripts/trim_filing_sample.py): general information, revenue from operations and the segment table only. Values unchanged. -->
+<link:schemaRef xlink:href="in-capmkt-ent-2026-01-31.xsd" xlink:type="simple"/>
+<xbrli:context id="OneD"><xbrli:entity><xbrli:identifier scheme="http://www.sebi.gov.in/in-capmkt/ScripCode">544028</xbrli:identifier></xbrli:entity><xbrli:period><xbrli:startDate>2026-01-01</xbrli:startDate><xbrli:endDate>2026-03-31</xbrli:endDate></xbrli:period></xbrli:context>
+<xbrli:context id="OneI"><xbrli:entity><xbrli:identifier scheme="http://www.sebi.gov.in/in-capmkt/ScripCode">544028</xbrli:identifier></xbrli:entity><xbrli:period><xbrli:instant>2026-03-31</xbrli:instant></xbrli:period></xbrli:context>
+<xbrli:context id="FourD"><xbrli:entity><xbrli:identifier scheme="http://www.sebi.gov.in/in-capmkt/ScripCode">544028</xbrli:identifier></xbrli:entity><xbrli:period><xbrli:startDate>2025-04-01</xbrli:startDate><xbrli:endDate>2026-03-31</xbrli:endDate></xbrli:period></xbrli:context>
+<xbrli:context id="OneReportable1D"><xbrli:entity><xbrli:identifier scheme="http://www.sebi.gov.in/in-capmkt/ScripCode">544028</xbrli:identifier></xbrli:entity><xbrli:period><xbrli:startDate>2026-01-01</xbrli:startDate><xbrli:endDate>2026-03-31</xbrli:endDate></xbrli:period><xbrli:scenario><xbrldi:explicitMember dimension="in-capmkt:ReportableSegmentsAxis">in-capmkt:ReportableSegments1Member</xbrldi:explicitMember></xbrli:scenario></xbrli:context>
+<xbrli:context id="OneReportable2D"><xbrli:entity><xbrli:identifier scheme="http://www.sebi.gov.in/in-capmkt/ScripCode">544028</xbrli:identifier></xbrli:entity><xbrli:period><xbrli:startDate>2026-01-01</xbrli:startDate><xbrli:endDate>2026-03-31</xbrli:endDate></xbrli:period><xbrli:scenario><xbrldi:explicitMember dimension="in-capmkt:ReportableSegmentsAxis">in-capmkt:ReportableSegments2Member</xbrldi:explicitMember></xbrli:scenario></xbrli:context>
+<xbrli:context id="FourReportable1D"><xbrli:entity><xbrli:identifier scheme="http://www.sebi.gov.in/in-capmkt/ScripCode">544028</xbrli:identifier></xbrli:entity><xbrli:period><xbrli:startDate>2025-04-01</xbrli:startDate><xbrli:endDate>2026-03-31</xbrli:endDate></xbrli:period><xbrli:scenario><xbrldi:explicitMember dimension="in-capmkt:ReportableSegmentsAxis">in-capmkt:ReportableSegments1Member</xbrldi:explicitMember></xbrli:scenario></xbrli:context>
+<xbrli:context id="FourReportable2D"><xbrli:entity><xbrli:identifier scheme="http://www.sebi.gov.in/in-capmkt/ScripCode">544028</xbrli:identifier></xbrli:entity><xbrli:period><xbrli:startDate>2025-04-01</xbrli:startDate><xbrli:endDate>2026-03-31</xbrli:endDate></xbrli:period><xbrli:scenario><xbrldi:explicitMember dimension="in-capmkt:ReportableSegmentsAxis">in-capmkt:ReportableSegments2Member</xbrldi:explicitMember></xbrli:scenario></xbrli:context>
+<xbrli:context id="OneReportableFinance1D"><xbrli:entity><xbrli:identifier scheme="http://www.sebi.gov.in/in-capmkt/ScripCode">544028</xbrli:identifier></xbrli:entity><xbrli:period><xbrli:startDate>2026-01-01</xbrli:startDate><xbrli:endDate>2026-03-31</xbrli:endDate></xbrli:period><xbrli:scenario><xbrldi:explicitMember dimension="in-capmkt:ReportableSegmentsFinanceCostsAxis">in-capmkt:ReportableSegments1Member</xbrldi:explicitMember></xbrli:scenario></xbrli:context>
+<xbrli:context id="OneReportableFinance2D"><xbrli:entity><xbrli:identifier scheme="http://www.sebi.gov.in/in-capmkt/ScripCode">544028</xbrli:identifier></xbrli:entity><xbrli:period><xbrli:startDate>2026-01-01</xbrli:startDate><xbrli:endDate>2026-03-31</xbrli:endDate></xbrli:period><xbrli:scenario><xbrldi:explicitMember dimension="in-capmkt:ReportableSegmentsFinanceCostsAxis">in-capmkt:ReportableSegments2Member</xbrldi:explicitMember></xbrli:scenario></xbrli:context>
+<xbrli:context id="FourReportableFinance1D"><xbrli:entity><xbrli:identifier scheme="http://www.sebi.gov.in/in-capmkt/ScripCode">544028</xbrli:identifier></xbrli:entity><xbrli:period><xbrli:startDate>2025-04-01</xbrli:startDate><xbrli:endDate>2026-03-31</xbrli:endDate></xbrli:period><xbrli:scenario><xbrldi:explicitMember dimension="in-capmkt:ReportableSegmentsFinanceCostsAxis">in-capmkt:ReportableSegments1Member</xbrldi:explicitMember></xbrli:scenario></xbrli:context>
+<xbrli:context id="FourReportableFinance2D"><xbrli:entity><xbrli:identifier scheme="http://www.sebi.gov.in/in-capmkt/ScripCode">544028</xbrli:identifier></xbrli:entity><xbrli:period><xbrli:startDate>2025-04-01</xbrli:startDate><xbrli:endDate>2026-03-31</xbrli:endDate></xbrli:period><xbrli:scenario><xbrldi:explicitMember dimension="in-capmkt:ReportableSegmentsFinanceCostsAxis">in-capmkt:ReportableSegments2Member</xbrldi:explicitMember></xbrli:scenario></xbrli:context>
+<xbrli:context id="OneReportable31D"><xbrli:entity><xbrli:identifier scheme="http://www.sebi.gov.in/in-capmkt/ScripCode">544028</xbrli:identifier></xbrli:entity><xbrli:period><xbrli:startDate>2026-01-01</xbrli:startDate><xbrli:endDate>2026-03-31</xbrli:endDate></xbrli:period><xbrli:scenario><xbrldi:explicitMember dimension="in-capmkt:ReportableSegmentAssetsAxis">in-capmkt:ReportableSegments1Member</xbrldi:explicitMember></xbrli:scenario></xbrli:context>
+<xbrli:context id="OneReportable31I"><xbrli:entity><xbrli:identifier scheme="http://www.sebi.gov.in/in-capmkt/ScripCode">544028</xbrli:identifier></xbrli:entity><xbrli:period><xbrli:instant>2026-03-31</xbrli:instant></xbrli:period><xbrli:scenario><xbrldi:explicitMember dimension="in-capmkt:ReportableSegmentAssetsAxis">in-capmkt:ReportableSegments1Member</xbrldi:explicitMember></xbrli:scenario></xbrli:context>
+<xbrli:context id="OneReportable32D"><xbrli:entity><xbrli:identifier scheme="http://www.sebi.gov.in/in-capmkt/ScripCode">544028</xbrli:identifier></xbrli:entity><xbrli:period><xbrli:startDate>2026-01-01</xbrli:startDate><xbrli:endDate>2026-03-31</xbrli:endDate></xbrli:period><xbrli:scenario><xbrldi:explicitMember dimension="in-capmkt:ReportableSegmentAssetsAxis">in-capmkt:ReportableSegments2Member</xbrldi:explicitMember></xbrli:scenario></xbrli:context>
+<xbrli:context id="OneReportable32I"><xbrli:entity><xbrli:identifier scheme="http://www.sebi.gov.in/in-capmkt/ScripCode">544028</xbrli:identifier></xbrli:entity><xbrli:period><xbrli:instant>2026-03-31</xbrli:instant></xbrli:period><xbrli:scenario><xbrldi:explicitMember dimension="in-capmkt:ReportableSegmentAssetsAxis">in-capmkt:ReportableSegments2Member</xbrldi:explicitMember></xbrli:scenario></xbrli:context>
+<xbrli:context id="OneReportable41D"><xbrli:entity><xbrli:identifier scheme="http://www.sebi.gov.in/in-capmkt/ScripCode">544028</xbrli:identifier></xbrli:entity><xbrli:period><xbrli:startDate>2026-01-01</xbrli:startDate><xbrli:endDate>2026-03-31</xbrli:endDate></xbrli:period><xbrli:scenario><xbrldi:explicitMember dimension="in-capmkt:ReportableSegmentLiabilitiesAxis">in-capmkt:ReportableSegments1Member</xbrldi:explicitMember></xbrli:scenario></xbrli:context>
+<xbrli:context id="OneReportable41I"><xbrli:entity><xbrli:identifier scheme="http://www.sebi.gov.in/in-capmkt/ScripCode">544028</xbrli:identifier></xbrli:entity><xbrli:period><xbrli:instant>2026-03-31</xbrli:instant></xbrli:period><xbrli:scenario><xbrldi:explicitMember dimension="in-capmkt:ReportableSegmentLiabilitiesAxis">in-capmkt:ReportableSegments1Member</xbrldi:explicitMember></xbrli:scenario></xbrli:context>
+<xbrli:context id="OneReportable42D"><xbrli:entity><xbrli:identifier scheme="http://www.sebi.gov.in/in-capmkt/ScripCode">544028</xbrli:identifier></xbrli:entity><xbrli:period><xbrli:startDate>2026-01-01</xbrli:startDate><xbrli:endDate>2026-03-31</xbrli:endDate></xbrli:period><xbrli:scenario><xbrldi:explicitMember dimension="in-capmkt:ReportableSegmentLiabilitiesAxis">in-capmkt:ReportableSegments2Member</xbrldi:explicitMember></xbrli:scenario></xbrli:context>
+<xbrli:context id="OneReportable42I"><xbrli:entity><xbrli:identifier scheme="http://www.sebi.gov.in/in-capmkt/ScripCode">544028</xbrli:identifier></xbrli:entity><xbrli:period><xbrli:instant>2026-03-31</xbrli:instant></xbrli:period><xbrli:scenario><xbrldi:explicitMember dimension="in-capmkt:ReportableSegmentLiabilitiesAxis">in-capmkt:ReportableSegments2Member</xbrldi:explicitMember></xbrli:scenario></xbrli:context>
+<xbrli:unit id="INR"><xbrli:measure>iso4217:INR</xbrli:measure></xbrli:unit>
+<in-capmkt:ScripCode contextRef="OneD">544028</in-capmkt:ScripCode>
+<in-capmkt:Symbol contextRef="OneD">TATATECH</in-capmkt:Symbol>
+<in-capmkt:ISIN contextRef="OneD">INE142M01025</in-capmkt:ISIN>
+<in-capmkt:NameOfTheCompany contextRef="OneD">TATA TECHNOLOGIES LIMITED</in-capmkt:NameOfTheCompany>
+<in-capmkt:DateOfStartOfFinancialYear contextRef="OneD">2025-04-01</in-capmkt:DateOfStartOfFinancialYear>
+<in-capmkt:DateOfEndOfFinancialYear contextRef="OneD">2026-03-31</in-capmkt:DateOfEndOfFinancialYear>
+<in-capmkt:DateOfBoardMeetingWhenFinancialResultsWereApproved contextRef="OneD">2026-05-04</in-capmkt:DateOfBoardMeetingWhenFinancialResultsWereApproved>
+<in-capmkt:LevelOfRounding contextRef="OneD">Crores</in-capmkt:LevelOfRounding>
+<in-capmkt:TypeOfReportingPeriod contextRef="OneD">Quarterly</in-capmkt:TypeOfReportingPeriod>
+<in-capmkt:ReportingQuarter contextRef="OneD">Fourth quarter</in-capmkt:ReportingQuarter>
+<in-capmkt:IsCompanyReportingMultisegmentOrSingleSegment contextRef="OneD">Multi segment</in-capmkt:IsCompanyReportingMultisegmentOrSingleSegment>
+<in-capmkt:DateOfStartOfReportingPeriod contextRef="OneD">2026-01-01</in-capmkt:DateOfStartOfReportingPeriod>
+<in-capmkt:DateOfEndOfReportingPeriod contextRef="OneD">2026-03-31</in-capmkt:DateOfEndOfReportingPeriod>
+<in-capmkt:WhetherResultsAreAuditedOrUnaudited contextRef="OneD">Audited</in-capmkt:WhetherResultsAreAuditedOrUnaudited>
+<in-capmkt:NatureOfReportStandaloneConsolidated contextRef="OneD">Consolidated</in-capmkt:NatureOfReportStandaloneConsolidated>
+<in-capmkt:RevenueFromOperations contextRef="OneD" decimals="-5" unitRef="INR">15722200000</in-capmkt:RevenueFromOperations>
+<in-capmkt:DateOfStartOfReportingPeriod contextRef="FourD">2025-04-01</in-capmkt:DateOfStartOfReportingPeriod>
+<in-capmkt:DateOfEndOfReportingPeriod contextRef="FourD">2026-03-31</in-capmkt:DateOfEndOfReportingPeriod>
+<in-capmkt:WhetherResultsAreAuditedOrUnaudited contextRef="FourD">Audited</in-capmkt:WhetherResultsAreAuditedOrUnaudited>
+<in-capmkt:NatureOfReportStandaloneConsolidated contextRef="FourD">Consolidated</in-capmkt:NatureOfReportStandaloneConsolidated>
+<in-capmkt:RevenueFromOperations contextRef="FourD" decimals="-5" unitRef="INR">55055700000</in-capmkt:RevenueFromOperations>
+<in-capmkt:DescriptionOfReportableSegment contextRef="OneReportable1D">Services segment</in-capmkt:DescriptionOfReportableSegment>
+<in-capmkt:SegmentRevenue contextRef="OneReportable1D" decimals="-5" unitRef="INR">12196100000</in-capmkt:SegmentRevenue>
+<in-capmkt:DescriptionOfReportableSegment contextRef="OneReportable2D">Technology solutions segment</in-capmkt:DescriptionOfReportableSegment>
+<in-capmkt:SegmentRevenue contextRef="OneReportable2D" decimals="-5" unitRef="INR">3526100000</in-capmkt:SegmentRevenue>
+<in-capmkt:DescriptionOfReportableSegment contextRef="FourReportable1D">Services segment</in-capmkt:DescriptionOfReportableSegment>
+<in-capmkt:SegmentRevenue contextRef="FourReportable1D" decimals="-6" unitRef="INR">42563000000</in-capmkt:SegmentRevenue>
+<in-capmkt:DescriptionOfReportableSegment contextRef="FourReportable2D">Technology solutions segment</in-capmkt:DescriptionOfReportableSegment>
+<in-capmkt:SegmentRevenue contextRef="FourReportable2D" decimals="-5" unitRef="INR">12492700000</in-capmkt:SegmentRevenue>
+<in-capmkt:SegmentRevenue contextRef="OneD" decimals="-5" unitRef="INR">15722200000</in-capmkt:SegmentRevenue>
+<in-capmkt:SegmentRevenue contextRef="FourD" decimals="-5" unitRef="INR">55055700000</in-capmkt:SegmentRevenue>
+<in-capmkt:InterSegmentRevenue contextRef="OneD" decimals="-7" unitRef="INR">0</in-capmkt:InterSegmentRevenue>
+<in-capmkt:InterSegmentRevenue contextRef="FourD" decimals="-7" unitRef="INR">0</in-capmkt:InterSegmentRevenue>
+<in-capmkt:SegmentRevenueFromOperations contextRef="OneD" decimals="-5" unitRef="INR">15722200000</in-capmkt:SegmentRevenueFromOperations>
+<in-capmkt:SegmentRevenueFromOperations contextRef="FourD" decimals="-5" unitRef="INR">55055700000</in-capmkt:SegmentRevenueFromOperations>
+<in-capmkt:DescriptionOfReportableSegment contextRef="OneReportableFinance1D">Services segment</in-capmkt:DescriptionOfReportableSegment>
+<in-capmkt:SegmentProfitLossBeforeTaxAndFinanceCosts contextRef="OneReportableFinance1D" decimals="-5" unitRef="INR">3572400000</in-capmkt:SegmentProfitLossBeforeTaxAndFinanceCosts>
+<in-capmkt:DescriptionOfReportableSegment contextRef="OneReportableFinance2D">Technology solutions segment</in-capmkt:DescriptionOfReportableSegment>
+<in-capmkt:SegmentProfitLossBeforeTaxAndFinanceCosts contextRef="OneReportableFinance2D" decimals="-5" unitRef="INR">704900000</in-capmkt:SegmentProfitLossBeforeTaxAndFinanceCosts>
+<in-capmkt:DescriptionOfReportableSegment contextRef="FourReportableFinance1D">Services segment</in-capmkt:DescriptionOfReportableSegment>
+<in-capmkt:SegmentProfitLossBeforeTaxAndFinanceCosts contextRef="FourReportableFinance1D" decimals="-5" unitRef="INR">12318100000</in-capmkt:SegmentProfitLossBeforeTaxAndFinanceCosts>
+<in-capmkt:DescriptionOfReportableSegment contextRef="FourReportableFinance2D">Technology solutions segment</in-capmkt:DescriptionOfReportableSegment>
+<in-capmkt:SegmentProfitLossBeforeTaxAndFinanceCosts contextRef="FourReportableFinance2D" decimals="-5" unitRef="INR">2319100000</in-capmkt:SegmentProfitLossBeforeTaxAndFinanceCosts>
+<in-capmkt:SegmentProfitLossBeforeTaxAndFinanceCosts contextRef="OneD" decimals="-5" unitRef="INR">4277300000</in-capmkt:SegmentProfitLossBeforeTaxAndFinanceCosts>
+<in-capmkt:SegmentProfitLossBeforeTaxAndFinanceCosts contextRef="FourD" decimals="-5" unitRef="INR">14637200000</in-capmkt:SegmentProfitLossBeforeTaxAndFinanceCosts>
+<in-capmkt:SegmentFinanceCosts contextRef="OneD" decimals="-5" unitRef="INR">158100000</in-capmkt:SegmentFinanceCosts>
+<in-capmkt:SegmentFinanceCosts contextRef="FourD" decimals="-5" unitRef="INR">341200000</in-capmkt:SegmentFinanceCosts>
+<in-capmkt:SegmentProfitBeforeTax contextRef="OneD" decimals="-5" unitRef="INR">2833300000</in-capmkt:SegmentProfitBeforeTax>
+<in-capmkt:SegmentProfitBeforeTax contextRef="FourD" decimals="-5" unitRef="INR">7647200000</in-capmkt:SegmentProfitBeforeTax>
+<in-capmkt:DescriptionOfReportableSegment contextRef="OneReportable31D">Services segment</in-capmkt:DescriptionOfReportableSegment>
+<in-capmkt:SegmentAssets contextRef="OneReportable31I" decimals="-7" unitRef="INR">0</in-capmkt:SegmentAssets>
+<in-capmkt:DescriptionOfReportableSegment contextRef="OneReportable32D">Technology solutions segment</in-capmkt:DescriptionOfReportableSegment>
+<in-capmkt:SegmentAssets contextRef="OneReportable32I" decimals="-7" unitRef="INR">0</in-capmkt:SegmentAssets>
+<in-capmkt:SegmentAssets contextRef="OneI" decimals="-7" unitRef="INR">0</in-capmkt:SegmentAssets>
+<in-capmkt:DescriptionOfReportableSegment contextRef="OneReportable41D">Services segment</in-capmkt:DescriptionOfReportableSegment>
+<in-capmkt:SegmentLiabilities contextRef="OneReportable41I" decimals="-7" unitRef="INR">0</in-capmkt:SegmentLiabilities>
+<in-capmkt:DescriptionOfReportableSegment contextRef="OneReportable42D">Technology solutions segment</in-capmkt:DescriptionOfReportableSegment>
+<in-capmkt:SegmentLiabilities contextRef="OneReportable42I" decimals="-7" unitRef="INR">0</in-capmkt:SegmentLiabilities>
+<in-capmkt:SegmentLiabilities contextRef="OneI" decimals="-7" unitRef="INR">0</in-capmkt:SegmentLiabilities>
+</xbrli:xbrl>

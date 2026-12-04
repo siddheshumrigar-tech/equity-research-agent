@@ -33,7 +33,7 @@ DEFAULTS = {
     "relative": {"pe_history_years": 5, "pe_reversion": 0.5, "pe_outlier_multiple": 2.0, "peer_iqr_k": 1.5,
                  "peer_bs_max_gap_months": 3,
                  "method": "Partial P/E reversion and Tukey-trimmed peer EV/EBITDA (see config/market.json)."},
-    "multi_segment": {"symbols": [], "source": ""},
+    "multi_segment": {"symbols": [], "source": "", "auto_detect": False, "exclude": [], "min_segment_share": 0.10},
     "target_weights": {"dcf": 0.5, "pe": 0.25, "ev_ebitda": 0.25},
     "rating_thresholds": [[0.15, "BUY"], [0.05, "ADD"], [-0.05, "REDUCE"]],
     "rating_floor": "SELL",

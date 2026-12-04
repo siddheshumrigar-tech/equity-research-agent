@@ -139,3 +139,19 @@ def test_excel_guard_zeroes_ev_weight(recalc_reliance, built_reliance, res_relia
     assert recalc_reliance[("VALUATION SUMMARY", f"D{r}")] == pytest.approx(0.0)
     assert recalc_reliance[("VALUATION SUMMARY", f"C{lab['TARGET PRICE, 12 months (₹)']}")] == pytest.approx(
         v.target_price, abs=0.01)
+
+
+def test_peer_table_read_from_the_company_page():
+    """Screener now renders the peer table inside the company page; the old endpoint answers 405."""
+    from equity_agent.peers import embedded_peer_table, parse_peer_table
+
+    page = ('<html><body><section id="peers"><div id="peers-table-placeholder"><table>'
+            '<tr><th>S.No.</th><th>Name</th></tr>'
+            '<tr data-row-company-id="1"><td>1.</td><td><a href="/company/TCS/consolidated/">TCS</a></td></tr>'
+            '<tr data-row-company-id="2"><td>2.</td><td><a href="/company/INFY/consolidated/">Infosys</a></td></tr>'
+            '<tr data-row-company-id="3"><td>3.</td><td><a href="/company/STARHEALTH/">Star Health</a></td></tr>'
+            '</table></div></section></body></html>')
+    rows = parse_peer_table(embedded_peer_table(page))
+    assert [(r["symbol"], r["consolidated"]) for r in rows] == [("TCS", True), ("INFY", True), ("STARHEALTH", False)]
+    assert embedded_peer_table("<html><body><section id='peers'></section></body></html>") is None
+    assert embedded_peer_table('<div id="peers-table-placeholder">Loading</div>') is None

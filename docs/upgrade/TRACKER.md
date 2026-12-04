@@ -9,7 +9,7 @@ Status of the steps in [ROADMAP.md](ROADMAP.md). Update this file in the branch 
 | 2b | Quality flags and guidance record | Done | `feat/quality-flags` (stacked on `feat/hermes-server`) | See below |
 | 3 | Split the Excel writer into per-sheet modules | Done | `refactor/excel-split` (stacked on `feat/quality-flags`) | See below |
 | 4 | Bank and NBFC coverage | Not started | | |
-| 5 | Automated research inputs | Not started | | |
+| 5 | Automated research inputs | Part 1 done; filing discovery outstanding | `feat/research-inputs` (stacked on `refactor/excel-split`) | See below and `step5-source-spike.md` |
 | 6 | Coverage mode, data resilience and guidance scoring | Not started | | |
 | 7 | Valuation depth | Not started | | |
 
@@ -189,3 +189,39 @@ Status of the steps in [ROADMAP.md](ROADMAP.md). Update this file in the branch 
   `equity_agent.excel`.
 * Deletion wanted later (tracked files cannot be deleted by the push mechanism): `equity_agent/excel_writer.py`,
   once the imports in tests, `pipeline.py` and outside users point to `equity_agent.excel`.
+
+
+## Step 5, part 1: what was built
+
+* Source spike: `docs/upgrade/step5-source-spike.md`. Screener's documents section works; the BSE and NSE APIs
+  return 403 to scripts, but exchange-hosted files download once the URL is known; segment XBRL parses in both
+  taxonomies; the 10-year G-sec yield comes from CCIL with the RBI weekly table as fallback.
+* `equity_agent/documents.py`: the company's document links (annual reports, concalls, presentations, ratings,
+  announcements) as a `documents` list in the research pack.
+* `equity_agent/filings.py`: parser for the segment table in XBRL results filings, a filing store, and
+  `--fetch-filing URL_OR_FILE` on the CLI. A shareholding-pattern parser (pledge) is built and tested but not wired.
+* `equity_agent/draft_inputs.py`: `<SYMBOL>_analyst_inputs.draft.json` with sourced segment history and empty
+  forecasts, written only when segment history exists. The engine rejects a draft as inputs (exit 6).
+* Two reconciliation lints on a revenue build (KPI growth vs segment revenue growth; US$ revenue x USD/INR vs rupee
+  revenue). Lint only.
+* `scripts/refresh_market_inputs.py`: explicit refresh of the G-sec yield in `config/market.json` (dry run unless
+  `--write`). Not run against the repo config.
+
+### Decisions for the reviewer (step 5)
+
+* Automatic multi-segment detection is OFF by default (`multi_segment.auto_detect`). TCS and TATATECH file their
+  verticals as segments, so switching it on would have changed TCS. The config list still decides.
+* Segment figures are copied as filed. TCS and TATATECH reconcile to reported revenue within 0.01%; RELIANCE's
+  draft states a 24.5% gap (segment revenue is gross of inter-segment sales and taxes); MARUTI and ASIANPAINT
+  file one segment and get no draft. The roadmap's "done when" (all five within 2%) is met for two of five.
+
+### Open issues (step 5)
+
+* The engine cannot find a company's filings by itself: the exchange search APIs refuse scripted requests. The
+  host agent has to pass filing URLs, or discovery has to run from a browser or an Indian IP.
+* Pledge parser not wired into the filing store or the draft.
+* Filings give segment profit before tax and finance costs, not EBITDA.
+* The tool server cannot pass `--fetch-filing` and does not list the draft file among its outputs.
+* Excel follow-ups: documents list, reported segment history on Revenue Build, the two lints on Checks, the G-sec
+  quote date beside the risk-free rate.
+* Live runs on 4 December 2026 had no peer set (Screener's peers request returned a non-200 status).

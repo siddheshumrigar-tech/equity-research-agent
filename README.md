@@ -73,7 +73,12 @@ flowchart LR
   sum-of-the-parts replaces the blend (required for multi-segment companies).
 * runs credibility checks, for example a terminal value above 75% of enterprise value, a target more than 40% away
   from the share price or a bear case above the price.
-* writes a watermarked draft PDF, the Excel model, `summary.json` and `research_pack.json`.
+* writes a watermarked draft PDF, the Excel model, `summary.json` and `research_pack.json`. The research pack
+  lists the company's primary-source documents (annual reports, call transcripts, presentations, credit ratings,
+  announcements) from the Screener page.
+* when results filings were supplied with `--fetch-filing`, reads their segment table and writes
+  `<SYMBOL>_analyst_inputs.draft.json`: segment revenue history filled and sourced, forecasts empty. The engine
+  never reads a draft; the host agent completes and confirms it.
 
 **Between the steps: research.** The host agent reads `research_pack.json`, which holds the model numbers, the flags it must answer, peers, quarterly results, shareholding and technicals. It researches from primary sources first (annual report, earnings-call transcripts, investor presentations, exchange filings). Then it writes:
 
@@ -250,7 +255,13 @@ installed) and recalculates when opened.
 * **Approximations** (labelled in the outputs): Screener does not split current and non-current items, so liquidity
   ratios use receivables + inventory + cash + other assets over payables + short-term borrowings + other liabilities.
   Multi-segment companies are a configured list (`config/market.json`, `multi_segment.symbols`), because Screener
-  has no segment data.
+  has no segment data. Results filings supplied with `--fetch-filing` add the reported segment table to the
+  research pack and say whether the company files two or more material segments; that changes the model only
+  when `multi_segment.auto_detect` is switched on (off by default), and never for a sector with a template of
+  its own, because an IT company files its verticals as segments.
+* **Market inputs** are refreshed by hand or with `python scripts/refresh_market_inputs.py` (10-year G-sec yield
+  from CCIL, RBI as fallback; dry run unless `--write`). A report run never refreshes them, so a draft and its
+  final render use the same rates. After a refresh the fixture snapshots must be re-created.
 
 ## Command-line options
 
@@ -258,6 +269,7 @@ installed) and recalculates when opened.
 python generate_equity_report.py --ticker SYMBOL [--output-dir DIR] [--cache-dir DIR]
                                  [--refresh] [--offline] [--no-pdf] [--email ADDRESS]
                                  [--render] [--narrative PATH] [--analyst-inputs PATH]
+                                 [--fetch-filing URL_OR_FILE ...]
 ```
 
 Installed with `pip install .` (or `pip install -e .`), the same program is the `equity-agent` command;
@@ -266,6 +278,13 @@ server.
 
 `--render` is step 2: it reuses the cached data, requires `<SYMBOL>_narrative.json` and applies
 `<SYMBOL>_analyst_inputs.json` when present (both default to the output folder).
+
+`--fetch-filing` (repeatable) adds a results filing in XBRL to `cache/<SYMBOL>/filings/`: an `https` URL on the
+exchange archive hosts (`nsearchives.nseindia.com`, `archives.nseindia.com`, `www.bseindia.com`) is downloaded,
+a local `.xml` file is copied. The engine does not search for filings, because the exchange listing pages refuse
+scripts (`docs/upgrade/step5-source-spike.md`); take the links from the company's financial-results page on
+nseindia.com. The segment table feeds the research pack and `<SYMBOL>_analyst_inputs.draft.json`; it changes no
+number. A file ending in `.draft.json`, or analyst inputs still marked `draft`, are rejected (exit 6).
 
 Exit codes: 0 ok, 2 symbol not found, 3 bank / financial company not supported, 4 data validation failed, 5 network failure,
 6 narrative / analyst inputs invalid or missing, 1 other.
@@ -478,6 +497,7 @@ pyproject.toml              package metadata; console commands equity-agent and 
 equity_agent/               cli, screener_client, financials, quarterly, drivers, revenue_build, model_engine,
                             market_data, ratios, valuation, checks, peers, technicals, analyst_inputs,
                             narrative, research_pack, history, brand, dashboard, recalc, pdf_report, pipeline,
+                            documents, filings, draft_inputs, market_refresh,
                             excel_writer (re-exports equity_agent/excel/ for existing imports)
 equity_agent/excel/         workbook package, one module per sheet or group of sheets: base (sheet names, formats,
                             context, cell helpers), layout, drivers, analyst_inputs, revenue_build, statements,
@@ -487,7 +507,8 @@ equity_agent/report/        PDF package: styles, layout, charts, metrics, builde
 equity_agent/server/        tool server: security, config, jobs, service (the six tools), http, app (MCP)
 config/market.json          market inputs with sources
 legacy/                     previous single-file generator (kept for the banking code)
-scripts/                    capture_fixture, snapshot_results, baseline_report, compare_workbooks
+scripts/                    capture_fixture, snapshot_results, baseline_report, compare_workbooks,
+                            refresh_market_inputs, trim_filing_sample
 tests/                      offline tests + fixtures
 .kiro/                      Kiro steering, specs and hooks
 ```

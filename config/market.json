@@ -49,6 +49,10 @@
   },
   "multi_segment": {
     "symbols": ["RELIANCE", "ITC", "GRASIM", "ADANIENT", "LT"],
+    "auto_detect": false,
+    "exclude": [],
+    "min_segment_share": 0.10,
+    "auto_detect_source": "Supplement to the list, off by default. When true, a company with results filings in cache/<SYMBOL>/filings/ whose latest filed year reports two or more segments of at least min_segment_share of gross segment revenue (10%, the Ind AS 108 threshold) is treated as multi-segment, provided its sector has no revenue-build template of its own and it is not in exclude. The research pack reports the detection either way (segments_reported.detection).",
     "source": "Companies whose reported operating segments (Ind AS 108 segment note in the annual report) span different industries; a single same-industry peer median does not value them. Until a sourced sum-of-the-parts is supplied the peer EV/EBITDA weight is 0 unless the analyst selects the peer set."
   },
   "target_weights": {"dcf": 0.5, "pe": 0.25, "ev_ebitda": 0.25},

@@ -58,6 +58,11 @@ class RunResult:
     history_previous: Optional[dict] = None  # the report the change in estimates compares with
     estimate_changes: List[dict] = field(default_factory=list)  # history.changes(previous, this record)
     history_path: Optional[str] = None
+    documents: List[dict] = field(default_factory=list)  # primary-source links from the Screener page
+    segment_history: object = None  # filings.SegmentHistory from the filings supplied for the company, or None
+    filing_notes: List[str] = field(default_factory=list)
+    draft_inputs: Optional[dict] = None  # draft_inputs.build_draft: never read back by the engine
+    draft_path: Optional[str] = None
 
     @property
     def is_final(self) -> bool:
@@ -66,14 +71,27 @@ class RunResult:
 
 def analyse(symbol: str, cache_dir: str | Path = "cache", offline: bool = False, refresh: bool = False,
             cfg: Optional[dict] = None, client: Optional[ScreenerClient] = None,
-            analyst_inputs_path: Optional[str | Path] = None, frozen_cache: bool = False) -> RunResult:
+            analyst_inputs_path: Optional[str | Path] = None, frozen_cache: bool = False,
+            filings_dir: Optional[str | Path] = None) -> RunResult:
     """``frozen_cache`` reuses cached responses regardless of age (used by --render so numbers do not move
-    between the draft and the final report); missing items are still downloaded."""
+    between the draft and the final report); missing items are still downloaded.
+
+    ``filings_dir`` holds results filings (XBRL) supplied for the company; default ``<cache>/<SYMBOL>/filings``.
+    They are read from disk only and feed the research pack and the draft analyst inputs, not the model (unless
+    config ``multi_segment.auto_detect`` is switched on)."""
     cfg = with_defaults(cfg)
     ttl = None if frozen_cache else 24 * 3600
     client = client or ScreenerClient(cache_dir=cache_dir, offline=offline, refresh=refresh, ttl_seconds=ttl)
     raw = client.fetch_company(symbol)
     fin = build_financials(raw)
+    from .filings import FilingStore, detect_multi_segment, segment_history
+
+    store = (FilingStore(filings_dir, fin.symbol) if filings_dir is not None
+             else FilingStore.in_cache(client.cache_dir, fin.symbol))
+    filings, filing_notes = store.load()
+    seg_hist = segment_history(filings, consolidated=fin.consolidated) if filings else None
+    fin.segments_detected = detect_multi_segment(
+        seg_hist, float(cfg.get("multi_segment", {}).get("min_segment_share", 0.10)))
     analyst = load_analyst_inputs(analyst_inputs_path, fin.symbol) if analyst_inputs_path else None
     peer_warn: List[str] = []
     try:  # peers first: their revenue growth feeds the long-run growth anchor
@@ -110,8 +128,14 @@ def analyse(symbol: str, cache_dir: str | Path = "cache", offline: bool = False,
     warnings = (list(fin.warnings) + list(rb.warnings) + list(drivers.notes) + list(md.warnings) + list(snap.warnings) + list(val.warnings)
                 + peer_warn
                 + (list(peers.warnings) if peers else []))
+    from .draft_inputs import build_draft
+
+    has_build = bool(analyst is not None and analyst.revenue_build)
+    draft = None if has_build else build_draft(fin, seg_hist, rb.detected, labels)
     return RunResult(fin=fin, drivers=drivers, forecast=forecast, valuation=val, palette=palette, market=md, cfg=cfg,
-                     peers=peers, technicals=tech, snapshot=snap, flags=flags, analyst=analyst, warnings=warnings)
+                     peers=peers, technicals=tech, snapshot=snap, flags=flags, analyst=analyst, warnings=warnings,
+                     documents=list(getattr(raw, "documents", []) or []), segment_history=seg_hist,
+                     filing_notes=filing_notes, draft_inputs=draft)
 
 
 def write_outputs(res: RunResult, output_dir: str | Path = "output", make_pdf: bool = True) -> RunResult:
@@ -140,8 +164,15 @@ def write_outputs(res: RunResult, output_dir: str | Path = "output", make_pdf: b
         pdf = out / f"{sym}_Equity_Research_Report.pdf"
         write_pdf(pdf, res)
         res.pdf_path = str(pdf)
+    from .draft_inputs import draft_filename
     from .research_pack import write_research_pack
 
+    draft_file = out / draft_filename(sym)
+    if res.draft_inputs is not None:  # sourced segment history was pre-filled: hand it to the host agent
+        draft_file.write_text(json.dumps(res.draft_inputs, indent=1, ensure_ascii=False), encoding="utf-8")
+        res.draft_path = str(draft_file)
+    elif draft_file.exists():  # a draft from an earlier run that no longer applies
+        draft_file.unlink()
     res.pack_path = str(write_research_pack(res, out))
     if hist_file is not None:
         res.history_path = str(history.append(hist_file, res.history_record))
@@ -255,7 +286,7 @@ def summary_dict(res: RunResult) -> dict:
                                           for row in res.estimate_changes]}
                                 if res.history_previous else None),
         "files": {"excel": res.xlsx_path, "pdf": res.pdf_path, "research_pack": res.pack_path,
-                  "history": res.history_path},
+                  "history": res.history_path, "analyst_inputs_draft": res.draft_path},
         "warnings": res.warnings,
     }
 
