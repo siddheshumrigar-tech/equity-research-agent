@@ -113,6 +113,13 @@ def test_six_tools_are_listed(server):
     assert set(tools["start_draft"].inputSchema["properties"]) == {"ticker", "refresh"}
     assert set(tools["start_render"].inputSchema["properties"]) == {"ticker", "narrative", "analyst_inputs"}
     assert tools["start_render"].inputSchema["required"] == ["ticker", "narrative"]
+    for tool_name in ("start_render", "validate_inputs"):
+        props = tools[tool_name].inputSchema["properties"]
+        for param in ("narrative", "analyst_inputs"):
+            schema = props[param]
+            assert schema != {} and "anyOf" in schema, (tool_name, param, schema)
+            advertised = {branch.get("type") for branch in schema["anyOf"]}
+            assert {"object", "string"} <= advertised, (tool_name, param, schema)
 
 
 def test_two_step_report_through_tool_calls_only(server):

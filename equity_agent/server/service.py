@@ -14,7 +14,7 @@ import threading
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple, Union
 from urllib.parse import quote
 
 from .. import __version__
@@ -156,7 +156,9 @@ class ToolService:
     # ------------------------------------------------------------------ #
     # 2. start render
     # ------------------------------------------------------------------ #
-    def start_render(self, ticker, narrative, analyst_inputs=None, token_id: str = DEFAULT_TOKEN_ID) -> dict:
+    def start_render(self, ticker, narrative: Union[Dict[str, Any], str],
+                     analyst_inputs: Optional[Union[Dict[str, Any], str]] = None,
+                     token_id: str = DEFAULT_TOKEN_ID) -> dict:
         try:
             normalise_ticker(ticker)
             nar_text, _ = self._content("narrative", narrative, required=True)
@@ -210,7 +212,9 @@ class ToolService:
     # ------------------------------------------------------------------ #
     # 5. validate narrative and analyst inputs, without rendering
     # ------------------------------------------------------------------ #
-    def validate_inputs(self, ticker, narrative=None, analyst_inputs=None, token_id: str = DEFAULT_TOKEN_ID) -> dict:
+    def validate_inputs(self, ticker, narrative: Optional[Union[Dict[str, Any], str]] = None,
+                        analyst_inputs: Optional[Union[Dict[str, Any], str]] = None,
+                        token_id: str = DEFAULT_TOKEN_ID) -> dict:
         """The checks a render applies (``analyst_inputs.validate_analyst_inputs``, the model run with the inputs
         applied, ``narrative.check_narrative``), run on cached data only, with every error and lint returned."""
         try:

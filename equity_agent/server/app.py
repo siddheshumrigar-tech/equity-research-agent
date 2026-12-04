@@ -10,7 +10,7 @@ No ``from __future__ import annotations`` here: FastMCP reads the tool functions
 """
 import argparse
 import sys
-from typing import Any, List, Optional
+from typing import Any, Dict, List, Optional, Union
 
 from .. import __version__
 from .config import ENV, ENV_TOKEN, ConfigError, ServerConfig, is_loopback
@@ -85,7 +85,8 @@ def build_mcp(service: ToolService, cfg: ServerConfig):
         return await call(ctx, service.start_draft, ticker, refresh=refresh)
 
     @mcp.tool()
-    async def start_render(ticker: str, narrative: Any, ctx: Context, analyst_inputs: Any = None) -> dict:
+    async def start_render(ticker: str, narrative: Union[Dict[str, Any], str], ctx: Context,
+                           analyst_inputs: Optional[Union[Dict[str, Any], str]] = None) -> dict:
         """Step 2. Start the final render from the draft's cached data. `narrative` is the CONTENT of
         <SYMBOL>_narrative.json (a JSON object or a JSON string), `analyst_inputs` optionally the content of
         <SYMBOL>_analyst_inputs.json. File paths are not accepted. The render uses exactly what is passed: without
@@ -107,7 +108,9 @@ def build_mcp(service: ToolService, cfg: ServerConfig):
         return await call(ctx, service.get_research_pack, ticker, job_id)
 
     @mcp.tool()
-    async def validate_inputs(ticker: str, ctx: Context, narrative: Any = None, analyst_inputs: Any = None) -> dict:
+    async def validate_inputs(ticker: str, ctx: Context,
+                              narrative: Optional[Union[Dict[str, Any], str]] = None,
+                              analyst_inputs: Optional[Union[Dict[str, Any], str]] = None) -> dict:
         """Check narrative and / or analyst-inputs CONTENT (JSON object or JSON string) against the model without
         rendering. Applies the same validation as the render and returns every error (each would stop the render
         with exit code 6) and the narrative lint. Uses cached data only, so a finished draft is needed. Takes a
