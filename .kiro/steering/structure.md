@@ -53,6 +53,9 @@ equity_agent/
     scenarios.py, ratios.py, checks.py, cover.py   the sheets of the same names
     finalize.py             hygiene, run last: safe_format, protection, print setup, defined names
     workbook.py             build_workbook (order of the sheet writers) and write_model (the entry point)
+    bank_base.py, bank_statements.py, bank_drivers.py, bank_residual.py, bank_valuation.py, bank_scenarios.py,
+    bank_checks.py, bank_workbook.py   lender workbook (banks and NBFCs, behind EQUITY_AGENT_BANKS=1):
+                            write_lender_model; same helpers, industrial workbook unchanged (docs/upgrade/bank-model.md)
   excel_writer.py           re-exports the names of excel/ so existing imports keep working; no code
   dashboard.py              Dashboard and Dashboard_Calc sheets
   recalc.py                 LibreOffice recalculation and cached values

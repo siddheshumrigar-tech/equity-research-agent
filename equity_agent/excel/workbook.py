@@ -83,18 +83,27 @@ def write_model(path, *args, cache_values: Optional[bool] = None, **kwargs) -> s
     result stored next to it), so viewers that do not recalculate (previews, pandas, mail clients) show numbers; Excel
     still recalculates on open. ``cache_values=None`` follows the EQUITY_AGENT_CACHE_VALUES environment variable
     (default on; "0" turns it off)."""
-    import os
-
-    from .. import recalc
-
     from ..dashboard import add_year_spinner
     wb = build_workbook(*args, **kwargs)
     wb.save(path)
     spinner = getattr(wb, "year_spinner", None)
     if spinner:
         add_year_spinner(path, spinner)  # form control next to Dashboard!E6 (openpyxl cannot write one)
+    store_cached_values(path, cache_values)
+    return str(path)
+
+
+def store_cached_values(path, cache_values: Optional[bool] = None) -> bool:
+    """The cached-values step of a saved workbook (industrial and lender): with LibreOffice installed, store every
+    formula's result next to it. ``cache_values=None`` follows EQUITY_AGENT_CACHE_VALUES (default on; "0" turns it
+    off). Returns whether the values were stored (False without LibreOffice)."""
+    import os
+
+    from .. import recalc
+
     if cache_values is None:
         cache_values = os.environ.get("EQUITY_AGENT_CACHE_VALUES", "1") != "0"
     if cache_values and recalc.soffice_path() is not None:
         recalc.cache_values(path)
-    return str(path)
+        return True
+    return False

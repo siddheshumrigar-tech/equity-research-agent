@@ -18,7 +18,7 @@ from .brand import Palette, get_brand
 from .checks import Flag, company_flags, high_flags, model_flags, run_checks
 from .config import with_defaults
 from .drivers import Drivers, build_drivers
-from .errors import NetworkError
+from .errors import BankNotSupported, NetworkError
 from .financials import CompanyFinancials, build_financials
 from .market_data import MarketData, MarketSnapshot, apply_snapshot, build_snapshot, fetch_market_data
 from .model_engine import Forecast, run_forecast
@@ -83,7 +83,18 @@ def analyse(symbol: str, cache_dir: str | Path = "cache", offline: bool = False,
     cfg = with_defaults(cfg)
     ttl = None if frozen_cache else 24 * 3600
     client = client or ScreenerClient(cache_dir=cache_dir, offline=offline, refresh=refresh, ttl_seconds=ttl)
-    raw = client.fetch_company(symbol)
+    try:
+        raw = client.fetch_company(symbol)
+    except BankNotSupported:
+        from .bank import lenders_enabled
+
+        if not lenders_enabled():  # banks and NBFCs stay out of scope (exit 3) until the lender outputs exist
+            raise
+        from .bank.pipeline import analyse_lender
+
+        # the lender engine (gated): it rejects insurers and holding / investment companies itself (exit 3)
+        return analyse_lender(symbol, cache_dir=cache_dir, offline=offline, refresh=refresh, cfg=cfg, client=client,
+                              analyst_inputs_path=analyst_inputs_path, frozen_cache=frozen_cache)
     fin = build_financials(raw)
     from .filings import FilingStore, detect_multi_segment, segment_history
 
@@ -144,6 +155,10 @@ def write_outputs(res: RunResult, output_dir: str | Path = "output", make_pdf: b
 
     from . import history
 
+    if getattr(res, "is_lender", False):  # gated lender run: Excel model, summary and research pack (no PDF yet)
+        from .bank.pipeline import write_lender_outputs
+
+        return write_lender_outputs(res, output_dir)
     out = Path(output_dir)
     out.mkdir(parents=True, exist_ok=True)
     sym = res.fin.symbol

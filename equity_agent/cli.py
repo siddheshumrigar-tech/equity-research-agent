@@ -174,6 +174,16 @@ def _run_single(args) -> int:
                     time.sleep(1.0)  # one request per second to the archive host
         res = analyse(symbol, cache_dir=args.cache_dir, offline=args.offline, refresh=args.refresh and not args.render,
                       analyst_inputs_path=ai_path if ai_path.exists() else None, frozen_cache=args.render)
+        if getattr(res, "is_lender", False):  # EQUITY_AGENT_BANKS=1: Excel model, summary and pack; no PDF yet
+            from .bank.pipeline import lender_digest
+            from .errors import BankNotSupported
+
+            if args.render:
+                raise BankNotSupported(f"{symbol} is a bank or NBFC: a lender run writes the Excel model, a draft "
+                                       "summary and the research pack; the final render is not available yet.")
+            write_outputs(res, out)
+            print(lender_digest(res))
+            return 0
         if args.render:
             from equity_agent.checks import high_flags
             from equity_agent.narrative import load_narrative

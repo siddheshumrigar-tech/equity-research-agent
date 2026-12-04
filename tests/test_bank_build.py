@@ -1,0 +1,310 @@
+"""Sourced bank build and bank groups (sum of the parts). All analyst inputs here are synthetic test inputs."""
+import copy
+
+import pytest
+
+from equity_agent.bank.build import detect_group, make_build, parse_lender_inputs, validate_bank_build
+from equity_agent.bank.forecast import run_bank_forecast
+from equity_agent.bank.valuation import compute_bank_valuation, core_paths, residual_income
+from equity_agent.errors import DataValidationError, InputValidationError
+from lender_utils import (SRC, analyse_with, lender_cfg, lender_raw, lender_result, standalone_fin, synthetic_build,
+                          synthetic_group)
+
+HIST = [f"FY{y}" for y in range(15, 27)]
+FC = ["FY27", "FY28", "FY29", "FY30", "FY31"]
+
+
+def _inputs(sym, **blocks):
+    return {"symbol": sym, "prepared_by": "test", "as_of": "2026-12-04", **blocks}
+
+
+# ---- bank build -------------------------------------------------------------- #
+@pytest.fixture(scope="module")
+def lic_build(tmp_path_factory):
+    fin = lender_result("LICHSGFIN").fin
+    return analyse_with("LICHSGFIN", _inputs("LICHSGFIN", bank_build=synthetic_build(fin, advances_share=0.95, credit_cost=0.002)),
+                        tmp_path_factory.mktemp("lic"))
+
+
+def test_build_replaces_the_core_drivers(lic_build):
+    res, core = lic_build, lender_result("LICHSGFIN")
+    b, d, F = res.build, res.drivers, res.forecast.lines
+    assert res.forecast.with_build and b.basis == "consolidated" and b.base_year == "FY26"
+    assert b.reconciliation["nim_calibration"] == pytest.approx(0.90)
+    assert abs(b.reconciliation["ppop_gap"]) < 1e-9
+    adv = b.advances_base
+    ta_prev, adv_prev = res.fin.lines["total_assets"][-1], adv
+    for t in range(5):
+        assert d.value("asset_growth", "base", t) == pytest.approx(0.12)  # loan growth
+        assert d.is_overridden("asset_growth", t) and d.overrides["nii_ratio"][t].kind == "build"
+        adv = adv * 1.12
+        assert F["advances"][t] == pytest.approx(adv)
+        assert F["total_assets"][t] == pytest.approx(adv / b.advances_share)
+        avg = (F["total_assets"][t] + ta_prev) / 2
+        assert F["nii"][t] == pytest.approx(b.nim[t] * b.nim_calibration * avg)
+        income = F["nii"][t] + F["other_income"][t]
+        assert F["opex"][t] == pytest.approx(b.cost_to_income[t] * income)
+        assert F["provisions"][t] == pytest.approx(b.credit_cost[t] * (adv + adv_prev) / 2)
+        assert F["operating_cost"][t] == pytest.approx(F["opex"][t] + F["provisions"][t])
+        assert F["ppop"][t] == pytest.approx(income - F["opex"][t])
+        assert F["pbt"][t] == pytest.approx(F["ppop"][t] - F["provisions"][t])
+        ta_prev, adv_prev = F["total_assets"][t], adv
+    assert F["total_assets"] != pytest.approx(core.forecast.lines["total_assets"])
+    codes = {f.code for f in res.flags}
+    assert "LENDER_CORE_FORECAST" not in codes and "LENDER_CORE_FORECAST" in {f.code for f in core.flags}
+    assert res.build.info["casa_ratio"]["history"]["FY26"] == 0.35  # information only
+
+
+def test_build_scenarios_stress_credit_cost_and_cost_to_income_separately(lic_build):
+    res = lic_build
+    b, d = res.build, res.drivers
+    bear, base, bull = (res.scenario_forecasts[s].lines for s in ("bear", "base", "bull"))
+    sc = res.cfg["bank"]["scenarios"]
+    for t in range(5):
+        assert bear["provisions"][t] / bear["avg_advances"][t] == pytest.approx(b.credit_cost[t] * 1.5)
+        assert bull["provisions"][t] / bull["avg_advances"][t] == pytest.approx(b.credit_cost[t] * 0.75)
+        assert bear["opex"][t] / bear["operating_income"][t] == pytest.approx(b.cost_to_income[t] + 0.02)
+        assert bull["opex"][t] / bull["operating_income"][t] == pytest.approx(b.cost_to_income[t] - 0.02)
+        assert d.value("asset_growth", "bull", t) == pytest.approx(0.12 + sc["asset_growth_offset"])
+        assert d.value("nii_ratio", "bear", t) < d.value("nii_ratio", "base", t)
+    sv = res.valuation.scenarios
+    assert sv["bear"].target < sv["base"].target < sv["bull"].target
+
+
+def test_build_summary_and_pack(lic_build):
+    from equity_agent.bank.pipeline import build_lender_pack, lender_summary_dict
+
+    s = lender_summary_dict(lic_build)
+    assert s["lender"]["forecast_basis"] == "bank build (sourced)" and s["lender"]["core_forecast_note"] is None
+    assert s["lender"]["bank_build"]["provided"] and s["lender"]["bank_build"]["reconciliation"]["base_year"] == "FY26"
+    pack = build_lender_pack(lic_build)
+    items = [e["item"] for e in pack["analyst_inputs_applied"]]
+    assert "Bank build: Net interest margin" in items and "Bank build (information): CASA ratio" in items
+    assert all(e["source"] for e in pack["analyst_inputs_applied"])
+    assert "provisions" in pack["forecast"] and "cost_to_income" in {d["key"] for d in pack["drivers"]}
+
+
+def _bad(mutate):
+    block = synthetic_build(lender_result("LICHSGFIN").fin, advances_share=0.95, credit_cost=0.002)
+    mutate(block)
+    return block
+
+
+@pytest.mark.parametrize("mutate,text", [
+    (lambda b: b["kpis"]["credit_cost"].pop("source"), "credit_cost: missing 'source'"),
+    (lambda b: b["kpis"]["advances"]["source"].pop("date"), "source.date"),
+    (lambda b: b["kpis"]["advances"]["history"].pop("FY26"), "history (at least 3 reported years to FY26) for FY26"),
+    (lambda b: b["kpis"]["advances"]["history"].pop("FY24"), "for FY24 is missing"),
+    (lambda b: b["kpis"]["net_interest_margin"]["forecast"].pop("FY31"), "for FY31 is missing"),
+    (lambda b: b["kpis"]["net_interest_margin"]["forecast"].update(FY27=3.5), "decimals"),
+    (lambda b: b["kpis"].pop("cost_to_income"), "cost_to_income: required"),
+    (lambda b: b["kpis"].update(casa_ratio={}), "unknown KPI"),
+    (lambda b: b.update(basis="group"), "basis must be"),
+    (lambda b: b["info"].update(tier1={"history": {}, "source": SRC}), "unknown item"),
+    (lambda b: b["info"]["casa_ratio"].pop("source"), "casa_ratio: missing 'source'"),
+])
+def test_build_schema_errors_exit_6(mutate, text, tmp_path):
+    errs = validate_bank_build(_bad(mutate), HIST, FC)
+    assert any(text in e for e in errs), errs
+    with pytest.raises(InputValidationError) as exc:
+        analyse_with("LICHSGFIN", _inputs("LICHSGFIN", bank_build=_bad(mutate)), tmp_path)
+    assert text in str(exc.value) and InputValidationError.exit_code == 6
+
+
+def test_build_reconciliation_rejects_figures_that_do_not_tie(tmp_path):
+    fin = lender_result("LICHSGFIN").fin
+
+    def run(**kw):
+        return analyse_with("LICHSGFIN", _inputs("LICHSGFIN", bank_build=synthetic_build(fin, **kw)), tmp_path)
+
+    with pytest.raises(InputValidationError, match="margin does not tie"):
+        run(advances_share=0.95, credit_cost=0.002, calibration=0.5)  # NIM x average assets = 2x reported net interest income
+    with pytest.raises(InputValidationError, match="of reported total assets"):
+        run(advances_share=0.10)
+    block = synthetic_build(fin, advances_share=0.95, credit_cost=0.002)
+    block["kpis"]["cost_to_income"]["history"]["FY26"] += 0.05  # pre-provision profit off by more than 5%
+    with pytest.raises(InputValidationError, match="pre-provision profit"):
+        analyse_with("LICHSGFIN", _inputs("LICHSGFIN", bank_build=block), tmp_path)
+    block = synthetic_build(fin, advances_share=0.95, credit_cost=0.002)
+    block["kpis"]["cost_to_income"]["history"]["FY26"] += 0.002  # inside the tolerance: accepted, gap reported
+    res = analyse_with("LICHSGFIN", _inputs("LICHSGFIN", bank_build=block), tmp_path)
+    assert 0 < abs(res.build.reconciliation["ppop_gap"]) < 0.05
+    with pytest.raises(InputValidationError, match="basis is 'standalone'"):
+        run(advances_share=0.95, credit_cost=0.002, basis="standalone")
+    # make_build is where the reconciliation lives
+    with pytest.raises(InputValidationError):
+        make_build(fin, synthetic_build(fin, advances_share=0.95, credit_cost=0.002, calibration=1.5), ["FY27E", "FY28E", "FY29E",
+                                                                                     "FY30E", "FY31E"], lender_cfg())
+
+
+def test_industrial_blocks_are_rejected_for_a_lender(tmp_path):
+    for key, block in (("driver_overrides", [{"driver": "sales_growth", "all_years": 0.1, "source": SRC}]),
+                       ("revenue_build", {"template": "generic"}), ("sotp", {"segments": [{}]}),
+                       ("peers", {"symbols": ["ICICIBANK"], "reason": "x", "source": SRC})):
+        with pytest.raises(InputValidationError, match=key):
+            parse_lender_inputs(_inputs("SBIN", **{key: block}), "SBIN", HIST, FC)
+    with pytest.raises(InputValidationError, match="does not match"):
+        parse_lender_inputs(_inputs("HDFCBANK"), "SBIN", HIST, FC)
+    ok = parse_lender_inputs(_inputs("SBIN", terminal={"growth": 0.045, "rationale": "x", "source": SRC},
+                                     catalysts=[{"date": "2027-01-20", "event": "Q3 results", "source": SRC}]),
+                             "SBIN", HIST, FC)
+    assert ok.terminal_growth == 0.045 and ok.bank_build is None and len(ok.entries()) == 2
+
+
+def test_terminal_growth_input_reaches_the_valuation(tmp_path):
+    res = analyse_with("SBIN", _inputs("SBIN", terminal={"growth": 0.04, "rationale": "x", "source": SRC}), tmp_path)
+    assert res.valuation.terminal_growth == 0.04 and res.drivers.bank_anchors.growth_floor == 0.04
+
+
+# ---- bank groups ------------------------------------------------------------- #
+def test_group_detection_on_the_two_screener_views():
+    cfg = lender_cfg()
+    hd = detect_group(lender_raw("HDFCBANK"), cfg)
+    assert hd.measurable and hd.year == "Mar 2026"
+    assert (hd.consolidated_profit, hd.standalone_profit) == (79219.0, 74671.0)
+    assert hd.excess == pytest.approx(79219 / 74671 - 1) and hd.detected and hd.threshold == 0.05
+    sb = detect_group(lender_raw("SBIN"), cfg)
+    assert sb.detected and sb.excess == pytest.approx(86666 / 80032 - 1)
+    assert not detect_group(lender_raw("LICHSGFIN"), cfg).detected  # 0.2%
+    au = detect_group(lender_raw("AUBANK"), cfg)  # consolidated page stops in FY17
+    assert not au.measurable and not au.detected and "out of date" in au.note
+    cfg10 = copy.deepcopy(cfg)
+    cfg10["bank"]["group"]["profit_excess_min"] = 0.10  # the roadmap's starting value misses both
+    assert not detect_group(lender_raw("HDFCBANK"), cfg10).detected
+    assert not detect_group(lender_raw("SBIN"), cfg10).detected
+
+
+def test_group_without_sotp_is_flagged_high_and_valued_on_consolidated():
+    for sym in ("HDFCBANK", "SBIN", "BAJFINANCE"):
+        res = lender_result(sym)
+        f = {x.code: x for x in res.flags}["BANK_GROUP_NO_SOTP"]
+        assert f.severity == "high" and f.category == "model" and "bank_group" in f.message
+        assert res.fin.consolidated and res.valuation.group is None and res.valuation.target_method == "blend"
+    for sym in ("AUBANK", "LICHSGFIN"):
+        assert "BANK_GROUP_NO_SOTP" not in {x.code for x in lender_result(sym).flags}
+
+
+@pytest.fixture(scope="module")
+def hdfc_sotp(tmp_path_factory):
+    return analyse_with("HDFCBANK", _inputs("HDFCBANK", bank_group=synthetic_group()),
+                        tmp_path_factory.mktemp("hdfc"))
+
+
+def test_sum_of_the_parts_values_the_bank_on_standalone_plus_subsidiaries(hdfc_sotp):
+    res = hdfc_sotp
+    f, v, g = res.fin, res.valuation, res.group
+    assert not f.consolidated and f.lines["net_profit"][-1] == 74671  # Screener standalone figures
+    assert "BANK_GROUP_NO_SOTP" not in {x.code for x in res.flags}
+    gross = 0.50 * 150000 + 0.90 * 60000
+    assert g.gross_value_cr == pytest.approx(gross) and g.value_cr == pytest.approx(gross * 0.80)
+    assert v.subsidiaries_value == pytest.approx(gross * 0.80 / f.shares_cr)
+    assert v.target_method == "sotp" and v.target_price == pytest.approx(v.core_value + v.subsidiaries_value)
+    assert v.core_value == pytest.approx(sum(w * v.method_values[m] for m, w in v.weights.items()))
+    # the investment at cost is out of net worth in every year, the dividends (after tax) out of profit
+    F = res.forecast.lines
+    book, profit, removed = core_paths(f, res.drivers, res.forecast, g)
+    assert book[0] == pytest.approx(f.lines["total_equity"][-1] - 12000)
+    assert book[1:] == pytest.approx([e - 12000 for e in F["total_equity"]])
+    ta = f.lines["total_assets"]
+    ratio = 1500 / ((ta[-1] + ta[-2]) / 2)
+    tax = res.drivers.value("tax_rate")
+    assert removed == pytest.approx([ratio * a * (1 - tax) for a in F["avg_assets"]])
+    assert profit == pytest.approx([p - r for p, r in zip(F["profit_attributable"], removed)])
+    assert v.ri.book0 == pytest.approx(book[0]) and v.ri.profit == pytest.approx(profit)
+    # multiples of the bank alone: scaled by (1 - subsidiaries' share of market value) x book (profit) ratio
+    sigma = g.value_cr / f.market_cap
+    b0, p0 = f.lines["total_equity"][-1], f.lines["profit_for_pe"][-1]
+    assert v.group["pb_multiple_factor"] == pytest.approx((1 - sigma) * b0 / (b0 - 12000))
+    assert v.group["pe_multiple_factor"] == pytest.approx((1 - sigma) * p0 / (p0 - 1500 * (1 - tax)))
+    plain = compute_bank_valuation(f, res.drivers, res.forecast, res.market, res.cfg, peers=res.peers)
+    assert v.pb_band.base == pytest.approx(plain.pb_band.base * v.group["pb_multiple_factor"])
+    assert v.pe_band.base == pytest.approx(plain.pe_band.base * v.group["pe_multiple_factor"])
+    for s in v.scenarios.values():
+        assert s.subsidiaries_value == pytest.approx(v.subsidiaries_value)
+    assert v.scenarios["bear"].target < v.scenarios["base"].target < v.scenarios["bull"].target
+
+
+def test_identity_no_subsidiary_no_adjustment_equals_standalone_only(hdfc_sotp):
+    """Zero cost, zero dividends and a subsidiary worth nothing: exactly the standalone-only valuation."""
+    res = hdfc_sotp
+    from equity_agent.bank.build import make_group
+
+    empty = make_group(synthetic_group(cost=0.0, dividends=0.0, discount=0.0, subs=[
+        {"name": "Nil", "stake": 1.0, "listed": False, "value_cr": 0.0, "method": "test", "source": SRC}]))
+    plain = compute_bank_valuation(res.fin, res.drivers, res.forecast, res.market, res.cfg, peers=res.peers)
+    v = compute_bank_valuation(res.fin, res.drivers, res.forecast, res.market, res.cfg, peers=res.peers, group=empty)
+    assert v.target_price == pytest.approx(plain.target_price, rel=1e-12)
+    for m in ("residual_income", "pb", "pe"):
+        assert v.method_values[m] == pytest.approx(plain.method_values[m], rel=1e-12)
+    for s in ("bear", "base", "bull"):
+        assert v.scenarios[s].target == pytest.approx(plain.scenarios[s].target, rel=1e-12)
+
+
+def test_identity_no_double_counting_in_residual_income(hdfc_sotp):
+    """A subsidiary carried at cost C, valued at C with no discount, whose dividend just earns the cost of equity
+    on C: taking it out of the bank and adding it back as a part leaves the equity value unchanged."""
+    res = hdfc_sotp
+    f, cfg = res.fin, res.cfg
+    from equity_agent.bank.build import make_group
+    from equity_agent.bank.drivers import build_bank_drivers
+    from equity_agent.drivers import Override
+
+    d = build_bank_drivers(f, cfg)
+    for t in range(5):  # a flat balance sheet, so the dividend removed is the same amount every year
+        d.overrides.setdefault("asset_growth", {})[t] = Override(0.0, "test")
+    fc = run_bank_forecast(f, d, "base", 5)
+    plain = compute_bank_valuation(f, d, fc, res.market, cfg, compute_extras=False)
+    ke, tax = plain.ke, d.value("tax_rate")
+    cost = 50000.0
+    ta = f.lines["total_assets"]
+    # dividend_0 such that (dividend share of average assets) x FY1+ average assets x (1 - tax) = Ke x cost
+    div0 = ke * cost / (1 - tax) * ((ta[-1] + ta[-2]) / 2) / ta[-1]
+    grp = make_group(synthetic_group(cost=cost, dividends=div0, discount=0.0, subs=[
+        {"name": "At cost", "stake": 1.0, "listed": False, "value_cr": cost, "method": "carrying cost",
+         "source": SRC}]))
+    v = compute_bank_valuation(f, d, fc, res.market, cfg, group=grp, compute_extras=False)
+    assert v.group["profit_removed_cr"] == pytest.approx([ke * cost] * 5)
+    assert v.ri.equity_value + cost == pytest.approx(plain.ri.equity_value, rel=1e-12)
+    # counted twice it would be worth `cost` more: the identity has teeth
+    twice = residual_income([b + cost for b in v.ri.book_open] + [0.0], plain.ri.profit, 0.0, ke, v.terminal_growth,
+                            0.5)
+    assert abs(twice.equity_value + cost - plain.ri.equity_value) > 0.5 * cost
+
+
+def test_identity_book_value_at_one_times_book(hdfc_sotp):
+    """At 1.0x book, removing the investment at cost and adding the subsidiary at that cost gives back book value."""
+    res = hdfc_sotp
+    book, _, _ = core_paths(res.fin, res.drivers, res.forecast, res.group)
+    assert 1.0 * book[0] + res.group.cost_cr == pytest.approx(res.fin.lines["total_equity"][-1])
+
+
+def test_group_inputs_need_sources_and_standalone_data(tmp_path):
+    g = synthetic_group()
+    g["subsidiaries"][0].pop("source")
+    with pytest.raises(InputValidationError, match=r"subsidiaries\[0\]: missing 'source'"):
+        analyse_with("HDFCBANK", _inputs("HDFCBANK", bank_group=g), tmp_path)
+    g = synthetic_group()
+    g["holding_company_discount"] = {"value": 20, "source": SRC}
+    with pytest.raises(InputValidationError, match="holding_company_discount"):
+        analyse_with("HDFCBANK", _inputs("HDFCBANK", bank_group=g), tmp_path)
+    g = synthetic_group()
+    g["subsidiaries"][1].pop("method")
+    with pytest.raises(InputValidationError, match="unlisted subsidiary needs 'method'"):
+        analyse_with("HDFCBANK", _inputs("HDFCBANK", bank_group=g), tmp_path)
+    g = synthetic_group()
+    del g["investment_in_subsidiaries_cost_cr"]
+    with pytest.raises(InputValidationError, match="investment_in_subsidiaries_cost_cr"):
+        analyse_with("HDFCBANK", _inputs("HDFCBANK", bank_group=g), tmp_path)
+    # SBI: Screener's standalone balance sheet is inconsistent (FY17, FY18), so the run stops (exit 4)
+    with pytest.raises(DataValidationError, match="standalone page is needed for the sum of the parts"):
+        analyse_with("SBIN", _inputs("SBIN", bank_group=synthetic_group()), tmp_path)
+
+
+def test_build_and_group_together_use_the_standalone_basis(tmp_path):
+    fin = standalone_fin("HDFCBANK")
+    res = analyse_with("HDFCBANK", _inputs("HDFCBANK", bank_group=synthetic_group(),
+                                           bank_build=synthetic_build(fin)), tmp_path)
+    assert res.build.basis == "standalone" and res.group is not None and res.forecast.with_build
+    with pytest.raises(InputValidationError, match="basis is 'consolidated'"):
+        analyse_with("HDFCBANK", _inputs("HDFCBANK", bank_group=synthetic_group(),
+                                         bank_build=synthetic_build(fin, basis="consolidated")), tmp_path)
