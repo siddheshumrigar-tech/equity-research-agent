@@ -63,6 +63,7 @@ class RunResult:
     filing_notes: List[str] = field(default_factory=list)
     draft_inputs: Optional[dict] = None  # draft_inputs.build_draft: never read back by the engine
     draft_path: Optional[str] = None
+    guidance_scoring: Optional[dict] = None  # guidance_score.for_run: recorded guidance vs reported figures
 
     @property
     def is_final(self) -> bool:
@@ -153,6 +154,9 @@ def write_outputs(res: RunResult, output_dir: str | Path = "output", make_pdf: b
         res.history_previous = history.previous(res.history, res.history_record["date"])
         res.estimate_changes = (history.changes(res.history_previous, res.history_record)
                                 if res.history_previous else [])
+    from .guidance_score import for_run as score_guidance_for_run
+
+    res.guidance_scoring = score_guidance_for_run(res, out)  # reads history only; changes no model number
     xlsx = out / f"{sym}_Financial_Model.xlsx"
     write_model(xlsx, res.fin, res.drivers, res.forecast, res.valuation, res.palette, res.cfg, res.market,
                 peers=res.peers, analyst=res.analyst, flags=res.flags, snapshot=res.snapshot,
@@ -185,6 +189,8 @@ def _r(x, d=4):
 
 
 def summary_dict(res: RunResult) -> dict:
+    from . import history as history_mod
+
     f, v = res.fin, res.valuation
     t = res.technicals
     shp = {k: vals[-1] for k, vals in f.shareholding.items() if vals}
@@ -279,6 +285,9 @@ def summary_dict(res: RunResult) -> dict:
         "peers": ([p.symbol for p in res.peers.peers] if res.peers else []),
         "analyst_inputs": res.analyst.path if res.analyst else None,
         "guidance": res.analyst.guidance_record() if res.analyst else [],
+        "guidance_scoring": getattr(res, "guidance_scoring", None),
+        "latest_quarter": history_mod.latest_quarter(f),
+        "estimates": history_mod.estimates(res),
         "promoter_pledge": res.analyst.promoter_pledge if res.analyst else None,
         "brand_colour": "#" + res.palette.primary,
         "change_in_estimates": ({"previous_date": res.history_previous["date"],

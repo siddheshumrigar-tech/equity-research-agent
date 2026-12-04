@@ -225,6 +225,14 @@ Read `output/<SYMBOL>_summary.json`:
   `valuation.target_method`, `valuation.weights`, `valuation.scenarios`
 * `flags` (each with `category`: `model` or `company`), `flags_by_category` and `high_flags_unanswered`
 * `guidance` and `promoter_pledge` (the records taken from the analyst inputs; empty / null when not supplied)
+* `guidance_scoring`: every recorded guidance entry (this run's and those stored with earlier final renders)
+  scored against the reported figure. `entries[]` have `status` `met`, `beaten`, `missed` or `not_scored` (with
+  `reason`), `actual`, `actual_period`, `difference` and `direction`; `track_record` counts them (`scored`, `met`,
+  `beaten`, `missed`, `not_scored`, `hit_rate`, `average_miss_pp`, `average_miss_pct`). Scoring never changes
+  the model. Quote the track record when you write about management credibility; do not restate a `not_scored`
+  entry as met or missed
+* `latest_quarter` (the last quarter in Screener's quarterly table) and `estimates` (FY1 / FY2 revenue, EBITDA
+  and EPS of this run)
 * `files.excel`, `files.pdf`, `files.research_pack`, `files.history` (final only), `files.analyst_inputs_draft`
   (null unless a draft was written, section 3b)
 * `change_in_estimates` (final only, null for the first report): `previous_date` and rows (FY1 /
@@ -244,9 +252,44 @@ Read `output/<SYMBOL>_summary.json`:
 | 2 | Symbol not found | Ask for the correct NSE symbol |
 | 3 | Bank / NBFC / insurer / financial holding or investment company | Not supported yet |
 | 4 | Screener data failed validation | Report the message; do not build numbers yourself |
-| 5 | Network failure | Retry later |
+| 5 | Network failure (after 3 attempts per request with back-off) | Retry later |
 | 6 | narrative.json / analyst_inputs.json invalid or missing | Fix the listed errors and run `--render` again |
 | 1 | Unexpected error | Report the traceback |
+
+## 6. Coverage mode (a list of tickers)
+
+```bash
+python generate_equity_report.py --tickers TCS,TATATECH,ASIANPAINT
+python generate_equity_report.py --watchlist watchlist.txt     # one symbol per line, '#' starts a comment
+```
+
+* **A batch gives you drafts, never final reports.** `coverage.json` says `"report_stage": "draft"`. To publish a
+  ticker you still do steps 2 to 4 above for it: read its research pack, write its narrative (and analyst
+  inputs), run `--ticker <SYMBOL> --render`. Do not present a batch draft as a finished report.
+* Read `output/coverage.json` after the run. Per ticker: `status` (`ok`, `rejected`, `failed`), `exit_code`,
+  `error_type`, `message`, `rating`, `target`, `price`, `upside`, `expected_total_return`, `flags.model`,
+  `flags.company`, `high_flags`, `files`, `started_at`, `finished_at`, `attempts`, `reused`,
+  `change_since_last_report` (target, rating and FY1 EPS against the last final report in the history file),
+  `guidance_track_record` and `track_record` (past reports against the share price since). `ranking` is the list
+  ordered by expected total return. `coverage.xlsx` and `coverage.pdf` show the same table.
+* **Batch exit code:** 0 = every ticker ended `ok` or `rejected` (exit 2 symbol not found, exit 3 company type
+  not supported: clean answers, listed with the reason); 5 = the only failures are network failures (run the
+  same command again later); 1 = at least one ticker ended in another error (read its `message`). One failed
+  ticker never stops the others.
+* **Run it again to resume.** Results younger than 24 hours are reused (`--fresh-hours`); failed tickers run
+  again; `--refresh` forces fresh data for all. Tickers run one at a time (Screener allows about one request per
+  second), so allow about a minute per ticker on a first run.
+* **Results day:** add `--refresh-if-new-results` (also works with `--ticker`). A ticker is re-run only when
+  Screener shows a newer quarter than its last result; `<SYMBOL>_what_changed.md` / `.json` then lists old and
+  new latest quarter, FY1 / FY2 revenue, EBITDA, EPS, target, rating, flags raised and cleared and the guidance
+  entries scored for the first time. Use it as the starting point for an updated narrative; the refreshed report
+  is a draft until you render it.
+* Tell the user about every `rejected` and `failed` ticker with its reason; do not drop them from your answer.
+* `--render`, `--narrative`, `--analyst-inputs`, `--fetch-filing` and `--email` work with `--ticker` only.
+* A data-validation failure (exit 4) names the Screener table and row that is missing. If several tickers fail
+  that way, the page layout has probably changed: `python scripts/canary.py` confirms it against two live
+  tickers. Do not work around it by typing numbers.
+* The tool server has no batch tool yet: call `start_draft` for each ticker.
 
 ## 7. Tool server (when you cannot run the CLI)
 

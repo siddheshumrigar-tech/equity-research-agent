@@ -11,6 +11,15 @@ Writes to ./output:
     {SYMBOL}_analyst_inputs.draft.json only when results filings were supplied (--fetch-filing): segment history
                                        pre-filled with sources, forecasts empty; never read by the engine
 
+Coverage mode (a list instead of one ticker; drafts only, see equity_agent/batch.py):
+
+    equity-agent --tickers TCS,TATATECH,ASIANPAINT
+    equity-agent --watchlist watchlist.txt          (one symbol per line, '#' comments)
+
+writes the per-ticker files above plus coverage.json, coverage.xlsx and coverage.pdf. The batch exits 0 when
+every ticker ended ok or was cleanly rejected (exit 2 or 3), 5 when the only failures are network failures,
+1 otherwise.
+
 Two-step agent workflow: run once (draft), write {SYMBOL}_narrative.json (and optionally
 {SYMBOL}_analyst_inputs.json) from the research pack, then run again with --render.
 
@@ -80,15 +89,23 @@ def send_email(to_addr: str, files, subject: str, body: str) -> str:
     return f"sent to {to_addr}"
 
 
-def main(argv=None) -> int:
+def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description="Generate an Excel model + PDF report for an NSE/BSE stock from Screener.in data.")
     ap.add_argument("--version", action="version", version=f"equity-agent {__version__}")
-    ap.add_argument("--ticker", required=True, help="NSE symbol as used on Screener.in, e.g. TATATECH, ASIANPAINT")
+    which = ap.add_mutually_exclusive_group(required=True)
+    which.add_argument("--ticker", help="NSE symbol as used on Screener.in, e.g. TATATECH, ASIANPAINT")
+    which.add_argument("--tickers", metavar="A,B,C",
+                       help="Coverage mode: comma-separated symbols, run one after another as DRAFTS; writes "
+                            "coverage.json, coverage.xlsx and coverage.pdf to the output folder")
+    which.add_argument("--watchlist", metavar="FILE",
+                       help="Coverage mode: a file with one symbol per line ('#' starts a comment)")
     ap.add_argument("--output-dir", "--output_dir", dest="output_dir", default=str(ROOT / "output"))
     ap.add_argument("--cache-dir", default=str(ROOT / "cache"), help="Screener/yfinance response cache (24 h)")
-    ap.add_argument("--refresh", action="store_true", help="Ignore the cache and download fresh data")
+    ap.add_argument("--refresh", action="store_true",
+                    help="Ignore the cache and download fresh data (coverage mode: also re-run tickers whose "
+                         "result is still fresh)")
     ap.add_argument("--offline", action="store_true", help="Use cached data only (no network)")
-    ap.add_argument("--no-pdf", action="store_true", help="Skip the PDF report")
+    ap.add_argument("--no-pdf", action="store_true", help="Skip the PDF report (coverage mode: and coverage.pdf)")
     ap.add_argument("--email", help="Optional: email the outputs (needs SMTP_* environment variables)")
     ap.add_argument("--render", action="store_true",
                     help="Step 2: rebuild from cached data with <SYMBOL>_narrative.json (required) and "
@@ -99,14 +116,45 @@ def main(argv=None) -> int:
                     help="Add a results filing (XBRL .xml) to <cache-dir>/<SYMBOL>/filings/: an https URL on the "
                          "exchange archive hosts is downloaded, a local file is copied. Repeatable. Its segment "
                          "table pre-fills <SYMBOL>_analyst_inputs.draft.json; it does not change the model")
-    args = ap.parse_args(argv)
+    ap.add_argument("--refresh-if-new-results", action="store_true",
+                    help="Results-day refresh: re-run (with fresh data) only when Screener shows a newer quarter "
+                         "than the last result for the ticker, and write <SYMBOL>_what_changed.json / .md. "
+                         "Works with --ticker and in coverage mode")
+    ap.add_argument("--fresh-hours", type=float, default=24.0, metavar="H",
+                    help="Coverage mode: a re-run skips tickers with a result younger than this (default 24)")
+    return ap
 
-    out = Path(args.output_dir)
-    out.mkdir(parents=True, exist_ok=True)
-    symbol = args.ticker.strip().upper()
+
+def main(argv=None) -> int:
+    ap = build_parser()
+    args = ap.parse_args(argv)
+    if args.ticker is None:
+        for flag, value in (("--render", args.render), ("--narrative", args.narrative), ("--email", args.email),
+                            ("--analyst-inputs", args.analyst_inputs), ("--fetch-filing", args.fetch_filing)):
+            if value:
+                ap.error(f"{flag} works with --ticker only: coverage mode (--tickers / --watchlist) produces "
+                         f"drafts; render each final report with --ticker <SYMBOL> --render.")
+        return _run_coverage(ap, args)
+    if args.refresh_if_new_results:
+        if args.render:
+            ap.error("--refresh-if-new-results re-runs a draft with fresh data; it cannot be combined with --render.")
+        return _run_if_new_results(args)
+    return _run_single(args)
+
+
+def _symbol(text: str) -> str:
+    symbol = text.strip().upper()
     for suffix in (".NS", ".BO"):
         if symbol.endswith(suffix):
             symbol = symbol[: -len(suffix)]
+    return symbol
+
+
+def _run_single(args) -> int:
+    """One ticker, draft or render: the CLI's behaviour since v1 (outputs, messages and exit codes)."""
+    out = Path(args.output_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    symbol = _symbol(args.ticker)
     ai_path = Path(args.analyst_inputs) if args.analyst_inputs else out / f"{symbol}_analyst_inputs.json"
     try:
         if args.fetch_filing:
@@ -154,6 +202,143 @@ def main(argv=None) -> int:
     _log_run(res, out)
     print(_digest(res))
     return 0
+
+
+# --------------------------------------------------------------------------- #
+# results-day refresh (one ticker)
+# --------------------------------------------------------------------------- #
+def _refresh_note(out: Path, symbol: str, old, checked) -> "dict | None":
+    """After a re-run on new results: write <SYMBOL>_what_changed.json / .md from the earlier state."""
+    from . import results_day
+
+    if not old:
+        return None
+    try:
+        new = json.loads((out / f"{symbol}_summary.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if new.get("status") != "ok":
+        return None
+    note = results_day.what_changed(old, new, checked)
+    return dict(results_day.write_note(out, symbol, note), text=note["text"])
+
+
+def _run_if_new_results(args) -> int:
+    from . import results_day
+
+    out = Path(args.output_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    symbol = _symbol(args.ticker)
+    if not args.refresh:  # --refresh already means "run again with fresh data"
+        from .batch import valid_symbol
+
+        checked = (results_day.check(symbol, out, args.cache_dir, offline=args.offline) if valid_symbol(symbol)
+                   else {"new": False, "run": True})
+        if checked.get("error"):  # the check itself failed (network): say so, do not report "no new results"
+            print(f"ERROR: {symbol}: {checked['reason']}", file=sys.stderr)
+            return int(checked.get("exit_code") or 5)
+        if not checked["run"]:
+            print(f"{symbol}: {checked['reason']} Nothing was re-run; the outputs are unchanged.")
+            return 0
+    else:
+        checked = {"new": True, "run": True, "reason": "--refresh"}
+    old = results_day.known_state(out, symbol) if checked.get("new") else None
+    args.refresh = bool(args.refresh or checked.get("new"))
+    code = _run_single(args)
+    if code == 0 and old:
+        files = _refresh_note(out, symbol, old, checked)
+        if files:
+            print(f"What changed ({checked.get('reason')}):")
+            print("\n".join(f"  - {line}" for line in files["text"]))
+            print(f"Note:  {out / files['json']} and {out / files['markdown']}")
+    return code
+
+
+# --------------------------------------------------------------------------- #
+# coverage mode
+# --------------------------------------------------------------------------- #
+def _run_coverage(ap, args) -> int:
+    import contextlib
+    import copy
+    import io
+
+    from . import batch, results_day
+
+    if args.tickers is not None:
+        symbols = batch.parse_tickers(args.tickers)
+        source = "--tickers"
+    else:
+        try:
+            symbols = batch.read_watchlist(args.watchlist)
+        except OSError as exc:
+            ap.error(f"--watchlist: cannot read {args.watchlist} ({exc.strerror or exc})")
+        source = str(args.watchlist)
+    if not symbols:
+        ap.error("no symbols given: pass --tickers A,B,C or a watchlist file with one symbol per line.")
+    if args.fresh_hours < 0:
+        ap.error("--fresh-hours must be 0 or more.")
+    out = Path(args.output_dir)
+    out.mkdir(parents=True, exist_ok=True)
+
+    def run_ticker(symbol: str, refresh: bool) -> int:
+        one = copy.copy(args)
+        one.ticker, one.refresh = symbol, bool(refresh)
+        with contextlib.redirect_stdout(io.StringIO()):  # the per-ticker digest; coverage.json has the result
+            return _run_single(one)
+
+    states: dict = {}
+
+    def new_results(symbol: str) -> dict:
+        checked = results_day.check(symbol, out, args.cache_dir, offline=args.offline)
+        if checked.get("new"):
+            states[symbol] = results_day.known_state(out, symbol)  # before the re-run replaces the summary
+        return checked
+
+    def after_refresh(symbol: str, checked: dict, entry: dict):
+        files = _refresh_note(out, symbol, states.get(symbol), checked)
+        return {k: files[k] for k in ("json", "markdown")} if files else None
+
+    print(f"Coverage mode: {len(symbols)} ticker(s) from {source}; drafts only; results in {out / batch.COVERAGE_FILE}",
+          file=sys.stderr)
+    cov = batch.run_batch(symbols, out, run_ticker, refresh=args.refresh, fresh_seconds=args.fresh_hours * 3600.0,
+                          offline=args.offline,
+                          new_results=new_results if args.refresh_if_new_results else None,
+                          after_refresh=after_refresh,
+                          options={"source": source, "refresh_if_new_results": bool(args.refresh_if_new_results),
+                                   "pdf": not args.no_pdf})
+    code = cov["exit_code"]
+    try:
+        from .coverage import write_coverage_tables
+
+        cov = write_coverage_tables(out, cov, cache_dir=args.cache_dir, make_pdf=not args.no_pdf)
+    except Exception as exc:  # the batch result stands; the table is a view of it
+        traceback.print_exc()
+        cov["table_error"] = f"{exc.__class__.__name__}: {exc}"
+        batch.save_coverage(out, cov)
+        code = code or 1
+    print(_coverage_digest(cov, out))
+    return code
+
+
+def _coverage_digest(cov: dict, out: Path) -> str:
+    c = cov["counts"]
+    lines = [f"Coverage: {c['total']} ticker(s): {c['ok']} ok, {c['rejected']} rejected, {c['failed']} failed "
+             f"({c['reused']} reused from an earlier run). Report stage: DRAFT (final reports need a narrative "
+             f"and --render)."]
+    by = {e["symbol"]: e for e in cov["tickers"]}
+    for rank, sym in enumerate(cov.get("ranking", []), 1):
+        e = by[sym]
+        lines.append(f"  {rank:>2}. {sym:<12} {e['rating']:<6} target Rs {e['target']:,.2f}  price Rs {e['price']:,.2f}  "
+                     f"upside {e['upside']:+.1%}  expected return {e['expected_total_return']:+.1%}")
+    for e in cov["tickers"]:
+        if e["status"] != "ok":
+            lines.append(f"  {e['status'].upper():<8} {e['symbol']:<12} exit {e['exit_code']} ({e.get('error_type')}): "
+                         f"{str(e.get('message') or '')[:160]}")
+    for key, label in (("coverage", "JSON: "), ("coverage_xlsx", "Excel:"), ("coverage_pdf", "PDF:  ")):
+        if cov.get("files", {}).get(key):
+            lines.append(f"{label} {out / cov['files'][key]}")
+    lines.append(f"Exit code {cov['exit_code']} ({cov['exit_code_rule']})")
+    return "\n".join(lines)
 
 
 def _digest(res) -> str:

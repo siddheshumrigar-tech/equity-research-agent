@@ -10,7 +10,7 @@ Status of the steps in [ROADMAP.md](ROADMAP.md). Update this file in the branch 
 | 3 | Split the Excel writer into per-sheet modules | Done | `refactor/excel-split` (stacked on `feat/quality-flags`) | See below |
 | 4 | Bank and NBFC coverage | Not started | | |
 | 5 | Automated research inputs | Part 1 done; filing discovery outstanding | `feat/research-inputs` (stacked on `refactor/excel-split`) | See below and `step5-source-spike.md` |
-| 6 | Coverage mode, data resilience and guidance scoring | Not started | | |
+| 6 | Coverage mode, data resilience and guidance scoring | Done except the server batch tool | `feat/coverage-mode` (stacked on `feat/research-inputs`) | See below |
 | 7 | Valuation depth | Not started | | |
 
 ## Step 2: what was built
@@ -225,3 +225,30 @@ Status of the steps in [ROADMAP.md](ROADMAP.md). Update this file in the branch 
 * Excel follow-ups: documents list, reported segment history on Revenue Build, the two lints on Checks, the G-sec
   quote date beside the risk-free rate.
 * Live runs on 4 December 2026 had no peer set (Screener's peers request returned a non-200 status).
+
+
+## Step 6: what was built
+
+* New modules: `batch`, `coverage`, `retry`, `guidance_score`, `results_day`, `track_record`, `layout_check`, and
+  `scripts/canary.py`.
+* CLI flags: `--tickers`, `--watchlist`, `--refresh-if-new-results`, `--fresh-hours` (default 24).
+* Batch runner: sequential, resumable, one failed ticker never stops the run, `coverage.json` per run. Exit code 0
+  when every ticker ended ok or was cleanly rejected (exit 2 or 3); 5 when the only failures are network failures;
+  1 otherwise. An unattended batch produces drafts only.
+* Retry in the Screener HTTP client: 3 attempts, waits of 2 s then 4 s (cap 60 s) with up to 25% jitter,
+  Retry-After honoured up to 120 s; 429, 5xx and connection errors only. A ticker that failed on network is
+  retried once at the end.
+* Coverage table: `coverage.xlsx` (one values-only sheet) and a one-page `coverage.pdf`, ranked by expected total
+  return, with changes since the last final report, the guidance record and the track record of past reports.
+* Guidance scoring: met / beaten / missed for metrics the engine reports; other entries are listed as not scored.
+  A point value is met within 0.5 pp (percentage metrics) or 2% (rupee metrics). Capex and tax rate have no
+  "beaten".
+* Results-day refresh: detects a newly reported quarter, re-runs, writes `<SYMBOL>_what_changed.json` and `.md`.
+* Layout canary: checks every table and row the parser depends on; parser errors name the table and row.
+
+### Open issues (step 6)
+
+* No `start_batch` tool on the server: the job manager is keyed on one ticker per job.
+* No guidance block inside the per-company PDF.
+* Verified live: the canary on TCS and RELIANCE, and one two-ticker batch. Retry, 429 handling and the 50-ticker
+  run with injected failures are tested with fakes only.

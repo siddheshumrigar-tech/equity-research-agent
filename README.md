@@ -127,7 +127,9 @@ The TCS summary from the 17 November 2026 run, trimmed:
 ### Limits
 
 * The engine covers NSE-listed companies that are not banks or NBFCs. Use the symbol from the Screener.in URL.
-* It reads Screener.in pages and yfinance data. If Screener changes its page layout, the run fails loudly.
+* It reads Screener.in pages and yfinance data. If Screener changes its page layout, the run fails loudly and names
+  the table and row; `python scripts/canary.py` checks the layout against two live tickers.
+* A list of tickers (`--tickers`, `--watchlist`) produces drafts only; see "Coverage mode".
 * The output is model-generated research for education. It is not investment advice or a SEBI-registered research report.
 
 For the full host-agent contract, read [AGENT.md](AGENT.md).
@@ -269,8 +271,13 @@ installed) and recalculates when opened.
 python generate_equity_report.py --ticker SYMBOL [--output-dir DIR] [--cache-dir DIR]
                                  [--refresh] [--offline] [--no-pdf] [--email ADDRESS]
                                  [--render] [--narrative PATH] [--analyst-inputs PATH]
-                                 [--fetch-filing URL_OR_FILE ...]
+                                 [--fetch-filing URL_OR_FILE ...] [--refresh-if-new-results]
+python generate_equity_report.py --tickers A,B,C | --watchlist FILE      (coverage mode, drafts only)
+                                 [--output-dir DIR] [--cache-dir DIR] [--refresh] [--offline] [--no-pdf]
+                                 [--refresh-if-new-results] [--fresh-hours H]
 ```
+
+Exactly one of `--ticker`, `--tickers` and `--watchlist` is required. `--ticker` behaves as it always has.
 
 Installed with `pip install .` (or `pip install -e .`), the same program is the `equity-agent` command;
 `equity-agent --version` prints the version (`equity_agent.__version__`). `pip install ".[server]"` adds the tool
@@ -293,6 +300,91 @@ Email uses `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` e
 Module demos: `python -m equity_agent.screener_client TATATECH`, `python -m equity_agent.financials ASIANPAINT`,
 `python -m equity_agent.model_engine TATATECH --scenario bull`, `python -m equity_agent.valuation TATATECH`,
 `python -m equity_agent.brand TATATECH`.
+
+## Coverage mode
+
+Coverage mode maintains a list instead of one ticker. It runs a draft for each symbol, ranks the list and keeps a
+record of what happened to every ticker.
+
+```bash
+python generate_equity_report.py --tickers TCS,TATATECH,ASIANPAINT
+python generate_equity_report.py --watchlist watchlist.txt     # one symbol per line, '#' starts a comment
+```
+
+**A batch produces drafts only.** Nobody is there to write a narrative, so every report from a batch is a
+watermarked draft and `coverage.json` says `"report_stage": "draft"`. A final report still needs the host agent:
+write `<SYMBOL>_narrative.json` from the research pack and run `--ticker <SYMBOL> --render`, or use the tool
+server. `--render`, `--narrative`, `--analyst-inputs`, `--fetch-filing` and `--email` are refused in coverage
+mode. A `<SYMBOL>_analyst_inputs.json` already in the output folder is applied to that ticker's draft, as in a
+single run.
+
+How a batch runs:
+
+* **One ticker after another.** Screener is rate-limited to about one request per second per process, so nothing
+  runs in parallel. A first run takes about a minute per ticker (downloads, peers, workbook and PDF).
+* **One failed ticker never stops the run.** Each ticker ends as `ok`, `rejected` (a clean answer that will not
+  change on a retry: exit 2 symbol not found, exit 3 bank / financial company not supported) or `failed`
+  (exit 1, 4, 5 or 6).
+* **Resumable.** `coverage.json` is rewritten after every ticker. Run the same command again and tickers whose
+  `ok` or `rejected` result is younger than 24 hours (`--fresh-hours`) are reused, not run; failed and missing
+  ones run. `--refresh` runs everything again with fresh data. The file covers the list of the last run.
+* **Network failures are retried twice over.** Every Screener request is tried up to 3 times with exponential
+  back-off (2 s, 4 s, capped at 60 s), up to 25% jitter, and a `Retry-After` header is honoured up to 120 s
+  (`equity_agent/retry.py`; HTTP 429 and 5xx and connection errors are retried, other 4xx are not). A ticker that
+  still fails with exit 5 is run once more at the end of the batch, after a 30-second pause.
+
+**Batch exit code:** `0` when every ticker ended `ok` or `rejected`; `5` when the only failures are network
+failures (including a `--refresh-if-new-results` check that could not reach Screener); `1` when any ticker ended
+in another error. A watchlist with a bank in it therefore still exits 0, and the bank is listed under
+"Rejected" with the reason.
+
+Files written to the output folder, besides each ticker's usual files:
+
+| File | Content |
+|---|---|
+| `coverage.json` | Per ticker: `status`, `exit_code`, `error_type`, `message`, `rating`, `target`, `price`, `upside`, `expected_total_return`, `flags` by family (`model`, `company`) and `high_flags`, `files`, `started_at`, `finished_at`, `attempts`, `reused`, `report_stage`; plus `rank`, `change_since_last_report`, `guidance_track_record` and `track_record`. For the run: `counts`, `ranking`, `exit_code`, `exit_code_rule`, `hit_rates`, `complete` |
+| `coverage.xlsx` | One formatted sheet (values, no formulas): the list ranked by expected total return with rating, target, price, upside, flags of both families (`!` marks high severity), the change since the ticker's previous report (target, rating, FY1 EPS), the guidance record and the track record; rejected and failed tickers listed separately with the reason; hit rates by rating |
+| `coverage.pdf` | The same table on one landscape page (scaled down to fit when the list is long). Flags are the high-severity codes |
+| `<SYMBOL>_what_changed.json` / `.md` | Only after a results-day refresh (below) |
+
+**Changes since the previous report** compare the draft with the last final report in
+`output/history/<SYMBOL>.jsonl`; a ticker that has never been rendered shows "no earlier report".
+
+**Guidance scoring.** Guidance recorded in `analyst_inputs.json` (`guidance`) is stored with each final render.
+Once Screener reports the period an entry covers, the entry is scored against the reported figure: `met` (inside
+the range, or within 0.5 percentage points of a point value for a % metric and 2% for a ₹ Cr metric; config
+`guidance_scoring`), `beaten` or `missed`, with the difference. Capex and the tax rate have no better side, so
+outside the guidance is `missed` either way (`direction` says above or below). Scoreable metrics are the ones the
+engine reports: revenue growth, revenue, EBITDA margin, EBITDA, net profit, capex and tax rate, for a fiscal year;
+revenue, EBITDA, margin, net profit and revenue growth also for a quarter, half or nine months from Screener's
+quarterly table. Entries with metric `other`, periods not reported yet, and quarterly capex or tax rate are listed
+as `not_scored` with the reason, never dropped. The scores and the management track record (entries scored, met /
+beaten / missed, average miss) are in `summary.json` and the research pack under `guidance_scoring` and in the
+coverage table. Guidance never changes the model. The per-company PDF does not print the track record yet.
+
+**Results-day refresh.** `--refresh-if-new-results` (with `--ticker`, `--tickers` or `--watchlist`) asks Screener
+for the company page (one request, into a temporary folder so the report cache is untouched) and compares the
+last quarter of its quarterly table with the quarter the last result was built on (`latest_quarter` in
+`summary.json`, else the last history record, else the cached page). A newer quarter re-runs the ticker with
+fresh data and writes `<SYMBOL>_what_changed.json` and `.md`: old and new latest quarter, FY1 / FY2 revenue,
+EBITDA and EPS, target, rating, flags raised and cleared, and guidance scored for the first time. No newer
+quarter: nothing is re-run and the outputs are left alone. The refreshed report is a draft.
+
+**Track record.** For each past report in the history file: the share-price return from the report's price to
+the latest close in the cached market data, whether the direction matched the rating (BUY / ADD followed by a
+rise, REDUCE / SELL by a fall), whether the target was reached within a year, and hit rates by rating. It is a
+price return (dividends excluded) and uses only prices already in `cache/<SYMBOL>/market/`; nothing is downloaded
+for it.
+
+**Layout canary.** `python scripts/canary.py` fetches two live tickers (TCS and RELIANCE by default) and checks
+every table, row, expandable row and schedule item the parser depends on, the ratio list, the classification
+path (two or four levels) and the peer table inside the page (`#peers-table-placeholder`). It exits 1 with a
+message naming the missing table or row, 5 on a network failure, 0 when everything is there. Run it daily or
+before a batch. It is not part of the test suite because it needs the network; its checks
+(`equity_agent/layout_check.py`) are tested offline. The parser's own data-validation errors (exit 4) now name
+the table and row as well.
+
+Not built yet: the batch is not exposed through the tool server (see "Tool server" below).
 
 ## Tool server (MCP over HTTP)
 
@@ -332,6 +424,14 @@ name:
 | 5 | `network_failure` |
 | 6 | `inputs_invalid` |
 | none | `timeout` (job ran longer than the limit) or `interrupted` (server restart) |
+
+**Coverage mode is not a server tool yet (future work).** A `start_batch` tool was left out of step 6 on purpose:
+the job manager is built on one job per ticker (its lock, the 24-hour draft reuse, the per-job time limit and the
+file list all key on a single ticker), so a batch job needs its own job kind, a rule for a ticker that is both in
+a running batch and asked for alone, a longer time limit, a cap on the list length and a way to return
+`coverage.json`. Until then a remote host agent calls `start_draft` per ticker (the server queues them and runs
+one at a time), and an operator with a shell runs `equity-agent --watchlist FILE` against the same output
+folder. No security rule was changed.
 
 ### Job flow
 
@@ -478,6 +578,9 @@ recalculated with LibreOffice when installed, otherwise with the `formulas` pack
 engine. Number formats are checked in Excel when it is installed (Windows, pywin32). Set `EQUITY_AGENT_CACHE_VALUES=0`
 to skip saving calculated values and `EQUITY_AGENT_NO_HISTORY=1` to switch the estimate history and the run log
 (`memory/learnings.json`; `EQUITY_AGENT_RUN_LOG_DIR` moves it) off.
+The coverage-mode tests inject failures with fakes (a runner or engine that raises `NetworkError`, HTTP 429 with
+`Retry-After`) and inject sleeping, so nothing waits; the results-day tests use two saved states of a fixture (the
+earlier one is the fixture without its newest quarter column, `tests/coverage_helpers.py`).
 The tool-server tests run real draft and render jobs against the fixtures; only `tests/test_server_mcp.py` needs the
 `mcp` package (it starts the server on a loopback port and calls it with the SDK client).
 CI (`.github/workflows/tests.yml`) runs the suite on Python 3.10, 3.11 and 3.12, with LibreOffice on 3.11. It sets
@@ -498,6 +601,8 @@ equity_agent/               cli, screener_client, financials, quarterly, drivers
                             market_data, ratios, valuation, checks, peers, technicals, analyst_inputs,
                             narrative, research_pack, history, brand, dashboard, recalc, pdf_report, pipeline,
                             documents, filings, draft_inputs, market_refresh,
+                            batch (coverage mode), coverage (coverage.xlsx / .pdf), retry, guidance_score,
+                            results_day, track_record, layout_check,
                             excel_writer (re-exports equity_agent/excel/ for existing imports)
 equity_agent/excel/         workbook package, one module per sheet or group of sheets: base (sheet names, formats,
                             context, cell helpers), layout, drivers, analyst_inputs, revenue_build, statements,
@@ -508,7 +613,7 @@ equity_agent/server/        tool server: security, config, jobs, service (the si
 config/market.json          market inputs with sources
 legacy/                     previous single-file generator (kept for the banking code)
 scripts/                    capture_fixture, snapshot_results, baseline_report, compare_workbooks,
-                            refresh_market_inputs, trim_filing_sample
+                            refresh_market_inputs, trim_filing_sample, canary (live layout check)
 tests/                      offline tests + fixtures
 .kiro/                      Kiro steering, specs and hooks
 ```

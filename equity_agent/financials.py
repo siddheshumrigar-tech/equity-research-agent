@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import re
 import sys
+import threading
 from dataclasses import asdict, dataclass, field
 from typing import Dict, List, Optional
 
@@ -161,10 +162,25 @@ def _tol(sales: float) -> float:
     return max(2.0, abs(sales) * 0.005)
 
 
+_SECTIONS = threading.local()  # id(Table) -> section name of the company being built, for error messages
+
+
+def _table_name(table: Table) -> str:
+    name = getattr(_SECTIONS, "names", {}).get(id(table))
+    return f"table '{name}'" if name else "table"
+
+
+def _rows_found(table: Table, limit: int = 12) -> str:
+    rows = list(table.rows)
+    return ", ".join(rows[:limit]) + (f", ... ({len(rows)} in all)" if len(rows) > limit else "")
+
+
 def _row(table: Table, label: str, idx: List[int], required: bool = True, warn: Optional[list] = None) -> List[float]:
     if label not in table.rows:
         if required:
-            raise DataValidationError(f"Screener table is missing the '{label}' row.")
+            raise DataValidationError(f"Screener {_table_name(table)} is missing the '{label}' row (rows found: "
+                                      f"{_rows_found(table)}). The page layout may have changed; run "
+                                      f"scripts/canary.py.")
         if warn is not None:
             warn.append(f"'{label}' row not reported by Screener; treated as 0.")
         return [0.0] * len(idx)
@@ -301,8 +317,11 @@ def build_financials(raw: RawCompany) -> CompanyFinancials:
     pl = raw.tables.get("profit-loss")
     bs = raw.tables.get("balance-sheet")
     cf = raw.tables.get("cash-flow")
+    _SECTIONS.names = {id(t): name for name, t in raw.tables.items()}
     if pl is None or bs is None:
-        raise DataValidationError(f"{raw.symbol}: Screener page lacks Profit & Loss or Balance Sheet tables.")
+        gone = [n for n, t in (("profit-loss", pl), ("balance-sheet", bs)) if t is None]
+        raise DataValidationError(f"{raw.symbol}: Screener page lacks the table(s) {', '.join(repr(g) for g in gone)} "
+                                  f"(Profit & Loss / Balance Sheet); tables found: {', '.join(raw.tables) or 'none'}.")
 
     # ---- choose annual columns present in P&L and BS -------------------- #
     pl_annual = [(i, h) for i, h in enumerate(pl.headers) if h.upper() != "TTM" and _period_year(h)]
@@ -311,7 +330,8 @@ def build_financials(raw: RawCompany) -> CompanyFinancials:
     chosen = []
     sales_row = pl.rows.get("Sales")
     if sales_row is None:
-        raise DataValidationError(f"{raw.symbol}: no 'Sales' row on Screener P&L.")
+        raise DataValidationError(f"{raw.symbol}: Screener table 'profit-loss' has no 'Sales' row (rows found: "
+                                  f"{_rows_found(pl)}).")
     for i, h in pl_annual:
         if h not in bs_index:
             continue
@@ -410,7 +430,8 @@ def build_financials(raw: RawCompany) -> CompanyFinancials:
 
     ol = raw.schedule("balance-sheet", bs.schedules.get("Other Liabilities", "Other Liabilities"))
     if not ol:
-        raise DataValidationError(f"{raw.symbol}: Screener has no 'Other Liabilities' breakdown (trade payables needed).")
+        raise DataValidationError(f"{raw.symbol}: Screener has no 'Other Liabilities' breakdown (trade payables needed): "
+                                  f"the schedule of row 'Other Liabilities' in table 'balance-sheet' is missing or empty.")
     L["trade_payables"] = _sched_series(ol, "Trade Payables", labels) or [0.0] * len(labels)
     L["advance_from_customers"] = _sched_series(ol, "Advance from Customers", labels) or [0.0] * len(labels)
     L["minority_interest"] = _sched_series(ol, "Non controlling int", labels) or [0.0] * len(labels)
@@ -423,7 +444,8 @@ def build_financials(raw: RawCompany) -> CompanyFinancials:
 
     oa = raw.schedule("balance-sheet", bs.schedules.get("Other Assets", "Other Assets"))
     if not oa:
-        raise DataValidationError(f"{raw.symbol}: Screener has no 'Other Assets' breakdown (receivables, inventory, cash needed).")
+        raise DataValidationError(f"{raw.symbol}: Screener has no 'Other Assets' breakdown (receivables, inventory, cash "
+                                  f"needed): the schedule of row 'Other Assets' in table 'balance-sheet' is missing or empty.")
     L["inventory"] = _sched_series(oa, "Inventories", labels) or [0.0] * len(labels)
     L["receivables"] = _sched_series(oa, "Trade receivables", labels) or [0.0] * len(labels)
     L["cash"] = _sched_series(oa, "Cash Equivalents", labels) or [0.0] * len(labels)
@@ -529,7 +551,10 @@ def build_financials(raw: RawCompany) -> CompanyFinancials:
     price = parse_number(_top(raw, "Current Price"))
     mcap = parse_number(_top(raw, "Market Cap"))
     if not price or not mcap or price <= 0 or mcap <= 0:
-        raise DataValidationError(f"{raw.symbol}: Screener did not report a current price and market cap.")
+        gone = [k for k, v in (("Current Price", price), ("Market Cap", mcap)) if not v or v <= 0]
+        raise DataValidationError(f"{raw.symbol}: Screener did not report a current price and market cap: the ratio "
+                                  f"list (#top-ratios) has no usable {' or '.join(repr(g) for g in gone)} item (items "
+                                  f"found: {', '.join(raw.top_ratios) or 'none'}).")
     hl = _top(raw, "High / Low") or ""
     parts = [parse_number(p) for p in hl.split("/")] if "/" in hl else [None, None]
 

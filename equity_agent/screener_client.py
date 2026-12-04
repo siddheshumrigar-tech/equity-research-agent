@@ -157,7 +157,8 @@ def parse_company_page(html: str, symbol: str = "") -> dict:
     info = soup.find(attrs={"data-company-id": True})
     if info is None:
         raise DataValidationError(
-            f"Screener page for {symbol or 'symbol'} has no company id; page layout may have changed."
+            f"Screener page for {symbol or 'symbol'} has no company id (no element with a data-company-id "
+            f"attribute); page layout may have changed."
         )
     company_id = info["data-company-id"]
     wh = soup.find(attrs={"data-warehouse-id": True})
@@ -334,28 +335,41 @@ class ScreenerClient:
             return True
         return (time.time() - path.stat().st_mtime) < self.ttl
 
+    # Retry: bounded attempts (``retries``) with exponential back-off and jitter, honouring Retry-After
+    # (equity_agent/retry.py). ``_sleep`` and ``_rand`` are instance-overridable so tests do not wait.
+    retry_policy = None  # a retry.RetryPolicy; None = the default policy with ``retries`` attempts
+    _sleep = staticmethod(time.sleep)
+    _rand = None  # callable returning [0, 1); None = random.random
+
     def _http_get(self, url: str, params: Optional[dict] = None) -> requests.Response:
+        import random
+        from dataclasses import replace
+
+        from .retry import DEFAULT_POLICY, response_retry_after, retryable_status
+
         if self.offline:
             raise NetworkError(f"Offline mode: no cached response for {url} {params or ''}")
+        policy = self.retry_policy or replace(DEFAULT_POLICY, attempts=max(1, int(self.retries)))
         last_exc: Optional[Exception] = None
-        for attempt in range(1, self.retries + 1):
+        for attempt in range(1, policy.attempts + 1):
             wait = self.min_interval - (time.time() - self._last_request)
             if wait > 0:
-                time.sleep(wait)
+                self._sleep(wait)
+            retry_after = None
             try:
                 resp = self.session.get(url, params=params, timeout=self.timeout)
                 self._last_request = time.time()
             except requests.RequestException as exc:
                 last_exc = exc
                 self._last_request = time.time()
-                time.sleep(min(2 ** attempt, 10))
-                continue
-            if resp.status_code == 429 or resp.status_code >= 500:
+            else:
+                if not retryable_status(resp.status_code):
+                    return resp
                 last_exc = NetworkError(f"HTTP {resp.status_code} from {url}")
-                time.sleep(min(2 ** attempt * 2, 30))
-                continue
-            return resp
-        raise NetworkError(f"Could not reach Screener.in ({url}): {last_exc}")
+                retry_after = response_retry_after(resp)
+            if attempt < policy.attempts:  # no wait after the last attempt
+                self._sleep(policy.delay(attempt, retry_after, self._rand or random.random))
+        raise NetworkError(f"Could not reach Screener.in ({url}) after {policy.attempts} attempt(s): {last_exc}")
 
     # -- fetchers ----------------------------------------------------------- #
     def fetch_page(self, symbol: str, consolidated: bool) -> Optional[str]:

@@ -29,15 +29,26 @@ def history_path(output_dir, symbol: str) -> Path:
     return Path(output_dir) / "history" / f"{symbol}.jsonl"
 
 
+def estimates(res) -> dict:
+    """FY1 / FY2 revenue, EBITDA and EPS of a run, keyed by forecast-year label."""
+    F = res.forecast
+    return {lab: {key: round(float(F.lines[line][i]), 2) for key, line, _ in ESTIMATES}
+            for i, lab in enumerate(F.year_labels[:N_YEARS])}
+
+
+def latest_quarter(fin) -> Optional[str]:
+    """Label of the last quarter in Screener's quarterly table ('Sep 2026'), or None."""
+    labels = list(getattr(fin, "quarter_labels", None) or [])
+    return labels[-1] if labels else None
+
+
 def record(res) -> dict:
     """What a final render publishes: FY1 / FY2 revenue, EBITDA and EPS, target, rating, price and date; the
     guidance record (``guidance``: the validated entries of analyst_inputs.json, each with id, metric, period, value
     or low / high, unit, date_given, scoreable and source) so a later run can score it against reported figures; the
     sourced promoter pledge; and the codes of the flags raised, by family."""
-    f, v, F = res.fin, res.valuation, res.forecast
-    est = {}
-    for i, lab in enumerate(F.year_labels[:N_YEARS]):
-        est[lab] = {key: round(float(F.lines[line][i]), 2) for key, line, _ in ESTIMATES}
+    f, v = res.fin, res.valuation
+    est = estimates(res)
     snap = getattr(res, "snapshot", None)
     nar = getattr(res, "narrative", None)
     ai = getattr(res, "analyst", None)
@@ -51,6 +62,7 @@ def record(res) -> dict:
         "target": round(float(v.target_price), 2),
         "rating": v.rating,
         "upside": round(float(v.upside), 4),
+        "latest_quarter": latest_quarter(f),  # what results-day refresh compares Screener with
         "estimates": est,
         "analyst_inputs": res.analyst is not None,
         "guidance": ai.guidance_record() if ai is not None else [],
