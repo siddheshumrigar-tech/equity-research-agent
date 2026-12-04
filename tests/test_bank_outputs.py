@@ -92,7 +92,7 @@ def test_research_pack(sym):
     for key in ("how_to_use", "company", "summary", "flags_to_answer", "all_flags", "flag_categories", "history",
                 "forecast", "drivers", "valuation_detail", "lender", "quarters", "shareholding", "peers",
                 "technicals", "tokens", "analyst_inputs_schema", "analyst_inputs_rules", "documents",
-                "history_record"):
+                "history_record", "writing_rules", "narrative_schema", "narrative_rules"):
         assert key in pack, key
     assert pack["company"]["company_type"] == "lender" and pack["company"]["lender_type"] == res.kind
     assert [f["code"] for f in pack["flags_to_answer"]] == [f.code for f in res.flags if f.severity == "high"]
@@ -126,11 +126,12 @@ def test_tokens():
 
 
 def test_outputs_written_with_excel_and_without_pdf(tmp_path):
+    """``make_pdf=False`` (the CLI's --no-pdf); the PDF is covered in test_bank_report.py."""
     import copy
 
     res = copy.copy(lender_result("AUBANK"))
     assert isinstance(res, LenderResult) and res.is_lender and not res.is_final
-    write_lender_outputs(res, tmp_path)
+    write_lender_outputs(res, tmp_path, make_pdf=False)
     names = sorted(p.name for p in tmp_path.iterdir())
     assert names == ["AUBANK_Financial_Model.xlsx", "AUBANK_research_pack.json", "AUBANK_summary.json"]
     s = json.loads((tmp_path / "AUBANK_summary.json").read_text(encoding="utf-8"))

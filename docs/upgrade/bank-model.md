@@ -1,12 +1,13 @@
 # Bank and NBFC model: every driver, forecast line and valuation leg as a formula
 
-Step 4 of the roadmap: the engine and the Excel workbook. This is the specification the lender sheets were built
-from and the PDF / docs worker writes from. Every formula below is what `equity_agent/bank/` computes; the test files
+Step 4 of the roadmap: the engine, the Excel workbook and the report. This is the specification the lender sheets
+and the lender report were built from. Every formula below is what `equity_agent/bank/` computes; the test files
 `tests/test_bank_*.py` recompute most of them independently.
 
-Status: Python engine and Excel workbook (section 12 maps every formula to its sheet). No PDF section and no
-final `--render` for lenders yet. Lenders still exit with code 3 unless `EQUITY_AGENT_BANKS=1` is set (or
-`bank.pipeline.analyse_lender` is called directly).
+Status: complete and released. Python engine, Excel workbook (section 12 maps every formula to its sheet), PDF
+report, narrative validation with risk shocks, final `--render` with the history file (section 14). Lenders run by
+default; `EQUITY_AGENT_BANKS=0` switches lender coverage off (a lender then exits with code 3). Insurers and
+financial holding / investment companies always exit with code 3.
 
 Notation: FY0 = last reported year, t = 1..5 the forecast years (FY1..FY5), `x_t` a value in year t, Rs Cr unless
 stated. "Screener" = the public company page and its schedules.
@@ -15,7 +16,7 @@ stated. "Screener" = the public company page and its schedules.
 
 | Module | Content |
 |---|---|
-| `bank/__init__.py` | The gate `lenders_enabled()` (`EQUITY_AGENT_BANKS`) |
+| `bank/__init__.py` | The off switch `lenders_enabled()` (`EQUITY_AGENT_BANKS=0`; lenders run by default) |
 | `bank/data.py` | `fetch_lender` (both views + schedules), `classify_lender`, `LenderRaw`, `Classification` |
 | `bank/financials.py` | `BankFinancials`, `build_bank_financials`, `validate` |
 | `bank/drivers.py` | `BankDrivers` (a `drivers.Drivers` subclass), `BankAnchors`, `FlowAnchor`, `build_bank_drivers` |
@@ -24,7 +25,8 @@ stated. "Screener" = the public company page and its schedules.
 | `bank/checks.py` | `run_bank_checks`, `leverage_bound` |
 | `bank/build.py` | Analyst inputs for lenders: `bank_build` (`BankBuild`), `bank_group` (`GroupSOTP`), `detect_group` |
 | `bank/peers.py` | Peer P/B and ROE snapshot (`LenderPeerSet`), cross-check only |
-| `bank/pipeline.py` | `analyse_lender` -> `LenderResult`; `lender_summary_dict`, `build_lender_pack`, `lender_tokens` |
+| `bank/narrative.py` | `LENDER_THESIS_EXHIBITS`, `shock_drivers`, `lender_shocked_target`, `lender_narrative_schema` (section 14) |
+| `bank/pipeline.py` | `analyse_lender` -> `LenderResult`; `write_lender_outputs`, `lender_summary_dict`, `build_lender_pack`, `lender_tokens`, `lender_history_record` |
 
 `LenderResult` (what the Excel and PDF writers receive; `is_lender = True`):
 
@@ -38,6 +40,7 @@ stated. "Screener" = the public company page and its schedules.
 | `detection` | `GroupDetection` | Consolidated vs standalone profit test |
 | `build`, `group`, `analyst` | optional | Sourced bank build, sum of the parts, raw inputs |
 | `flags`, `warnings`, `peers`, `market`, `snapshot`, `technicals`, `palette`, `documents`, `cfg` | | As for industrial companies |
+| `narrative`, `report_*`, `history`, `history_record`, `history_previous`, `estimate_changes`, `history_path` | | As on `pipeline.RunResult` (final render, PDF layout metrics, estimate history) |
 
 The scenario switch works as in the industrial model: `drivers.value(key, scenario, t)` is the only place a
 scenario enters the forecast, and `valuation.scenarios[s]` holds each scenario's legs.
@@ -358,11 +361,12 @@ build with its reconciliation, group detection and sum of the parts). `valuation
 `lender`, `quarters`, `shareholding`, `peers`, `technicals`, `tokens` (`lender_tokens`), `analyst_inputs_schema`,
 `analyst_inputs_rules`, `analyst_inputs_applied`, `history_record`, `documents`.
 
-`write_lender_outputs(res, dir)` writes `<SYMBOL>_Financial_Model.xlsx` (section 12), `<SYMBOL>_summary.json` and
-`<SYMBOL>_research_pack.json`.
+`write_lender_outputs(res, dir, make_pdf=True)` writes `<SYMBOL>_Financial_Model.xlsx` (section 12),
+`<SYMBOL>_Equity_Research_Report.pdf` (section 14), `<SYMBOL>_summary.json` and `<SYMBOL>_research_pack.json`, and
+for a final render appends the history record. The pack also carries `writing_rules`, `narrative_schema` and
+`narrative_rules` (lender exhibit keys and risk-shock drivers).
 
-Not built: narrative validation and `--render` for lenders (the CLI answers exit 3), the history file, the PDF,
-a dashboard sheet.
+Not built: a Dashboard sheet for lenders.
 
 ## 10. Decisions taken in this run (for the reviewer)
 
@@ -451,4 +455,86 @@ the cell of any figure for a cross-reference. A final render should pass the nar
 | Change | Before | After | Numbers that move |
 |---|---|---|---|
 | Sign of the forecast `minority_share` line (`bank/forecast.py`) | `PAT x minority %` (positive), `profit_attributable = PAT - minority_share` | `-PAT x minority %` (Screener sign, as the reported years), `profit_attributable = PAT + minority_share` | Only that line: HDFCBANK FY27E 2,994.51 -> -2,994.51, FY31E 5,070.68 -> -5,070.68 (Rs Cr; `forecast.minority_share` in the research pack). Attributable profit, every valuation number and `tests/fixtures/lenders_snapshot.json` are unchanged |
+
+## 14. Report, narrative and final render (`report/bank_builder.py`, `report/sections/bank_*.py`, `bank/narrative.py`)
+
+`pipeline.analyse` catches the client's "bank layout" error (`exc.bank_layout`) and calls `analyse_lender`;
+`pipeline.write_outputs`, `pipeline.summary_dict` and the CLI digest hand a `LenderResult` to the lender functions.
+Nothing in the report computes a number of its own: `sections/bank_common.lender_metrics` only arranges reported
+and forecast lines on the definitions of sections 3 and 4.
+
+### 14.1 Report sections
+
+The frame is the industrial report's (`ReportDoc`, front page layout and sidebar, contents and bookmarks, the
+exhibit registry, `valuation.flags_block`, `appendix.disclosures`, the narrative sections of
+`sections/research.py`, `technical.technical_view`). Lender sections, in order:
+
+| Section | Module | Content (source on `LenderResult`) |
+|---|---|---|
+| Front page | `bank_front` | Headline, thesis points or the automatic summary, key financials (NII, other income, expenses, attributable profit, EPS, book value per share, P/E, P/B, ROE, ROA, yield), NII and ROE chart, the three legs to the target; sidebar with cost of equity / g |
+| Story in charts | `bank_story` | Six charts: `nii_profit`, `roe`, `asset_growth`, `roa_tree`, `pb_band`, `asset_quality` (shareholding when Screener has no NPA series) |
+| Quarterly results and asset quality | `bank_quarterly` | Last 8 quarters incl. gross and net NPA %, YoY growth chart (or the NPA chart when not yet drawn), FY1 = year to date + remaining quarters per flow (`drivers.flows`) |
+| Financial analysis | `bank_financials.performance` | DuPont for a lender: NII + other income - expenses = PBT, - tax = ROA, x average leverage = ROE (all on average total assets) |
+| Balance sheet, funding and leverage | `bank_financials.balance_sheet` | Structure table, leverage chart against `leverage_bound`, the bound table with the net-worth shortfall |
+| Peer comparison | `bank_peers` | Peer P/B, P/E, ROE and medians; scatter of P/B against ROE; the cross-check in words |
+| Forecasts vs history | `bank_forecasts` | Ratios: 10-year median, 3-year average, last year, FY1-FY5; summary forecast; driver table with bases; the bank build with its reconciliation; analyst inputs |
+| Valuation | `bank_valuation` | Methods to target, sum of the parts (when supplied), cost of equity, residual-income bridge and table (section 6.1), P/B and P/E bands (6.2, 6.3), peer cross-check, Ke x g grids, football field, scenarios, change in estimates, flags |
+| Technical view | industrial | Unchanged |
+| Financial statements | `bank_statements` | Income statement, balance sheet, per-share data and ratios (5 reported + 5 forecast years; 4 or 3 reported years for the largest lenders so the figures fit) |
+| Data notes | `bank_appendix` | Sources, classification, lender methodology, limits, warnings, narrative lint; then the industrial disclosures |
+
+Not in a lender report: costs and working capital, capex and free cash flow, EV/EBITDA, the DCF, ROCE / ROIC.
+Each chart has one key and is drawn once (`bank_common.lender_chart`); a later use prints "See Exhibit N".
+
+### 14.2 Narrative validation and risk shocks
+
+`narrative.check_narrative` passes a lender's tokens (`lender_tokens`), exhibit keys (`LENDER_THESIS_EXHIBITS`:
+`nii_profit`, `roe`, `roa_tree`, `asset_growth`, `asset_quality`, `pb_band`, `leverage`, `peers_pb_roe`, `price`),
+shock drivers and limits to `validate_narrative`. Everything else (citations, frameworks, flag responses, review,
+lint) is the industrial validator.
+
+Risk shock `{driver, delta, years}` (`lender_shocked_target`): the driver is pinned in every forecast year at its
+base-case value (so the straight line to the anchor is unchanged), `delta` is added in the named years, then
+`run_bank_forecast` and `compute_bank_valuation` (same valuation date, peers, group; no scenario extras) give the
+shocked target. Impact = shocked target / target - 1.
+
+| Driver | Unit | Largest \|delta\| | Available |
+|---|---|---|---|
+| `asset_growth` | fraction | 0.20 | always (loan growth with a build) |
+| `nii_ratio` | fraction of average assets | 0.03 | always |
+| `other_income_ratio` | fraction of average assets | 0.02 | always |
+| `tax_rate`, `dividend_payout` | fraction | 0.15, 0.50 | always |
+| `expense_ratio` | fraction of average assets | 0.03 | without a bank build |
+| `cost_to_income` | fraction | 0.20 | with a bank build |
+| `credit_cost` | fraction of average advances | 0.05 | with a bank build (moved on a copy of the build) |
+
+`excess_return_share`, `minority_pct` and the balance-sheet shares are not shock drivers.
+
+### 14.3 Final render and history
+
+`--render`: `analyse_lender` (frozen cache, analyst inputs applied: bank build, bank group) -> `load_narrative` ->
+`write_lender_outputs`. The workbook gets the narrative's `flag_responses` (Checks sheet: "answered"). Unless
+`EQUITY_AGENT_NO_HISTORY` is set, the record
+
+    {date, generated_at, symbol, company_type: "lender", price, price_date, target, rating, upside, latest_quarter,
+     estimates: {FY1, FY2: {net_interest_income, profit_attributable, eps, bvps}}, analyst_inputs, guidance,
+     promoter_pledge, flags: {model, company}, reviewed_by_human}
+
+is appended to `<output>/history/<SYMBOL>.jsonl` after the outputs are written. `history.changes` picks the rows
+from the record (`history.estimate_spec`: `LENDER_ESTIMATES` when the estimates carry `net_interest_income`), so
+the change-in-estimates block, the coverage table's change column, the results-day note and the track record work
+for a lender without a branch of their own.
+
+### 14.4 Decisions taken in this run
+
+| Decision | Why |
+|---|---|
+| The gate became an off switch (`EQUITY_AGENT_BANKS=0`) | Trivial to keep; a deployment that wants the old scope can have it |
+| The client's bank-layout error carries `bank_layout = True`; only that error is handed to the lender model | An insurer in the industrial layout must keep its own rejection and must not be re-fetched as a lender |
+| Risk shocks re-run the model (not estimates only) | The override mechanism of `drivers.Drivers.value` already pins a driver per year; the lender forecast and valuation are cheap to re-run |
+| `expense_ratio` is the credit-shock driver without a build; `credit_cost` and `cost_to_income` with one | With a build the combined ratio is not used; without one credit cost does not exist in the model |
+| Lender sections are their own modules. Three shared helpers changed, additively: `front._sidebar` prints "Cost of equity / g" for a lender (WACC for the rest), `research.thesis(chart_fn, exhibits)` and `charts.pe_band(decimals)` take optional arguments | Asked for; industrial output is unchanged (the defaults are the old behaviour) |
+| Tables show 4 (3) reported years when total assets reach Rs 10 (50) lakh Cr | Seven- and eight-digit figures need wider columns (HDFC Bank, SBI) |
+| A lender report does not contain the words DCF, EBITDA, EV/EBITDA, WACC, ROCE, ROIC, capex, working capital or free cash flow at all | Simplest proof that no industrial section leaked in; `tests/test_bank_report.py` asserts it on every lender PDF |
+| Tests that used HDFCBANK as the rejected ticker use a synthetic insurer (`tests/coverage_helpers.py`) | A bank is no longer rejected; no insurer page is captured, the page is derived from the old HDFCBANK fixture with its classification rewritten |
 

@@ -350,7 +350,8 @@ def _norm_year(y, labels: List[str]) -> Optional[str]:
     return s if s in labels else None
 
 
-def _risk_errors(risks, driver_units: Optional[Dict[str, str]], year_labels: Optional[List[str]]) -> List[str]:
+def _risk_errors(risks, driver_units: Optional[Dict[str, str]], year_labels: Optional[List[str]],
+                 driver_limits: Optional[Dict[str, float]] = None) -> List[str]:
     errs: List[str] = []
     for i, r in enumerate(risks or []):
         if not isinstance(r, dict) or not _filled(r.get("risk")) or not _filled(r.get("impact")):
@@ -379,7 +380,7 @@ def _risk_errors(risks, driver_units: Optional[Dict[str, str]], year_labels: Opt
             errs.append(f"risks[{i}].shock.delta must be a non-zero number in the driver's unit "
                         "(-0.02 = 2 pp for a percentage driver, days for working-capital days).")
         elif key is not None and driver_units is not None:
-            lim = SHOCK_LIMITS.get(driver_units[key], SHOCK_LIMITS["x"])
+            lim = (driver_limits or {}).get(key, SHOCK_LIMITS.get(driver_units[key], SHOCK_LIMITS["x"]))
             if abs(delta) > lim:
                 errs.append(f"risks[{i}].shock.delta {delta} is outside +/-{lim:g} for {key} "
                             f"({'fractions: 0.02 = 2 pp' if driver_units[key] == 'pct' else driver_units[key]}).")
@@ -395,9 +396,13 @@ def _risk_errors(risks, driver_units: Optional[Dict[str, str]], year_labels: Opt
 
 def validate_narrative(data: dict, tokens: Dict[str, str], high_flag_codes: List[str],
                        symbol: Optional[str] = None, driver_units: Optional[Dict[str, str]] = None,
-                       year_labels: Optional[List[str]] = None) -> (List[str], List[str]):
+                       year_labels: Optional[List[str]] = None, exhibits: Optional[Dict[str, str]] = None,
+                       driver_limits: Optional[Dict[str, float]] = None) -> (List[str], List[str]):
     """Errors (any one stops the final render, exit 6) and lint warnings. ``driver_units`` (driver key -> unit) and
-    ``year_labels`` (forecast years) let risk shocks be checked against the model."""
+    ``year_labels`` (forecast years) let risk shocks be checked against the model. ``exhibits`` (default: the
+    industrial ``THESIS_EXHIBITS``) are the chart keys a thesis point may name and ``driver_limits`` the largest
+    shock per driver (default: by unit); a lender passes its own (``bank.narrative``)."""
+    exhibits = THESIS_EXHIBITS if exhibits is None else exhibits
     errs: List[str] = []
     if not isinstance(data, dict):
         return ["narrative must be a JSON object."], []
@@ -413,9 +418,9 @@ def validate_narrative(data: dict, tokens: Dict[str, str], high_flag_codes: List
     for i, p in enumerate(tp):
         if not isinstance(p, dict) or not str(p.get("title", "")).strip() or not str(p.get("text", "")).strip():
             errs.append(f"thesis_points[{i}] needs 'title' and 'text'.")
-        elif str(p.get("exhibit") or "").strip() and str(p["exhibit"]).strip() not in THESIS_EXHIBITS:
+        elif str(p.get("exhibit") or "").strip() and str(p["exhibit"]).strip() not in exhibits:
             errs.append(f"thesis_points[{i}].exhibit '{p['exhibit']}' is not a chart key (use "
-                        f"{', '.join(THESIS_EXHIBITS)}).")
+                        f"{', '.join(exhibits)}).")
     errs += _market_share_errors(data.get("market_share"))
     srcs = data.get("sources") or []
     ids = set()
@@ -436,7 +441,7 @@ def validate_narrative(data: dict, tokens: Dict[str, str], high_flag_codes: List
         errs.append("sources must list at least one source.")
     errs += _framework_errors(data)
     errs += _review_errors(data.get("review"))
-    errs += _risk_errors(data.get("risks"), driver_units, year_labels)
+    errs += _risk_errors(data.get("risks"), driver_units, year_labels, driver_limits)
     fr = data.get("flag_responses") or {}
     for code in high_flag_codes:
         if not str(fr.get(code, "")).strip():
@@ -474,10 +479,20 @@ def check_narrative(data, res, high_flag_codes: List[str]):
 
     The same checks ``load_narrative`` applies before a render, without raising, so a caller (the tool server's
     validate-only tool) can report every error and lint. Risk impacts are computed only when there are no errors."""
-    tokens = build_tokens(res)
     labels = list(res.forecast.year_labels)
-    errs, lint = validate_narrative(data, tokens, high_flag_codes, res.fin.symbol,
-                                    driver_units={d.key: d.unit for d in res.drivers}, year_labels=labels)
+    if getattr(res, "is_lender", False):  # lender tokens, exhibit keys and shock drivers (bank.narrative)
+        from .bank import narrative as lender
+        from .bank.pipeline import lender_tokens
+
+        tokens = lender_tokens(res)
+        errs, lint = validate_narrative(data, tokens, high_flag_codes, res.fin.symbol,
+                                        driver_units=lender.shock_units(res), year_labels=labels,
+                                        exhibits=lender.LENDER_THESIS_EXHIBITS,
+                                        driver_limits=lender.shock_limits(res))
+    else:
+        tokens = build_tokens(res)
+        errs, lint = validate_narrative(data, tokens, high_flag_codes, res.fin.symbol,
+                                        driver_units={d.key: d.unit for d in res.drivers}, year_labels=labels)
     if errs:
         return errs, lint, tokens, []
     impacts = risk_impacts(res, data.get("risks") or [])
@@ -489,13 +504,19 @@ def check_narrative(data, res, high_flag_codes: List[str]):
 # risk impacts
 # --------------------------------------------------------------------------- #
 def _shock_text(res, shock: dict, years: List[str]) -> str:
-    d = res.drivers.items[shock["driver"]]
     delta = float(shock["delta"])
-    size = (f"{delta * 100:+.1f} pp" if d.unit == "pct" else f"{delta:+.0f} days" if d.unit == "days"
-            else f"{delta:+.2f}x")
+    if getattr(res, "is_lender", False):  # ratios to average assets move by fractions of a point: two decimals
+        from .bank.narrative import shock_label
+
+        label, size = shock_label(res, shock["driver"]), f"{delta * 100:+.2f} pp"
+    else:
+        d = res.drivers.items[shock["driver"]]
+        label = d.label
+        size = (f"{delta * 100:+.1f} pp" if d.unit == "pct" else f"{delta:+.0f} days" if d.unit == "days"
+                else f"{delta:+.2f}x")
     span = years[0] if len(years) == 1 else (f"{years[0]}-{years[-1]}" if _consecutive(res, years)
                                              else ", ".join(years))
-    return f"{d.label} {size} in {span}"
+    return f"{label} {size} in {span}"
 
 
 def _consecutive(res, years: List[str]) -> bool:
@@ -509,6 +530,10 @@ def shocked_target(res, driver: str, delta: float, years: List[str]) -> float:
     import copy
     from datetime import date
 
+    if getattr(res, "is_lender", False):  # the lender model re-runs (bank forecast, residual income, P/B, P/E)
+        from .bank.narrative import lender_shocked_target
+
+        return lender_shocked_target(res, driver, delta, years)
     from .drivers import Override
     from .model_engine import run_forecast
     from .valuation import compute_valuation

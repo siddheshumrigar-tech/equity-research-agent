@@ -26,6 +26,11 @@ the render.
    question the company (cash conversion, receivables, promoter stake, other income, pledge): answer with the cause.
    Record management guidance in `guidance` and the promoter pledge in `promoter_pledge` (both sourced, see `AGENT.md`).
 10. Never add the `review` block. Only a human analyst adds it.
+11. A bank or an NBFC (`company.company_type` = `lender` in the pack) uses the lender contract (`AGENT.md` 3c): the
+    pack's own `tokens` (`{{net_interest_income_latest}}`, `{{cost_of_equity}}`, `{{current_pb}}`; no
+    `{{revenue_latest}}` or `{{wacc}}`), the lender exhibit keys in `narrative_rules.thesis_exhibits`, risk shocks
+    only on `narrative_rules.risk_shock_drivers`, and in the analyst inputs `bank_build` / `bank_group` instead of
+    `driver_overrides`, `revenue_build`, `sotp`, `peers` and `segments` (those are rejected).
 
 After writing, run `python generate_equity_report.py --ticker <SYMBOL> --render` and pass `summary.json` rating,
 target, flags, warnings and `narrative_lint` on to the user.

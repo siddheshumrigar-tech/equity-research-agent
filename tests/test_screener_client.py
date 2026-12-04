@@ -45,9 +45,14 @@ def test_parse_schedule_skips_meta_keys():
     assert out["Material Cost"].amounts == {"Mar 2025": 1390.0}
 
 
-def test_bank_is_rejected(client):
-    with pytest.raises(BankNotSupported):
+def test_bank_layout_is_not_read_by_the_industrial_client(client):
+    """``fetch_company`` reads the industrial layout only. For a page in the bank / financial layout it raises an
+    error marked ``bank_layout``, which ``pipeline.analyse`` hands to the lender model; the message no longer says
+    that banks are unsupported."""
+    with pytest.raises(BankNotSupported) as exc:
         client.fetch_company("HDFCBANK")
+    assert getattr(exc.value, "bank_layout", False) is True
+    assert "bank / financial statement layout" in str(exc.value) and "not yet supported" not in str(exc.value)
     assert BankNotSupported.exit_code == 3
 
 

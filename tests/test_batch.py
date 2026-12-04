@@ -9,7 +9,11 @@ import pytest
 from equity_agent import batch, cli
 from equity_agent.errors import NetworkError
 
-from conftest import FIXTURES
+from coverage_helpers import INSURER, rejected_cache
+
+# the industrial fixtures plus a synthetic insurer: the ticker that is still rejected (exit 3) since banks and NBFCs
+# run through the lender model
+FIXTURES = rejected_cache()
 
 
 def write_summary(out, sym, etr=0.10, rating="ADD", stage="draft", **extra):
@@ -54,7 +58,7 @@ class Runner:
 
 
 NET = (5, "NetworkError", "Could not reach Screener.in")
-BANK = (3, "BankNotSupported", "X is a bank")
+BANK = (3, "BankNotSupported", "X is an insurer")  # a company type that is not supported (exit 3)
 
 
 def run(out, symbols, runner, **kw):
@@ -210,7 +214,7 @@ def test_fifty_ticker_watchlist_survives_injected_network_failures(tmp_path):
 @pytest.fixture(scope="module")
 def cli_batch(tmp_path_factory):
     out = tmp_path_factory.mktemp("coverage")
-    code = cli.main(["--tickers", "TCS,HDFCBANK,NOPE,tatatech.ns", "--offline", "--cache-dir", str(FIXTURES),
+    code = cli.main(["--tickers", f"TCS,{INSURER},NOPE,tatatech.ns", "--offline", "--cache-dir", str(FIXTURES),
                      "--output-dir", str(out), "--no-pdf"])
     return out, code, json.loads((out / "coverage.json").read_text(encoding="utf-8"))
 
@@ -218,8 +222,9 @@ def cli_batch(tmp_path_factory):
 def test_cli_batch_on_fixtures(cli_batch):
     out, code, cov = cli_batch
     e = by_symbol(cov)
-    assert [e[s]["status"] for s in ("TCS", "HDFCBANK", "NOPE", "TATATECH")] == ["ok", "rejected", "failed", "ok"]
-    assert e["HDFCBANK"]["exit_code"] == 3 and e["HDFCBANK"]["error_type"] == "BankNotSupported"
+    assert [e[s]["status"] for s in ("TCS", INSURER, "NOPE", "TATATECH")] == ["ok", "rejected", "failed", "ok"]
+    assert e[INSURER]["exit_code"] == 3 and e[INSURER]["error_type"] == "BankNotSupported"
+    assert "insurer" in e[INSURER]["message"]
     assert e["NOPE"]["exit_code"] == 5 and e["NOPE"]["attempts"] == 1  # offline: no ticker-level retry
     assert code == 5 and cov["exit_code"] == 5  # the only failure is a network failure
     for sym in ("TCS", "TATATECH"):
@@ -241,14 +246,14 @@ def test_cli_batch_rerun_reuses_and_single_ticker_still_works(cli_batch, monkeyp
     calls = []
     real = cli._run_single
     monkeypatch.setattr(cli, "_run_single", lambda args: calls.append(args.ticker) or real(args))
-    code = cli.main(["--tickers", "TCS,HDFCBANK,TATATECH", "--offline", "--cache-dir", str(FIXTURES),
+    code = cli.main(["--tickers", f"TCS,{INSURER},TATATECH", "--offline", "--cache-dir", str(FIXTURES),
                      "--output-dir", str(out), "--no-pdf"])
     assert code == 0 and calls == []  # everything fresh; NOPE no longer on the list
     cov = json.loads((out / "coverage.json").read_text(encoding="utf-8"))
-    assert [e["symbol"] for e in cov["tickers"]] == ["TCS", "HDFCBANK", "TATATECH"] and cov["counts"]["reused"] == 3
+    assert [e["symbol"] for e in cov["tickers"]] == ["TCS", INSURER, "TATATECH"] and cov["counts"]["reused"] == 3
     capsys.readouterr()
-    assert cli.main(["--ticker", "HDFCBANK", "--offline", "--cache-dir", str(FIXTURES), "--output-dir", str(out)]) == 3
-    assert calls == ["HDFCBANK"] and "BankNotSupported" in capsys.readouterr().err
+    assert cli.main(["--ticker", INSURER, "--offline", "--cache-dir", str(FIXTURES), "--output-dir", str(out)]) == 3
+    assert calls == [INSURER] and "BankNotSupported" in capsys.readouterr().err
 
 
 def test_cli_ticker_level_retry_with_an_injected_network_error(tmp_path, monkeypatch):
@@ -263,12 +268,12 @@ def test_cli_ticker_level_retry_with_an_injected_network_error(tmp_path, monkeyp
 
     monkeypatch.setattr(cli, "analyse", flaky)
     monkeypatch.setattr(batch, "_sleep", sleeps.append)
-    code = cli.main(["--tickers", "TCS,HDFCBANK", "--cache-dir", str(FIXTURES), "--output-dir", str(tmp_path),
+    code = cli.main(["--tickers", f"TCS,{INSURER}", "--cache-dir", str(FIXTURES), "--output-dir", str(tmp_path),
                      "--no-pdf"])
     cov = json.loads((tmp_path / "coverage.json").read_text(encoding="utf-8"))
     e = by_symbol(cov)
-    assert seen == ["TCS", "HDFCBANK", "TCS"] and sleeps == [batch.NETWORK_RETRY_WAIT]
-    assert e["TCS"]["status"] == "ok" and e["TCS"]["attempts"] == 2 and e["HDFCBANK"]["status"] == "rejected"
+    assert seen == ["TCS", INSURER, "TCS"] and sleeps == [batch.NETWORK_RETRY_WAIT]
+    assert e["TCS"]["status"] == "ok" and e["TCS"]["attempts"] == 2 and e[INSURER]["status"] == "rejected"
     assert code == 0
 
 
@@ -289,7 +294,7 @@ def test_cli_usage_errors(argv, message, capsys, tmp_path):
 
 def test_cli_watchlist_file(tmp_path, monkeypatch):
     wl = tmp_path / "w.txt"
-    wl.write_text("# one bank\nHDFCBANK # a bank: rejected\n", encoding="utf-8")
+    wl.write_text(f"# one insurer\n{INSURER} # an insurer: rejected\n", encoding="utf-8")
     code = cli.main(["--watchlist", str(wl), "--offline", "--cache-dir", str(FIXTURES), "--output-dir",
                      str(tmp_path / "out"), "--no-pdf"])
     cov = json.loads((tmp_path / "out" / "coverage.json").read_text(encoding="utf-8"))

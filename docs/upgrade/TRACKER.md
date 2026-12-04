@@ -8,7 +8,7 @@ Status of the steps in [ROADMAP.md](ROADMAP.md). Update this file in the branch 
 | 2 | Hermes tool server and packaging | Done | `feat/hermes-server` | See below |
 | 2b | Quality flags and guidance record | Done | `feat/quality-flags` (stacked on `feat/hermes-server`) | See below |
 | 3 | Split the Excel writer into per-sheet modules | Done | `refactor/excel-split` (stacked on `feat/quality-flags`) | See below |
-| 4 | Bank and NBFC coverage | In progress: engine and workbook built | `feat/banks` (stacked on `feat/coverage-mode`) | Behind `EQUITY_AGENT_BANKS=1`: Excel model, summary and research pack. PDF, narrative validation, final render and user docs outstanding. See below and `bank-model.md` |
+| 4 | Bank and NBFC coverage | Done | `feat/banks` (stacked on `feat/coverage-mode`) | Lenders run by default (draft and final, PDF, Excel, summary, pack, history); `EQUITY_AGENT_BANKS=0` is an off switch. Insurers and holding / investment companies still exit 3. See "Step 4, report and release" and `bank-model.md` |
 | 5 | Automated research inputs | Part 1 done; filing discovery outstanding | `feat/research-inputs` (stacked on `refactor/excel-split`) | See below and `step5-source-spike.md` |
 | 6 | Coverage mode, data resilience and guidance scoring | Done except the server batch tool | `feat/coverage-mode` (stacked on `feat/research-inputs`) | See below |
 | 7 | Valuation depth | Not started | | |
@@ -334,4 +334,97 @@ Status of the steps in [ROADMAP.md](ROADMAP.md). Update this file in the branch 
   that path in Excel, and the Drivers scenario row would then hold text.
 * Analyst Inputs lists the bank build as one row per KPI (first and last forecast value); the full series is on
   the Bank Build sheet.
+
+## Step 4, report and release: what was built
+
+The two earlier step 4 sections describe the state at the time (a gate, no PDF, no final render). This section
+supersedes those statements: the gate is removed and lenders are a complete product.
+
+* **PDF report for lenders**, draft and final: `equity_agent/report/bank_builder.py` and
+  `report/sections/bank_*.py` (front, story, quarterly, financials, forecasts, valuation, peers, statements,
+  appendix, common). The industrial frame is reused (front page and sidebar, contents and bookmarks, exhibit
+  registry, both flag blocks, narrative sections, technical view, sources, disclosures). No working-capital,
+  capex / free-cash-flow, EV/EBITDA or DCF section. Section map: `bank-model.md` 14.1.
+* **Narrative and analyst inputs**: `narrative.check_narrative` validates a lender with lender tokens, the lender
+  exhibit keys and risk shocks on lender drivers. A shock re-runs the lender forecast and valuation
+  (`bank/narrative.py`); it is not an estimate. Industrial tokens, exhibit keys and input blocks are rejected.
+  The research pack carries `writing_rules`, `narrative_schema`, `narrative_rules` (exhibit keys, shock drivers
+  with limits and base-case values) and the lender analyst-input schema and rules.
+* **Final render**: `--render` validates, applies the bank build / sum of the parts, writes PDF, Excel and summary,
+  passes `flag_responses` to the workbook and appends the history record (lender estimates: FY1 / FY2 net interest
+  income, attributable profit, EPS, book value per share). `EQUITY_AGENT_NO_HISTORY` is respected.
+  `history.changes` reads lender records, so the change in estimates, the coverage table, the results-day note
+  and the track record work for a lender.
+* **Gate removed**: lenders run by default. `EQUITY_AGENT_BANKS=0` (also `false`, `off`, `no`) switches them off.
+  Exit 3 remains for insurers, financial holding / investment companies and other non-lenders in the financial
+  layout; no message says banks are unsupported.
+* **Sample host-agent files**: `tests/fixtures/agent/AUBANK_narrative.json` (every narrative section) and
+  `AUBANK_analyst_inputs.json` (a LABELLED SAMPLE bank build back-solved from the fixture so it reconciles;
+  not reported figures).
+* **Docs**: README (scope, sources, lender section with workbook tabs, method and limits), AGENT.md section 3c,
+  steering (`product.md`, `modelling-rules.md`, `structure.md`, `tech.md`, `host-agent-research.md`),
+  `bank-model.md` section 14.
+
+### Verified on the fixtures (4 December 2026, offline, through the CLI)
+
+| Lender | Draft exit | Draft pages | High flags in the draft | Render exit | Final pages | High flags unanswered |
+|---|---|---|---|---|---|---|
+| HDFCBANK | 0 | 13 | `BANK_GROUP_NO_SOTP` | 0 | 15 | 0 |
+| SBIN | 0 | 13 | `BANK_GROUP_NO_SOTP` | 0 | 15 | 0 |
+| AUBANK | 0 | 13 | none | 0 | 15 | 0 |
+| LICHSGFIN | 0 | 13 | none | 0 | 15 | 0 |
+| BAJFINANCE | 0 | 13 | `RI_MULTIPLES_DIVERGENCE`, `BANK_GROUP_NO_SOTP` | 0 | 15 | 0 |
+
+The renders use the sample narrative with the symbol changed and no analyst inputs. AUBANK with the sample bank
+build: render exit 0, 16 pages, MODEL CHECKS OK after recalculation. A bank group with a sum of the parts is
+rendered for HDFCBANK on synthetic inputs (test only). Full suite: 1035 passed, 3 skipped. The 11 industrial
+fixture workbooks compare identical to those of `730cb49` except the cells that hold the fixture's file time and
+the path of the analyst-inputs file (the base set was built from an export in another folder).
+
+### Tests
+
+* `tests/test_bank_report.py` (new, 56 tests): layout rules on the five draft PDFs and the five final PDFs (page
+  fill, no page ending on a heading, one hard break, no negative zero, fonts), sections and bookmarks, absence of
+  industrial terms, flag blocks, narrative validation, risk shocks against an independent recomputation, research
+  pack, both CLI steps with history, change in estimates, coverage mode and results-day refresh with lenders,
+  guidance scoring from history, the server's file list and both steps through the tool service, peer sets.
+* Changed: tests that used HDFCBANK as the rejected ticker now use a synthetic insurer (`SAMPLELIFE`, derived in
+  `tests/coverage_helpers.py` from the old HDFCBANK fixture page with its classification rewritten; nothing
+  captured): `test_pdf_cli.py::test_cli_bank_exit_code` (renamed `test_cli_unsupported_company_type_exit_code`),
+  four tests in `test_batch.py`, `test_results_day.py::test_batch_refreshes_only_tickers_with_new_results`,
+  `test_server_jobs.py::test_real_failures_carry_the_cli_exit_code`, two tests in `test_server_tools.py`, the MCP
+  two-step test, and the fake rejection message shared by `test_batch.py` / `test_coverage_table.py`.
+  `test_screener_client.py::test_bank_is_rejected` became `test_bank_layout_is_not_read_by_the_industrial_client`
+  (the client still raises for the bank layout; the pipeline hands it to the lender model).
+  `test_bank_data.py`: the gate tests became off-switch tests. `test_bank_outputs.py` / `test_bank_workbook.py`:
+  `make_pdf=False` where only the workbook is under test.
+
+### Decisions for the reviewer (step 4, report and release)
+
+See `bank-model.md` 14.4. In short: the gate is kept as an off switch; risk shocks re-run the model; lender
+sections are separate modules and three shared helpers gained optional behaviour (`front._sidebar`,
+`research.thesis`, `charts.pe_band`); `history.changes` chooses its rows from the record.
+
+### Known limits (stated in README and in every lender report; not fixed)
+
+* The automatic core cannot separate provisions from operating costs, so it understates a credit shock.
+* Long-run anchors are 10-year medians, which pull HDFC Bank (merged in FY24) and SBI (bad-loan years) toward
+  older levels.
+* Residual-income values sit well below market prices for strong franchises at the configured cost of equity
+  (57% of the price for Bajaj Finance, 63% SBI, 74% HDFC Bank and AU Small Finance Bank on the fixtures).
+* The bank-group threshold is 5% of profit (the roadmap's starting value was 10%, which misses HDFC Bank and SBI).
+* SBI's standalone page on Screener is inconsistent in FY17-FY18, so a sum of the parts for SBIN stops with exit 4.
+* Listed subsidiaries' market values are sourced inputs, not fetched.
+* The bank build and the sum of the parts are tested on synthetic inputs only.
+
+### Open issues (step 4, report and release)
+
+* No live run: everything was verified offline on the fixtures. A live lender run (network, a lender whose peers
+  are not cached) was not made.
+* No Dashboard sheet for lenders; no screenshots of a lender report in README.
+* The lender PDF was checked by rendering pages to images for AUBANK (draft and final) and selected pages of
+  HDFCBANK, SBIN and BAJFINANCE; the other pages are covered by the layout metrics and text checks only.
+* Offline, `fetch_peer_snapshot` / `fetch_lender_peer` raise a network error when only one view of a peer page is
+  cached (the callers skip such a peer); unchanged behaviour, seen while writing the peer test.
+* The canary still checks the non-financial layout only; a lender layout change shows as exit 4 on a lender run.
 

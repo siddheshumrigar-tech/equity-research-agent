@@ -305,8 +305,10 @@ class Charts:
         return self._save(fig, name)
 
     def pe_band(self, name, labels, values, median: float, current: Optional[float], w, h,
-                base: Optional[float] = None) -> Optional[str]:
-        """Fiscal-year-end P/E bars, the current P/E, the median and the base (target) multiple as reference lines."""
+                base: Optional[float] = None, decimals: int = 0) -> Optional[str]:
+        """Fiscal-year-end P/E bars, the current P/E, the median and the base (target) multiple as reference lines.
+        ``decimals``: decimals of the multiples (0 for a P/E; a price-to-book band passes 1)."""
+        d = decimals
         if not values:
             return None
         labs, vals = list(labels), list(values)
@@ -318,13 +320,13 @@ class Charts:
         fig, ax = self._fig(w, h)
         ax.bar(labs, vals, color=cols, width=0.6)
         for i, v in enumerate(vals):
-            ax.text(i, v, f"{v:.0f}x", ha="center", va="bottom", fontsize=5.8, color=INK)
-        ax.axhline(median, color="#B91C1C", ls="--", lw=0.8, label=f"Median of fiscal year-ends {median:.0f}x")
+            ax.text(i, v, f"{v:.{d}f}x", ha="center", va="bottom", fontsize=5.8, color=INK)
+        ax.axhline(median, color="#B91C1C", ls="--", lw=0.8, label=f"Median of fiscal year-ends {median:.{d}f}x")
         if base is not None:
-            ax.axhline(base, color=INK, ls=":", lw=0.8, label=f"Target multiple {base:.0f}x")
+            ax.axhline(base, color=INK, ls=":", lw=0.8, label=f"Target multiple {base:.{d}f}x")
         ax.legend(loc="lower left", bbox_to_anchor=(0, 1.0), handlelength=1.6, borderaxespad=0.2, ncol=2)
         ax.set_ylim(0, max(vals + [median]) * 1.15)
-        ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:.0f}x"))
+        ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:.{d}f}x"))
         self._ax(ax)
         return self._save(fig, name)
 

@@ -204,7 +204,11 @@ def _thesis_chart(r: R, key: str, w: float, h: float, name: str):
     return None, "", ""
 
 
-def thesis(r: R, num: int) -> list:
+def thesis(r: R, num: int, chart_fn=None, exhibits=None) -> list:
+    """``chart_fn`` / ``exhibits``: the chart builder and the valid chart keys (default: the industrial ones; a
+    lender report passes its own, see ``sections.bank_common.lender_chart``)."""
+    chart_fn = chart_fn or _thesis_chart
+    exhibits = THESIS_EXHIBITS if exhibits is None else exhibits
     if not _has(r, "thesis_points"):
         return []
     out = section_title(r.theme, "Investment thesis", num)
@@ -216,9 +220,9 @@ def thesis(r: R, num: int) -> list:
         p = None
         if r.ex.number(key):  # already drawn (story in charts): point to it instead of a second copy
             body.append(r.ex.reference(key))
-        elif key in THESIS_EXHIBITS:
+        elif key in exhibits:
             wc, hc = HALF_W * 0.92, 140
-            p, ex_title, src = _thesis_chart(r, key, wc, hc, f"thesis_{k}")
+            p, ex_title, src = chart_fn(r, key, wc, hc, f"thesis_{k}")
         if p and len(str(tp["text"])) <= 900:
             chart = r.ex.make(ex_title, r.img(p, wc, hc), src, key=key)
             out.append(KeepTogether([title, pair(body, chart, w_left=0.52)]))

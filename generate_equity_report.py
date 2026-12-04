@@ -13,7 +13,8 @@ Writes to ./output:
 Two-step agent workflow: run once (draft), write {SYMBOL}_narrative.json (and optionally
 {SYMBOL}_analyst_inputs.json) from the research pack, then run again with --render.
 
-Exit codes: 0 ok, 2 symbol not found, 3 bank/financial not supported,
+Exit codes: 0 ok, 2 symbol not found, 3 company type not supported (insurers,
+financial holding / investment companies; banks and NBFCs run through the lender model),
 4 data validation failed, 5 network failure, 6 narrative / analyst inputs invalid, 1 other error.
 On failure a summary JSON with "status": "error" is still written.
 """

@@ -1,0 +1,157 @@
+{
+  "symbol": "AUBANK",
+  "prepared_by": "TEST FIXTURE - sample values to exercise the code, not research",
+  "as_of": "2026-12-04",
+  "_note": "LABELLED SAMPLE. The bank build below is derived arithmetically from tests/fixtures/lenders/AUBANK so that it reconciles with the reported base year; none of its KPIs is a figure the bank reported.",
+  "bank_build": {
+    "basis": "standalone",
+    "rationale": "SAMPLE build: advances are set to 62% of reported total assets and the margin, cost to income and credit cost are back-solved from the Screener fixture so that the base year reconciles. Not reported figures.",
+    "kpis": {
+      "advances": {
+        "history": {
+          "FY24": 67844.12,
+          "FY25": 97864.52,
+          "FY26": 118914.14
+        },
+        "growth": {
+          "FY27": 0.22,
+          "FY28": 0.21,
+          "FY29": 0.2,
+          "FY30": 0.2,
+          "FY31": 0.19
+        },
+        "source": {
+          "type": "investor_presentation",
+          "title": "SAMPLE investor presentation Q2 FY27 (illustrative, not a real document)",
+          "url": "https://example.com/aubank-presentation",
+          "date": "2026-10-25"
+        }
+      },
+      "net_interest_margin": {
+        "history": {
+          "FY24": 0.057403,
+          "FY25": 0.066615,
+          "FY26": 0.057913
+        },
+        "forecast": {
+          "FY27": 0.059913,
+          "FY28": 0.059913,
+          "FY29": 0.058913,
+          "FY30": 0.057913,
+          "FY31": 0.057913
+        },
+        "source": {
+          "type": "investor_presentation",
+          "title": "SAMPLE investor presentation Q2 FY27 (illustrative, not a real document)",
+          "url": "https://example.com/aubank-presentation",
+          "date": "2026-10-25"
+        }
+      },
+      "cost_to_income": {
+        "history": {
+          "FY24": 0.599757,
+          "FY25": 0.640841,
+          "FY26": 0.604855
+        },
+        "forecast": {
+          "FY27": 0.599855,
+          "FY28": 0.594855,
+          "FY29": 0.589855,
+          "FY30": 0.584855,
+          "FY31": 0.584855
+        },
+        "source": {
+          "type": "investor_presentation",
+          "title": "SAMPLE investor presentation Q2 FY27 (illustrative, not a real document)",
+          "url": "https://example.com/aubank-presentation",
+          "date": "2026-10-25"
+        }
+      },
+      "credit_cost": {
+        "history": {
+          "FY24": 0.012,
+          "FY25": 0.012,
+          "FY26": 0.012
+        },
+        "forecast": {
+          "FY27": 0.013,
+          "FY28": 0.012,
+          "FY29": 0.012,
+          "FY30": 0.011,
+          "FY31": 0.011
+        },
+        "source": {
+          "type": "investor_presentation",
+          "title": "SAMPLE investor presentation Q2 FY27 (illustrative, not a real document)",
+          "url": "https://example.com/aubank-presentation",
+          "date": "2026-10-25"
+        }
+      }
+    },
+    "info": {
+      "casa_ratio": {
+        "history": {
+          "FY24": 0.33,
+          "FY25": 0.29,
+          "FY26": 0.29
+        },
+        "source": {
+          "type": "investor_presentation",
+          "title": "SAMPLE investor presentation Q2 FY27 (illustrative, not a real document)",
+          "url": "https://example.com/aubank-presentation",
+          "date": "2026-10-25"
+        }
+      },
+      "capital_adequacy": {
+        "history": {
+          "FY24": 0.201,
+          "FY25": 0.201,
+          "FY26": 0.195
+        },
+        "source": {
+          "type": "investor_presentation",
+          "title": "SAMPLE investor presentation Q2 FY27 (illustrative, not a real document)",
+          "url": "https://example.com/aubank-presentation",
+          "date": "2026-10-25"
+        }
+      },
+      "slippages": {
+        "history": {
+          "FY24": 0.018,
+          "FY25": 0.031,
+          "FY26": 0.027
+        },
+        "source": {
+          "type": "investor_presentation",
+          "title": "SAMPLE investor presentation Q2 FY27 (illustrative, not a real document)",
+          "url": "https://example.com/aubank-presentation",
+          "date": "2026-10-25"
+        }
+      }
+    }
+  },
+  "catalysts": [
+    {
+      "date": "2027-01-25",
+      "event": "Q3 FY27 results",
+      "impact": "neutral",
+      "source": {
+        "type": "exchange_filing",
+        "title": "SAMPLE board meeting notice",
+        "url": "https://example.com/notice",
+        "date": "2026-12-01"
+      }
+    },
+    {
+      "date": "Q1 FY28",
+      "event": "Sample decision on a universal bank licence",
+      "impact": "positive",
+      "source": {
+        "type": "news",
+        "title": "SAMPLE news item",
+        "url": "https://example.com/news",
+        "date": "2026-11-15"
+      }
+    }
+  ]
+}

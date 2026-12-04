@@ -200,6 +200,17 @@ class LenderInputs:
     def guidance_record(self) -> List[dict]:
         return self.common.guidance_record()
 
+    @property
+    def catalysts(self) -> List[dict]:
+        """Sourced catalysts (the shared block), shown in the report's risks and catalysts section."""
+        return list(self.common.catalysts)
+
+    @property
+    def segments(self) -> List[dict]:
+        """Always empty: segments are rejected for a lender (the report sections shared with industrial
+        companies read this attribute)."""
+        return []
+
     def entries(self) -> List[dict]:
         """Flat list of the inputs (research pack; later the Excel 'Analyst Inputs' sheet and the PDF)."""
         out = []

@@ -8,6 +8,9 @@ inclusion: always
 
 Turns an NSE symbol into three outputs built from reported Screener.in financials and yfinance market data:
 
+Non-financial companies and lenders (banks and NBFCs) are covered. A lender gets the same three outputs from the
+lender model (`equity_agent/bank/`): forecast on total assets, valuation on residual income, price to book and P/E.
+
 1. An Excel valuation model: Tesla-style Dashboard in the company's brand colour, 3-statement model (reported actuals
    plus a 5-year forecast), revenue build, schedules, 3-stage DCF, valuation summary, peers, scenarios, ratios and a
    Checks sheet. Every forecast and valuation item is a live formula.
@@ -37,13 +40,18 @@ Turns an NSE symbol into three outputs built from reported Screener.in financial
 * Every analyst input and narrative fact carries a source.
 * Every high-severity credibility flag needs a written answer in the narrative.
 * Reports state whether a human analyst reviewed them.
-* Banks and NBFCs are out of scope (exit 3).
+* Banks and NBFCs run through the lender model by default (`EQUITY_AGENT_BANKS=0` switches it off). Insurers,
+  financial holding / investment companies and other non-lenders in Screener's financial layout are out of scope
+  (exit 3).
+* A lender report never shows a section that makes no sense for a lender (working capital, capex / free cash flow,
+  EV/EBITDA, DCF), and says plainly when it runs on the automatic core (provisions not separated from operating
+  costs).
 * The output is educational, model-generated research. It is not investment advice or a SEBI-registered research
   report. Keep the disclaimers.
 
 ## Stable interfaces (do not break)
 
-* CLI flags in `generate_equity_report.py` and the exit codes: 0 ok, 1 other, 2 symbol not found, 3 bank / financial company, 4 data
+* CLI flags in `generate_equity_report.py` and the exit codes: 0 ok, 1 other, 2 symbol not found, 3 company type not supported (insurers, holding companies), 4 data
   validation, 5 network, 6 narrative / analyst inputs invalid.
 * Output file names under `output/` and `pdf_report.write_pdf(path, res)`.
 * `coverage.json` (per-ticker keys and the batch exit-code rule) and the `<SYMBOL>_what_changed.json` note.

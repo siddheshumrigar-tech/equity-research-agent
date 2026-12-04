@@ -12,8 +12,11 @@ from equity_agent.server.config import ServerConfig
 from equity_agent.server.jobs import (DONE, DRAFT, FAILED, QUEUED, RENDER, RUNNING, TIMED_OUT, Job, JobManager)
 from equity_agent.server.security import SecurityError
 
+from coverage_helpers import INSURER, rejected_cache
+
 ROOT = Path(__file__).resolve().parents[1]
-FIXTURES = ROOT / "tests" / "fixtures" / "screener"
+# the industrial fixtures plus a synthetic insurer, the company type that is still rejected with exit 3
+FIXTURES = rejected_cache()
 AGENT = ROOT / "tests" / "fixtures" / "agent"
 TOKEN = "test-token-0123456789abcdef"
 
@@ -316,11 +319,11 @@ def test_real_draft_then_render(real):
 def test_real_failures_carry_the_cli_exit_code(real):
     nar = json.loads((AGENT / "TATATECH_narrative.json").read_text(encoding="utf-8"))
     nar["headline"] = ""
-    bank, _ = real.start_draft("HDFCBANK")
+    bank, _ = real.start_draft(INSURER)
     missing, _ = real.start_draft("NOSUCHCO")
     bank, missing = real.wait(bank.id, 300), real.wait(missing.id, 300)
     assert (bank.status, bank.exit_code, bank.error["code"]) == (FAILED, 3, "company_type_not_supported")
-    assert bank.error["type"] == "BankNotSupported" and "bank" in bank.error["message"].lower()
+    assert bank.error["type"] == "BankNotSupported" and "insurer" in bank.error["message"].lower()
     assert (missing.status, missing.exit_code, missing.error["code"]) == (FAILED, 5, "network_failure")  # offline
     bad, _ = real.start_render("TATATECH", json.dumps(nar))
     bad = real.wait(bad.id, 300)

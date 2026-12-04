@@ -170,7 +170,10 @@ def _sidebar(r: R, width: float):
              ("Price date", snap.price_date_text if snap else "n/a"),
              (f"Market cap ({RS} Cr)", f"{f.market_cap:,.0f}"), ("Shares (Cr)", f"{f.shares_cr:,.2f}"),
              ("52-week high / low", f"{fmt_num(hi)} / {fmt_num(lo)}"),
-             ("Beta (Blume adj.)", f"{v.beta:.2f}"), ("Trailing P/E", fmt_x(f.pe)), ("WACC / g", f"{v.wacc:.1%} / {v.terminal_growth:.1%}")]
+             ("Beta (Blume adj.)", f"{v.beta:.2f}"), ("Trailing P/E", fmt_x(f.pe)),
+             # a lender is valued on equity: its discount rate is the cost of equity (no WACC)
+             (("Cost of equity / g", f"{v.ke:.1%} / {v.terminal_growth:.1%}") if getattr(res, "is_lender", False)
+              else ("WACC / g", f"{v.wacc:.1%} / {v.terminal_growth:.1%}"))]
     out += [Paragraph("Stock data", st["side_h"]), _kv_table(r, stock, width)]
     if f.shareholding and f.shareholding_labels:
         q = f.shareholding_labels

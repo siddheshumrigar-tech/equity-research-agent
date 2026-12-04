@@ -10,8 +10,11 @@ import pytest
 from equity_agent.server.config import ServerConfig
 from equity_agent.server.service import ToolService, output_files
 
+from coverage_helpers import INSURER, rejected_cache
+
 ROOT = Path(__file__).resolve().parents[1]
-FIXTURES = ROOT / "tests" / "fixtures" / "screener"
+# the industrial fixtures plus a synthetic insurer, the company type that is still rejected with exit 3
+FIXTURES = rejected_cache()
 AGENT = ROOT / "tests" / "fixtures" / "agent"
 TOKEN = "test-token-0123456789abcdef"
 NARRATIVE = (AGENT / "TATATECH_narrative.json").read_text(encoding="utf-8")
@@ -69,11 +72,11 @@ def test_bad_ticker_is_refused_by_every_tool(svc, ticker):
     for call in (lambda: svc.get_research_pack(ticker), lambda: svc.get_summary_and_files(ticker)):
         r = call()
         assert not r["ok"] and r["error"]["code"] in ("invalid_ticker", "missing_argument")
-    assert not any(j.ticker != "TATATECH" and j.ticker != "HDFCBANK" for j in svc.jobs.jobs())
+    assert not any(j.ticker != "TATATECH" and j.ticker != INSURER for j in svc.jobs.jobs())
 
 
 def test_failed_job_reports_exit_code_and_error(svc):
-    r = svc.start_draft("HDFCBANK")
+    r = svc.start_draft(INSURER)
     svc.jobs.wait(r["job"]["job_id"], 300)
     job = svc.job_status(r["job"]["job_id"])["job"]
     assert job["status"] == "failed" and job["exit_code"] == 3
@@ -85,7 +88,7 @@ def test_failed_job_reports_exit_code_and_error(svc):
 def test_rate_limit_through_the_tool(tmp_path):
     service = _service(tmp_path / "out", rate_limit=1)
     try:
-        assert service.start_draft("HDFCBANK", token_id="tok-a")["ok"]
+        assert service.start_draft(INSURER, token_id="tok-a")["ok"]
         r = service.start_draft("TCS", token_id="tok-a")
         assert not r["ok"] and r["error"]["code"] == "rate_limited"
         r = service.start_render("TCS", NARRATIVE, token_id="tok-a")

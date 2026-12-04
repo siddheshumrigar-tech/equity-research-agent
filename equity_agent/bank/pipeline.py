@@ -1,9 +1,11 @@
 """End-to-end run for a lender: Screener (both views) -> classification -> financials -> drivers -> forecast ->
-valuation -> flags -> Excel model, summary.json and research_pack.json.
+valuation -> flags -> Excel model, PDF report, summary.json and research_pack.json.
 
-The Excel workbook is written by ``excel.bank_workbook`` from the ``LenderResult``. There is no PDF and no final
-render for lenders yet (the next step), so the path stays gated: ``pipeline.analyse`` takes it only when
-``EQUITY_AGENT_BANKS=1``.
+Run 1 (draft) and run 2 (``--render`` with the host agent's narrative and optional analyst inputs) work as for an
+industrial company: ``pipeline.analyse`` hands a bank or an NBFC to ``analyse_lender`` and
+``pipeline.write_outputs`` hands the ``LenderResult`` to ``write_lender_outputs``. The Excel workbook is written by
+``excel.bank_workbook``, the PDF by ``report.bank_builder``. A final render appends its estimates to
+``<output>/history/<SYMBOL>.jsonl``.
 """
 from __future__ import annotations
 
@@ -17,7 +19,7 @@ from ..brand import Palette, get_brand
 from ..checks import Flag, company_flags, high_flags, model_flags
 from ..config import with_defaults
 from ..documents import research_pack_block
-from ..errors import BankNotSupported, DataValidationError, InputValidationError
+from ..errors import DataValidationError, InputValidationError
 from ..market_data import MarketData, MarketSnapshot, apply_snapshot, build_snapshot, fetch_market_data
 from ..screener_client import ScreenerClient
 from ..technicals import Technicals, compute_technicals
@@ -34,7 +36,7 @@ from .valuation import LEG_LABELS, BankValuation, compute_bank_valuation
 
 @dataclass
 class LenderResult:
-    """What a lender run produces; the Excel and PDF writers of the next steps work from this object."""
+    """What a lender run produces; the Excel workbook and the PDF report are written from this object."""
     fin: BankFinancials  # the view that is modelled (standalone when a sum of the parts is supplied)
     classification: Classification
     drivers: BankDrivers
@@ -61,6 +63,17 @@ class LenderResult:
     pack_path: Optional[str] = None
     guidance_scoring: Optional[dict] = None  # lender_guidance_scoring: recorded guidance vs reported figures
     is_lender: bool = True
+    # the PDF report (as on pipeline.RunResult)
+    report_exhibits: List[str] = field(default_factory=list)
+    report_layout: List[dict] = field(default_factory=list)
+    report_exhibit_keys: dict = field(default_factory=dict)
+    report_sections: List[dict] = field(default_factory=list)
+    # estimate history (final renders only; as on pipeline.RunResult)
+    history: List[dict] = field(default_factory=list)
+    history_record: Optional[dict] = None
+    history_previous: Optional[dict] = None
+    estimate_changes: List[dict] = field(default_factory=list)
+    history_path: Optional[str] = None
 
     @property
     def kind(self) -> str:
@@ -320,7 +333,12 @@ def lender_summary_dict(res: LenderResult) -> dict:
                               "company": [fl.code for fl in company_flags(res.flags)]},
         "high_flags_unanswered": [fl.code for fl in high_flags(res.flags)
                                   if not (res.narrative and fl.code in getattr(res.narrative, "flag_responses", {}))],
-        "narrative_lint": None, "narrative_review": None, "reviewed_by_human": False, "risk_impacts": None,
+        "narrative_lint": list(res.narrative.lint) if res.narrative is not None else None,
+        "narrative_review": getattr(res.narrative, "review", None) if res.narrative is not None else None,
+        "reviewed_by_human": bool(res.narrative is not None and getattr(res.narrative, "review", None)),
+        "risk_impacts": ([(imp.to_dict() if imp is not None else None)
+                          for imp in getattr(res.narrative, "risk_impacts", [])] if res.narrative is not None
+                         else None),
         "shareholding_latest": {"quarter": f.shareholding_labels[-1] if f.shareholding_labels else None, **shp},
         "price_performance": ({"absolute": {k: _r(x) for k, x in t.returns.items()},
                                "relative_to_nifty": {k: _r(x) for k, x in t.relative.items()}} if t else None),
@@ -335,11 +353,12 @@ def lender_summary_dict(res: LenderResult) -> dict:
         "latest_quarter": history_mod.latest_quarter(f),
         "estimates": lender_estimates(res),
         "brand_colour": "#" + res.palette.primary if res.palette else None,
-        "change_in_estimates": None,
-        "files": {"excel": res.xlsx_path, "pdf": res.pdf_path, "research_pack": res.pack_path, "history": None,
-                  "analyst_inputs_draft": None},
-        "outputs_note": "Lender run: Excel model, summary and research pack. The PDF report and the final render "
-                        "for lenders are not built yet.",
+        "change_in_estimates": ({"previous_date": res.history_previous["date"],
+                                 "rows": [{k: (_r(x) if k == "change" else x) for k, x in row.items()}
+                                          for row in res.estimate_changes]}
+                                if res.history_previous else None),
+        "files": {"excel": res.xlsx_path, "pdf": res.pdf_path, "research_pack": res.pack_path,
+                  "history": res.history_path, "analyst_inputs_draft": None},
         "warnings": res.warnings,
     }
 
@@ -425,21 +444,26 @@ def lender_tokens(res: LenderResult) -> dict:
 
 
 def lender_history_record(res: LenderResult) -> dict:
-    """What a final render of a lender will publish to the history file (same keys as ``history.record``, with
-    lender estimates). Not written in this run: there is no final render for lenders yet."""
+    """What a final render of a lender publishes to the history file: the keys of ``history.record``, with
+    ``company_type`` and lender estimates (FY1 / FY2 net interest income, attributable profit, EPS and book value
+    per share; ``history.changes`` reads them through ``history.LENDER_ESTIMATES``)."""
+    from .. import history as history_mod
+
     f, v = res.fin, res.valuation
     est = lender_estimates(res)
+    nar = res.narrative
     return {"date": v.valuation_date, "generated_at": datetime.now().isoformat(timespec="seconds"),
             "symbol": f.symbol, "company_type": "lender", "price": round(float(f.price), 2),
             "price_date": res.snapshot.price_date if res.snapshot else None,
             "target": round(float(v.target_price), 2), "rating": v.rating, "upside": round(float(v.upside), 4),
+            "latest_quarter": history_mod.latest_quarter(f),
             "estimates": est, "analyst_inputs": res.analyst is not None,
             "guidance": res.analyst.guidance_record() if res.analyst else [],
             "promoter_pledge": dict(res.analyst.promoter_pledge) if res.analyst and res.analyst.promoter_pledge
             else None,
             "flags": {"model": [fl.code for fl in model_flags(res.flags)],
                       "company": [fl.code for fl in company_flags(res.flags)]},
-            "reviewed_by_human": False}
+            "reviewed_by_human": bool(nar is not None and getattr(nar, "review", None))}
 
 
 SOURCE_EXAMPLE = {"type": "investor_presentation", "title": "...", "url": "https://...", "date": "YYYY-MM-DD"}
@@ -495,10 +519,28 @@ LENDER_INPUT_RULES = {
 }
 
 
+def lender_writing_rules() -> List[str]:
+    """The industrial writing rules (they apply unchanged) followed by what differs for a lender."""
+    from ..research_pack import WRITING_RULES
+    from .narrative import LENDER_WRITING_RULES_EXTRA
+
+    swap = (("{{wacc}}, {{revenue_latest}}", "{{cost_of_equity}}, {{net_interest_income_latest}}"),
+            ("-0.02 = 2 pp lower revenue growth", "0.003 = operating costs and provisions 0.3% of average assets "
+                                                  "higher"))
+    rules = []
+    for rule in WRITING_RULES:
+        for a, b in swap:
+            rule = rule.replace(a, b)
+        rules.append(rule)
+    return rules + list(LENDER_WRITING_RULES_EXTRA)
+
+
 def build_lender_pack(res: LenderResult) -> dict:
     """``<SYMBOL>_research_pack.json`` for a lender: the same top-level layout as the industrial pack where the
     blocks apply (company, summary, flags, history, forecast, drivers, valuation_detail, quarters, shareholding,
     peers, technicals, tokens, documents), plus ``lender``."""
+    from . import narrative as lender_nar
+
     f, v, fc, d = res.fin, res.valuation, res.forecast, res.drivers
     L = f.lines
     hist_keys = ("interest_earned", "interest_expended", "nii", "other_income", "expenses", "depreciation",
@@ -508,12 +550,16 @@ def build_lender_pack(res: LenderResult) -> dict:
     n = len(fc.years)
     pack = {
         "how_to_use": [
-            f"Lender run for {f.name}: the numbers, flags and schemas below are final for this stage and the Excel "
-            "model is written (summary.files.excel); the PDF and the final --render for lenders are not built yet.",
+            f"1. Read this file ({f.name} is a {KIND_LABELS[f.kind]}: the lender model, not the industrial one). "
+            f"2. Research the lender and write {f.symbol}_narrative.json ('narrative_schema', 'narrative_rules', "
+            f"'writing_rules') in the output folder. 3. Optionally write {f.symbol}_analyst_inputs.json with a "
+            "sourced bank_build and / or bank_group ('analyst_inputs_schema', 'analyst_inputs_rules'). 4. Run: "
+            f"python generate_equity_report.py --ticker {f.symbol} --render",
             "Start from 'documents' (primary-source links). To replace the automatic core forecast, supply "
-            "bank_build in analyst_inputs.json; for a bank with large subsidiaries supply bank_group "
-            "(see 'analyst_inputs_schema' and 'analyst_inputs_rules').",
+            "bank_build in analyst_inputs.json; for a bank with large subsidiaries supply bank_group. Every high "
+            "flag in 'flags_to_answer' needs an answer in narrative.flag_responses.",
         ],
+        "writing_rules": lender_writing_rules(),
         "company": {"symbol": f.symbol, "name": f.name, "sector": f.sector, "industry": f.industry,
                     "website": f.website, "bse_code": f.bse_code, "consolidated": f.consolidated,
                     "screener_url": f.source_url, "company_type": "lender", "lender_type": f.kind},
@@ -577,36 +623,72 @@ def build_lender_pack(res: LenderResult) -> dict:
         "peers": res.peers.to_dict() if res.peers else None,
         "technicals": res.technicals.to_dict() if res.technicals else None,
         "tokens": lender_tokens(res),
+        "narrative_schema": lender_nar.lender_narrative_schema(),
+        "narrative_rules": {
+            "thesis_exhibits": dict(lender_nar.LENDER_THESIS_EXHIBITS),
+            "risk_shock_drivers": {k: {"unit": "fraction (0.003 = 0.3 pp)" if u == "pct" else u,
+                                       "largest_delta": lim, "what": note,
+                                       "base_per_year": ([d.value(k, "base", t) for t in range(n)]
+                                                         if k in d.items else list(res.build.credit_cost))}
+                                   for k, (u, lim, note) in lender_nar.shock_drivers(res).items()},
+            "risk_shocks": "A risk 'shock' {driver, delta, years} re-runs the lender model (forecast, residual "
+                           "income, price to book and P/E) with the driver moved by delta in the named forecast "
+                           "years; every other driver and year keeps its value. Only the drivers in "
+                           "'risk_shock_drivers' are accepted. A plain impact_on_tp_pct is shown as an analyst "
+                           "estimate.",
+            "market_share": "One metric for every row (it becomes the exhibit title); shares of the whole market, "
+                            "summing to 100% or less (the rest is shown as 'Rest of market').",
+            "not_for_lenders": "Industrial exhibit keys (rev_ebitda, margins, fcf, wc_days, peers_pe, "
+                               "quarterly_margin, revenue_build, segment_mix, cc_growth, peer_scatter) and "
+                               "industrial tokens (revenue_latest, ebitda_latest, wacc, dcf_value, "
+                               "ev_ebitda_value, roic ...) fail validation for a lender.",
+        },
         "analyst_inputs_schema": LENDER_INPUTS_SCHEMA,
         "analyst_inputs_rules": LENDER_INPUT_RULES,
         "analyst_inputs_kpis": {"model": {k: x[0] for k, x in MODEL_KPIS.items()},
                                 "information_only": {k: x[0] for k, x in INFO_KPIS.items()}},
         "analyst_inputs_applied": res.analyst.entries() if res.analyst else [],
         "guidance_recorded": res.analyst.guidance_record() if res.analyst else [],
+        "guidance_scoring": res.guidance_scoring,
         "history_record": lender_history_record(res),
         "documents": research_pack_block(res.documents),
     }
     return _round(pack)
 
 
-def write_lender_outputs(res: LenderResult, output_dir: str | Path = "output") -> LenderResult:
-    """``<SYMBOL>_Financial_Model.xlsx`` (the file name of the industrial model), summary.json and
-    research_pack.json. A final render (narrative) is refused: it arrives with the PDF step."""
+def write_lender_outputs(res: LenderResult, output_dir: str | Path = "output", make_pdf: bool = True) -> LenderResult:
+    """``<SYMBOL>_Financial_Model.xlsx``, ``<SYMBOL>_Equity_Research_Report.pdf`` (the file names of the industrial
+    outputs), summary.json and research_pack.json. A final render (``res.narrative`` set) also reads the estimate
+    history, shows the change in estimates and appends its record, unless ``EQUITY_AGENT_NO_HISTORY`` is set."""
+    from .. import history
     from ..excel.bank_workbook import write_lender_model
 
-    if res.narrative is not None:
-        raise BankNotSupported("A final render for a bank or NBFC is not available yet (Excel model, summary and "
-                               "research pack only).")
     out = Path(output_dir)
     out.mkdir(parents=True, exist_ok=True)
     sym = res.fin.symbol
+    hist_file = history.history_path(out, sym) if res.is_final and history.enabled() else None
+    if hist_file is not None:  # final renders publish estimates; the report compares with the last earlier one
+        res.history = history.load(hist_file)
+        res.history_record = lender_history_record(res)
+        res.history_previous = history.previous(res.history, res.history_record["date"])
+        res.estimate_changes = (history.changes(res.history_previous, res.history_record)
+                                if res.history_previous else [])
     res.guidance_scoring = lender_guidance_scoring(res, out)  # reads history only; changes no model number
     xlsx = out / f"{sym}_Financial_Model.xlsx"
-    write_lender_model(xlsx, res)
+    write_lender_model(xlsx, res, flag_responses=(res.narrative.flag_responses if res.narrative is not None
+                                                  else None))
     res.xlsx_path = str(xlsx)
+    if make_pdf:
+        from ..report.bank_builder import write_lender_report
+
+        pdf = out / f"{sym}_Equity_Research_Report.pdf"
+        write_lender_report(pdf, res)
+        res.pdf_path = str(pdf)
     pack = out / f"{sym}_research_pack.json"
     res.pack_path = str(pack)
     pack.write_text(json.dumps(build_lender_pack(res), indent=1, ensure_ascii=False, default=str), encoding="utf-8")
+    if hist_file is not None:
+        res.history_path = str(history.append(hist_file, res.history_record))
     summ = out / f"{sym}_summary.json"
     res.summary_path = str(summ)
     summ.write_text(json.dumps(lender_summary_dict(res), indent=2, ensure_ascii=False, default=str),
@@ -626,14 +708,15 @@ def lender_digest(res: LenderResult) -> str:
         f"P/E value {rel(v.pe_value)}" + (f" | subsidiaries {rel(v.subsidiaries_value)}" if res.group else ""),
         f"12-month target Rs {v.target_price:,.2f} ({v.upside:+.1%}; expected total return "
         f"{v.expected_total_return:+.1%}) -> {v.rating}",
-        "Report stage: DRAFT (the PDF report and the final render for lenders are not built yet)",
+        f"Report stage: {'final' if res.is_final else 'DRAFT (write the narrative, then run --render)'}",
         f"Excel: {res.xlsx_path}",
+        f"PDF:   {res.pdf_path or 'not generated'}",
         f"JSON:  {res.summary_path}",
         f"Pack:  {res.pack_path}",
     ]
     hi = high_flags(res.flags)
     if hi:
-        lines.append("High-severity model and company flags:")
+        lines.append("High-severity model and company flags (answer in narrative.json flag_responses):")
         lines += [f"  - {fl.code}{' (company)' if fl.category == 'company' else ''}: {fl.message}" for fl in hi]
     if res.warnings:
         lines.append("Warnings:")

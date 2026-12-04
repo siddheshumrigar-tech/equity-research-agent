@@ -1,4 +1,4 @@
-"""Lender gate, fixtures, classification (every row of the roadmap's table) and the BankFinancials parser."""
+"""Lenders run by default (and the off switch), fixtures, classification (every row of the roadmap's table) and the BankFinancials parser."""
 import copy
 import json
 
@@ -11,7 +11,7 @@ from equity_agent.errors import BankNotSupported, DataValidationError
 from lender_utils import LENDER_FIXTURES, LENDERS, lender_client, lender_raw, lender_result, standalone_fin
 
 
-# ---- gate ------------------------------------------------------------------ #
+# ---- lenders run by default; EQUITY_AGENT_BANKS=0 is the off switch ---------- #
 def _cli(args):
     from equity_agent.cli import main
 
@@ -19,45 +19,54 @@ def _cli(args):
 
 
 @pytest.mark.parametrize("sym", LENDERS)
-def test_lenders_still_exit_3_by_default(sym, tmp_path, monkeypatch):
-    monkeypatch.delenv("EQUITY_AGENT_BANKS", raising=False)
+def test_off_switch_exits_3_before_anything_is_modelled(sym, tmp_path, monkeypatch):
+    monkeypatch.setenv("EQUITY_AGENT_BANKS", "0")
     code = _cli(["--ticker", sym, "--offline", "--cache-dir", str(LENDER_FIXTURES), "--output-dir", str(tmp_path)])
     assert code == 3
     s = json.loads((tmp_path / f"{sym}_summary.json").read_text(encoding="utf-8"))
     assert s["status"] == "error" and s["error_type"] == "BankNotSupported"
+    assert "switched off (EQUITY_AGENT_BANKS=0)" in s["message"] and "not yet supported" not in s["message"]
+    assert [p.name for p in tmp_path.iterdir()] == [f"{sym}_summary.json"]
 
 
-def test_gate_env_runs_the_lender_engine(tmp_path, monkeypatch, capsys):
-    monkeypatch.setenv("EQUITY_AGENT_BANKS", "1")
+def test_a_lender_runs_by_default(tmp_path, monkeypatch, capsys):
+    """No environment variable: an NBFC drafts with exit 0 (the PDF is covered in test_bank_report.py)."""
+    monkeypatch.delenv("EQUITY_AGENT_BANKS", raising=False)
     code = _cli(["--ticker", "LICHSGFIN", "--offline", "--cache-dir", str(LENDER_FIXTURES), "--output-dir",
-                 str(tmp_path)])
+                 str(tmp_path), "--no-pdf"])
     assert code == 0
     s = json.loads((tmp_path / "LICHSGFIN_summary.json").read_text(encoding="utf-8"))
     assert s["status"] == "ok" and s["company_type"] == "lender" and s["lender"]["kind"] == "nbfc"
-    # the Excel model is written next to the summary and the pack (the industrial file name); no PDF yet
-    assert s["files"]["excel"].endswith("LICHSGFIN_Financial_Model.xlsx") and s["files"]["pdf"] is None
+    assert s["report_stage"] == "draft" and "outputs_note" not in s
+    # the Excel model is written next to the summary and the pack (the industrial file names)
+    assert s["files"]["excel"].endswith("LICHSGFIN_Financial_Model.xlsx") and s["files"]["pdf"] is None  # --no-pdf
     assert (tmp_path / "LICHSGFIN_research_pack.json").exists()
     assert [p.name for p in tmp_path.glob("*.xlsx")] == ["LICHSGFIN_Financial_Model.xlsx"]
-    assert not list(tmp_path.glob("*.pdf"))
     out = capsys.readouterr().out
-    assert "LICHSGFIN_Financial_Model.xlsx" in out and "PDF report and the final render for lenders are not built" in out
-    # a final render is refused until the PDF step exists
+    assert "LICHSGFIN_Financial_Model.xlsx" in out and "DRAFT (write the narrative, then run --render)" in out
+    # a final render needs the narrative: exit 6, as for an industrial company
     assert _cli(["--ticker", "LICHSGFIN", "--offline", "--cache-dir", str(LENDER_FIXTURES), "--output-dir",
-                 str(tmp_path), "--render"]) == 3
+                 str(tmp_path), "--render", "--no-pdf"]) == 6
+    err = json.loads((tmp_path / "LICHSGFIN_summary.json").read_text(encoding="utf-8"))
+    assert err["error_type"] == "InputValidationError" and "LICHSGFIN_narrative.json not found" in err["message"]
 
 
-@pytest.mark.parametrize("value", ["0", "", "false"])
-def test_gate_off_values(value, monkeypatch):
+@pytest.mark.parametrize("value, on", [("0", False), ("false", False), ("off", False), ("no", False), ("", True),
+                                       ("1", True), ("true", True)])
+def test_off_switch_values(value, on, monkeypatch):
     from equity_agent.bank import lenders_enabled
 
     monkeypatch.setenv("EQUITY_AGENT_BANKS", value)
-    assert not lenders_enabled()
+    assert lenders_enabled() is on
+    monkeypatch.delenv("EQUITY_AGENT_BANKS")
+    assert lenders_enabled() is True
 
 
-def test_gate_does_not_change_an_industrial_run(monkeypatch, fixtures_dir):
+@pytest.mark.parametrize("value", ["1", "0"])
+def test_switch_does_not_change_an_industrial_run(value, monkeypatch, fixtures_dir):
     from equity_agent.pipeline import RunResult, analyse
 
-    monkeypatch.setenv("EQUITY_AGENT_BANKS", "1")
+    monkeypatch.setenv("EQUITY_AGENT_BANKS", value)
     res = analyse("TATATECH", cache_dir=fixtures_dir, offline=True)
     assert isinstance(res, RunResult) and not getattr(res, "is_lender", False)
 

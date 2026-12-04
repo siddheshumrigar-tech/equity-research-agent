@@ -311,12 +311,11 @@ def test_write_outputs_writes_the_workbook_next_to_the_summary(tmp_path):
     from equity_agent.pipeline import write_outputs
 
     res = copy.copy(lender_result("SBIN"))
-    write_outputs(res, tmp_path)
+    write_outputs(res, tmp_path, make_pdf=False)
     xlsx = tmp_path / "SBIN_Financial_Model.xlsx"
     assert xlsx.exists() and res.xlsx_path == str(xlsx)
     s = json.loads((tmp_path / "SBIN_summary.json").read_text(encoding="utf-8"))
     assert s["files"]["excel"] == str(xlsx) and s["files"]["pdf"] is None
-    assert "Excel model" in s["outputs_note"] and "PDF" in s["outputs_note"]
     wb = openpyxl.load_workbook(xlsx)
     assert wb.sheetnames[0] == S_COVER and wb.calculation.fullCalcOnLoad
     assert wb["Cover Page"]["B2"].value == res.fin.name
@@ -360,7 +359,7 @@ def test_guidance_scoring_for_a_lender(tmp_path):
     assert by[("revenue_growth", "FY26")]["status"] == "not_scored" and "lender" in by[("revenue_growth", "FY26")]["reason"]
     assert by[("net_profit", "FY27")]["status"] == "not_scored" and "not reported yet" in by[("net_profit", "FY27")]["reason"]
     assert out["track_record"] == {**out["track_record"], "entries": 4, "scored": 2, "met": 1, "beaten": 1, "not_scored": 2}
-    write_lender_outputs(res, tmp_path / "out")
+    write_lender_outputs(res, tmp_path / "out", make_pdf=False)
     s = lender_summary_dict(res)
     assert s["guidance_scoring"]["track_record"]["scored"] == 2 and len(s["guidance"]) == 4
     assert (tmp_path / "out" / "SBIN_Financial_Model.xlsx").exists()

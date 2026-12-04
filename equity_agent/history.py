@@ -18,7 +18,19 @@ from typing import List, Optional
 HISTORY_ENV = "EQUITY_AGENT_NO_HISTORY"
 N_YEARS = 2  # FY1 and FY2
 ESTIMATES = (("revenue_cr", "sales", "Revenue"), ("ebitda_cr", "ebitda", "EBITDA"), ("eps", "eps", "EPS"))
+# a lender's record carries these estimates instead (bank.pipeline.lender_estimates): no revenue or EBITDA
+LENDER_ESTIMATES = (("net_interest_income", "nii", "Net interest income"),
+                    ("profit_attributable", "profit_attributable", "Attributable profit"), ("eps", "eps", "EPS"),
+                    ("bvps", "bvps", "Book value per share"))
 RATING_ORDER = ("SELL", "REDUCE", "ADD", "BUY")
+
+
+def estimate_spec(estimates: Optional[dict]) -> tuple:
+    """``ESTIMATES``, or ``LENDER_ESTIMATES`` when the record's estimates are a lender's."""
+    for vals in (estimates or {}).values():
+        if isinstance(vals, dict) and "net_interest_income" in vals:
+            return LENDER_ESTIMATES
+    return ESTIMATES
 
 
 def enabled() -> bool:
@@ -135,7 +147,7 @@ def changes(prev: dict, cur: dict) -> List[dict]:
     label, so after a fiscal-year roll the new year has no old value), then the target (% change) and the rating."""
     rows = []
     years = list(cur.get("estimates", {}))
-    for key, _, label in ESTIMATES:
+    for key, _, label in estimate_spec(cur.get("estimates")):
         for y in years:
             old = prev.get("estimates", {}).get(y, {}).get(key)
             new = cur["estimates"][y].get(key)
