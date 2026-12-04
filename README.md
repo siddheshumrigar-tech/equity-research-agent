@@ -466,6 +466,9 @@ CI (`.github/workflows/tests.yml`) runs the suite on Python 3.10, 3.11 and 3.12,
 engine into a failure instead of a skip, and fails on any unexpected skipped test.
 `python scripts/snapshot_results.py` records the headline results for the fixtures
 (`tests/fixtures/baseline_snapshot.json` is v1, `v2_snapshot.json` this version).
+`python scripts/compare_workbooks.py generate DIR` builds the fixture workbooks and `... compare DIR1 DIR2`
+compares two sets cell by cell (formulas, formats, styles, validations, protection, print setup, charts, names
+and the raw file parts); use it before and after any refactor of `equity_agent/excel/`.
 
 ## Project layout
 
@@ -474,13 +477,17 @@ generate_equity_report.py   CLI (thin script; the program is equity_agent/cli.py
 pyproject.toml              package metadata; console commands equity-agent and equity-agent-server
 equity_agent/               cli, screener_client, financials, quarterly, drivers, revenue_build, model_engine,
                             market_data, ratios, valuation, checks, peers, technicals, analyst_inputs,
-                            narrative, research_pack, history, brand, excel_writer, dashboard, recalc,
-                            pdf_report, pipeline
+                            narrative, research_pack, history, brand, dashboard, recalc, pdf_report, pipeline,
+                            excel_writer (re-exports equity_agent/excel/ for existing imports)
+equity_agent/excel/         workbook package, one module per sheet or group of sheets: base (sheet names, formats,
+                            context, cell helpers), layout, drivers, analyst_inputs, revenue_build, statements,
+                            quarterly, schedules, wacc, dcf, peers, valuation_summary, valuation_extras, scenarios,
+                            ratios, checks, cover, finalize, workbook (build_workbook, write_model)
 equity_agent/report/        PDF package: styles, layout, charts, metrics, builder, sections/
 equity_agent/server/        tool server: security, config, jobs, service (the six tools), http, app (MCP)
 config/market.json          market inputs with sources
 legacy/                     previous single-file generator (kept for the banking code)
-scripts/                    capture_fixture, snapshot_results, baseline_report
+scripts/                    capture_fixture, snapshot_results, baseline_report, compare_workbooks
 tests/                      offline tests + fixtures
 .kiro/                      Kiro steering, specs and hooks
 ```

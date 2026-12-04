@@ -5,10 +5,10 @@
       "name": "Excel vs Python parity guard",
       "description": "When forecast, valuation or workbook code changes, make sure the Excel formulas still match the Python engine.",
       "trigger": "PostFileSave",
-      "matcher": "(model_engine|valuation|drivers|ratios|revenue_build|quarterly|excel_writer|dashboard)\\.py$",
+      "matcher": "(model_engine|valuation|drivers|ratios|revenue_build|quarterly|excel_writer|dashboard|excel/[a-z_]+)\\.py$",
       "action": {
         "type": "agent",
-        "prompt": "A calculation or workbook module changed. Every forecast and valuation number must be a live Excel formula that matches the Python engine. Check that any new or changed calculation has a matching formula in excel_writer.py or dashboard.py (no pasted values, no IFERROR(...,0), no -0.0 formats). Then run `python -m pytest -q tests/test_parity.py tests/test_excel.py tests/test_excel_scenarios.py tests/test_workbook_hygiene.py` and report the result."
+        "prompt": "A calculation or workbook module changed. Every forecast and valuation number must be a live Excel formula that matches the Python engine. Check that any new or changed calculation has a matching formula in equity_agent/excel/ or dashboard.py (no pasted values, no IFERROR(...,0), no -0.0 formats). Then run `python -m pytest -q tests/test_parity.py tests/test_excel.py tests/test_excel_scenarios.py tests/test_workbook_hygiene.py` and report the result."
       }
     }
   ]

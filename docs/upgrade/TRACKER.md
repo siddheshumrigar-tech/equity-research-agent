@@ -7,7 +7,7 @@ Status of the steps in [ROADMAP.md](ROADMAP.md). Update this file in the branch 
 | 1 | Foundation: CI, required recalculation engine, pinned dependencies, insurer rejection | Done | `chore/foundation-ci` (pull request 3) | |
 | 2 | Hermes tool server and packaging | Done | `feat/hermes-server` | See below |
 | 2b | Quality flags and guidance record | Done | `feat/quality-flags` (stacked on `feat/hermes-server`) | See below |
-| 3 | Split the Excel writer into per-sheet modules | Not started | | |
+| 3 | Split the Excel writer into per-sheet modules | Done | `refactor/excel-split` (stacked on `feat/quality-flags`) | See below |
 | 4 | Bank and NBFC coverage | Not started | | |
 | 5 | Automated research inputs | Not started | | |
 | 6 | Coverage mode, data resilience and guidance scoring | Not started | | |
@@ -108,3 +108,84 @@ Status of the steps in [ROADMAP.md](ROADMAP.md). Update this file in the branch 
 
 * No fixture exercises a HIGH company flag end to end through the CLI.
 * Guidance scoring is step 6; bank equivalents of these flags are step 4.
+
+
+## Step 3: what was built
+
+* `equity_agent/excel/`: the workbook writer as a package, one module per sheet or group of related sheets. The
+  code was moved verbatim (a script cut `excel_writer.py` at function boundaries and generated each module's
+  imports); no formula, label, style or order of writing changed.
+
+| Module | Lines | Contents |
+|---|---|---|
+| `base.py` | 263 | Sheet names, number formats, colours, `Ctx` (build context), cell helpers (`_title`, `_write_row`, `mark_input`, `split_label`, ...). Imports no sheet module |
+| `layout.py` | 81 | Row keys of the statement sheets, `build_layouts`, `rb_provided` |
+| `drivers.py` | 523 | Drivers: driver table, per-year cells, anchors, input block, scenario offsets |
+| `analyst_inputs.py` | 41 | Analyst Inputs |
+| `revenue_build.py` | 180 | Revenue Build |
+| `statements.py` | 389 | Income Statement, Cost Breakdown, PP&E Schedule, Working Capital, Cash Flow, Balance Sheet |
+| `quarterly.py` | 172 | Quarterly and the FY1 anchor block |
+| `schedules.py` | 113 | Schedules (leases, debt, minority interest, shares, EV) |
+| `wacc.py` | 56 | CAPM & WACC |
+| `dcf.py` | 260 | DCF Valuation and the WACC x g grid |
+| `peers.py` | 176 | Peers and peer history |
+| `valuation_summary.py` | 374 | Valuation Summary: methods, target, rating, linked SOTP, target grid |
+| `valuation_extras.py` | 165 | Valuation Summary sections 7 and 8 (football field, implied multiples) |
+| `scenarios.py` | 126 | Scenarios |
+| `ratios.py` | 99 | Ratios |
+| `checks.py` | 168 | Checks |
+| `cover.py` | 104 | Cover Page |
+| `finalize.py` | 169 | `safe_format`, protection, print setup, defined names |
+| `workbook.py` | 100 | `build_workbook` (order of the sheet writers), `write_model` |
+| `__init__.py` | 38 | Package description; exports `build_workbook`, `write_model` |
+
+* `equity_agent/excel_writer.py` (39 lines) holds no code: it re-exports all 138 names the old module defined
+  (public and private), so every import in the engine, the tests and the scripts is unchanged.
+  `write_model(path, *args, cache_values=None, **kwargs)` is still the entry point.
+* `equity_agent/dashboard.py` now imports its shared names from `excel/base.py` (one import line changed).
+* `scripts/compare_workbooks.py`: `generate DIR` builds 11 workbooks offline (the five fixture tickers without
+  analyst inputs and with the sample inputs, plus the TATATECH final render); `compare DIR1 DIR2` compares two sets.
+* Docs: project layout in README and steering `structure.md`; the Kiro parity hook also fires for `excel/*.py`.
+* No test was added or changed. Full suite: 594 passed, 3 skipped, as before.
+
+## Step 3: how "no change" was checked
+
+* Reference workbooks were built from the unmodified code, then rebuilt after the split, and compared with
+  `scripts/compare_workbooks.py`: sheet order, every cell (value or formula, number format, font, fill, border,
+  alignment, protection, comment, hyperlink), merged cells, column widths, row heights, freeze panes, data
+  validations, conditional formats, sheet protection, print settings, charts (full serialised chart) and images,
+  defined names, calculation properties; then every part of the xlsx package byte by byte except
+  `docProps/core.xml` (time of saving).
+* Result: 11 workbooks, 231 sheets, 172,444 cells (42,537 formulas), 678 comments, 264 conditional formats,
+  99 charts, 870 package parts: identical, including the raw bytes.
+* The code lines of the old module were also checked against the new modules as a multiset: all 3,130 are present;
+  the only additions are imports and docstrings.
+
+## Step 3: decisions
+
+| Decision | Why |
+|---|---|
+| `dashboard.py` stays where it is (886 lines) and is not split | Tests and the engine import it by that path; it is already one sheet pair. Splitting calc, charts and the spin-button XML is a separate change with its own risk |
+| Module names follow the sheets even where an engine module has the same name (`excel/drivers.py`, `peers.py`, `checks.py`, `ratios.py`, `quarterly.py`, `revenue_build.py`, `analyst_inputs.py`) | Same pattern as `report/sections/`; imports are relative (`..drivers` is the engine, `.drivers` the sheet) |
+| The six statement sheets share `statements.py`; the Valuation Summary is two modules | The statement writers are short and alike; `write_valuation_extras` runs later in the build (it needs the Scenarios rows), so the split follows the build order |
+| Row keys stay in `layout.py`, apart from the sheets that use them | `build_layouts` must run before any sheet is written, and Drivers and Checks need the keys without importing `statements.py` |
+| The compatibility module re-exports private names too (`_finalize`, `_fill`, ...) | Costs nothing and nothing that reached into the old module breaks |
+| Section banner comments were replaced by module docstrings | They only separated the sections of the one file |
+| The comparison script is kept in `scripts/` | Step 4 changes these modules; the same check shows that non-bank workbooks do not move |
+
+## Step 3: open issues
+
+* Patching a name on `equity_agent.excel_writer` (for example in a test with `monkeypatch`) no longer changes the
+  writer's behaviour: patch the module in `equity_agent/excel/` that owns the name. Nothing in the repository
+  does this.
+* `drivers.py` (523 lines) is the largest module; `write_drivers` alone is 185 lines. Bank drivers in step 4
+  should go to a module of their own, not into this one.
+* `dashboard.py` is still over the 600-line aim (see decisions).
+* Names the old module only imported (for example `DRIVER_ORDER`, `Workbook`) are not re-exported; nothing
+  imports them from there.
+* Found while moving, left as they are: `valuation_summary.py` imports the private `_MONTH` from
+  `valuation.py`; in the old file the banner above `write_revenue_build` read "Income statement".
+* The wheel was not built here; `pyproject.toml` finds packages with `equity_agent*`, which includes
+  `equity_agent.excel`.
+* Deletion wanted later (tracked files cannot be deleted by the push mechanism): `equity_agent/excel_writer.py`,
+  once the imports in tests, `pipeline.py` and outside users point to `equity_agent.excel`.

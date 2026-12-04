@@ -26,7 +26,23 @@ equity_agent/
   research_pack.py          research_pack.json for the host agent
   history.py                output/history/<SYMBOL>.jsonl, change in estimates, guidance log; run log (learnings.json)
   brand.py                  logo and brand colour (WCAG contrast)
-  excel_writer.py           workbook sheets and live formulas
+  excel/                    workbook package: one module per sheet or group of sheets, live formulas
+    base.py                 sheet names, formats, colours, Ctx (build context), cell helpers; imports no sheet module
+    layout.py               row layouts of the statement sheets (build_layouts runs before any sheet is written)
+    drivers.py              Drivers: scenario switch, per-year driver cells, anchors, input block, scenario offsets
+    analyst_inputs.py       Analyst Inputs
+    revenue_build.py        Revenue Build
+    statements.py           Income Statement, Cost Breakdown, PP&E Schedule, Working Capital, Cash Flow, Balance Sheet
+    quarterly.py            Quarterly and the FY1 anchor block
+    schedules.py            Schedules: leases, debt, minority interest, shares, enterprise value
+    wacc.py, dcf.py         CAPM & WACC; DCF Valuation and its WACC x g grid
+    peers.py                Peers and peer history
+    valuation_summary.py    Valuation Summary: methods, target, rating, linked SOTP, target grid
+    valuation_extras.py     Valuation Summary: football field and implied multiples (after Scenarios)
+    scenarios.py, ratios.py, checks.py, cover.py   the sheets of the same names
+    finalize.py             hygiene, run last: safe_format, protection, print setup, defined names
+    workbook.py             build_workbook (order of the sheet writers) and write_model (the entry point)
+  excel_writer.py           re-exports the names of excel/ so existing imports keep working; no code
   dashboard.py              Dashboard and Dashboard_Calc sheets
   recalc.py                 LibreOffice recalculation and cached values
   pdf_report.py             thin wrapper: write_pdf(path, res)
@@ -34,7 +50,7 @@ equity_agent/
   report/                   PDF package: styles, layout, charts, metrics, builder, sections/
   server/                   tool server (MCP over HTTP): security, config, jobs, service, http, app
 config/market.json          market inputs with sources and as-of date
-scripts/                    capture_fixture, snapshot_results, baseline_report
+scripts/                    capture_fixture, snapshot_results, baseline_report, compare_workbooks
 tests/                      offline tests; fixtures/screener/<SYMBOL>/, fixtures/agent/
 docs/superpowers/specs/     design docs, plans, baseline and HANDOFF tracker
 legacy/                     previous single-file generator (kept for the banking code)
@@ -44,8 +60,9 @@ output/                     generated files (git-ignored); output/agent/ holds h
 
 ## Where changes go
 
-* A new number: compute it in the engine module that owns it, add the Excel formula in `excel_writer.py` or
-  `dashboard.py`, add a parity test, then show it in the PDF section under `equity_agent/report/sections/`.
+* A new number: compute it in the engine module that owns it, add the Excel formula in the sheet's module under
+  `equity_agent/excel/` or in `dashboard.py`, add a parity test, then show it in the PDF section under
+  `equity_agent/report/sections/`.
 * A new flag: add the check in `checks.py`, a title in `FLAG_TITLES`, and list it in `AGENT.md` if the host agent
   must answer it.
 * A new narrative field: schema and validation in `narrative.py`, rendering in `report/sections/research.py`,
