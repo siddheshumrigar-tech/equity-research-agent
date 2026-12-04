@@ -14,6 +14,43 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 FIXTURES = ROOT / "tests" / "fixtures" / "screener"
 
 
+# --------------------------------------------------------------------------- #
+# Required recalculation engine (CI)
+# --------------------------------------------------------------------------- #
+# The Excel-vs-Python parity tests skip when no engine can recalculate the workbook. That is right on a laptop,
+# but in CI a green run must mean they ran. EQUITY_AGENT_REQUIRE_RECALC=1 needs any engine (LibreOffice or the
+# 'formulas' package); =libreoffice needs LibreOffice. With it set, a missing engine stops the run, and any test
+# that still skips for that reason fails.
+REQUIRE_RECALC = os.environ.get("EQUITY_AGENT_REQUIRE_RECALC", "").strip().lower()
+_RECALC_OFF = ("", "0", "false", "no")
+_ENGINE_SKIP = ("recalculation engine", "libreoffice")
+
+
+def pytest_sessionstart(session):
+    if REQUIRE_RECALC in _RECALC_OFF:
+        return
+    from equity_agent import recalc as engine
+
+    if REQUIRE_RECALC == "libreoffice" and engine.soffice_path() is None:
+        raise pytest.UsageError("EQUITY_AGENT_REQUIRE_RECALC=libreoffice, but LibreOffice (soffice) was not found.")
+    if not engine.available():
+        raise pytest.UsageError("EQUITY_AGENT_REQUIRE_RECALC is set, but no recalculation engine is installed "
+                                "(LibreOffice or the 'formulas' package).")
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item, call):
+    outcome = yield
+    rep = outcome.get_result()
+    if REQUIRE_RECALC in _RECALC_OFF or not rep.skipped:
+        return
+    reason = rep.longrepr[2] if isinstance(rep.longrepr, tuple) else str(rep.longrepr)
+    keys = _ENGINE_SKIP if REQUIRE_RECALC == "libreoffice" else _ENGINE_SKIP[:1]
+    if any(k in reason.lower() for k in keys):
+        rep.outcome = "failed"
+        rep.longrepr = f"Skipped although EQUITY_AGENT_REQUIRE_RECALC is set: {reason}"
+
+
 @pytest.fixture(scope="session")
 def fixtures_dir():
     return FIXTURES

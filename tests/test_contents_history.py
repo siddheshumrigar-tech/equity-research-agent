@@ -141,9 +141,16 @@ def test_contents_page_lists_sections_with_pages(built_tata_final):
     flat = re.sub(r"\s+", " ", text)
     for s in b.report_sections:
         assert s["title"].split(",")[0] in flat
-    # each entry's dot leader ends in its page number (extracted in entry order)
-    pages = [int(n) for n in re.findall(r"(?:\.\s+){3,}(\d+)", text)]
-    assert pages == [s["page"] for s in b.report_sections]
+    # each entry's dot leader ends in its page number. pypdf versions differ in the order they return the three
+    # parts of an entry: "title . . . page" or ". . . page" followed directly by the title ("31. Story in charts"
+    # is page 3 of "1. Story in charts"), so both are accepted.
+    leader = r"(?:\.\s+){3,}"
+    for s in b.report_sections:
+        head, page = re.escape(s["title"].split(",")[0]), str(s["page"])
+        title_first = head + r"[^\n]*\n?[^\n]*?" + leader + page + r"(?!\d)"
+        page_first = leader + page + r"\s*" + head
+        assert re.search(title_first, text) or re.search(page_first, text), (s["title"], page)
+    assert len(re.findall(leader, text)) == len(b.report_sections)
 
 
 def test_draft_has_contents_too(built_tcs):

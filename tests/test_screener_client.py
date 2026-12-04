@@ -89,3 +89,77 @@ def test_unknown_symbol_404(tmp_path):
 
 def test_bank_layout_detection(raw_tata):
     assert not is_bank_layout(raw_tata.tables)
+
+
+# --------------------------------------------------------------------------- #
+# Insurers and financial holding / investment companies (no bank layout, still unsupported)
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("path, kind", [
+    (["Insurance", "Life Insurance"], "an insurer"),
+    (["Insurance", "General Insurance"], "an insurer"),
+    (["Financial Services", "Financial Services", "Insurance", "Life Insurance"], "an insurer"),
+    (["Insurance", "Other Insurance Companies"], "an insurer"),
+    (["Insurance", "Insurance Distributors"], None),  # a fee business (Medi Assist), not an underwriter
+    (["Financial Technology (Fintech)", "Financial Technology (Fintech)"], None),  # PB Fintech (Policybazaar)
+    (["Finance", "Holding Company"], "a financial holding company"),
+    (["Finance", "Investment Company"], "an investment company"),
+    (["Finance", "Non Banking Financial Company (NBFC)"], None),
+    (["Capital Markets", "Asset Management Company"], None),
+    (["IT - Software", "Computers - Software & Consulting"], None),
+    (["Information Technology", "Information Technology", "IT - Software", "Computers - Software & Consulting"], None),
+    ([], None),
+])
+def test_unsupported_financial(path, kind):
+    from equity_agent.screener_client import unsupported_financial
+
+    assert unsupported_financial(path) == kind
+
+
+def _client_with_path(monkeypatch, fixtures_dir, consolidated_path, standalone_path):
+    """Offline client on the TCS fixture whose classification path is replaced (per view)."""
+    from equity_agent import screener_client as sc
+
+    real = sc.parse_company_page
+    marker = "<!--standalone-view-->"
+
+    def fake_parse(html, symbol=None):
+        parsed = real(html.replace(marker, ""), symbol) if symbol is not None else real(html.replace(marker, ""))
+        parsed["sector_path"] = list(standalone_path if marker in html else consolidated_path)
+        return parsed
+
+    class Client(sc.ScreenerClient):
+        def fetch_page(self, symbol, consolidated):
+            html = super().fetch_page("TCS", True)
+            return html if consolidated else html + marker
+
+    monkeypatch.setattr(sc, "parse_company_page", fake_parse)
+    return Client(cache_dir=fixtures_dir, offline=True)
+
+
+@pytest.mark.parametrize("path", [["Insurance", "Life Insurance"], ["Finance", "Holding Company"]])
+def test_insurer_and_holding_company_rejected(monkeypatch, fixtures_dir, path):
+    c = _client_with_path(monkeypatch, fixtures_dir, path, path)
+    with pytest.raises(BankNotSupported) as exc:
+        c.fetch_company("TCS")
+    assert exc.value.exit_code == 3 and "not supported" in str(exc.value)
+
+
+def test_classification_read_from_standalone_when_consolidated_has_none(monkeypatch, fixtures_dir):
+    c = _client_with_path(monkeypatch, fixtures_dir, [], ["Insurance", "General Insurance"])
+    with pytest.raises(BankNotSupported):
+        c.fetch_company("TCS")
+
+
+def test_operating_company_not_rejected(monkeypatch, fixtures_dir):
+    c = _client_with_path(monkeypatch, fixtures_dir, [], [])
+    assert c.fetch_company("TCS").name
+
+
+@pytest.mark.parametrize("path, kept", [(["Insurance", "Life Insurance"], False), (["Finance", "Holding Company"], False),
+                                         (["Insurance", "Insurance Distributors"], True), ([], True)])
+def test_peer_snapshot_drops_unsupported_financials(monkeypatch, fixtures_dir, path, kept):
+    from equity_agent import peers, screener_client as sc
+
+    c = _client_with_path(monkeypatch, fixtures_dir, path, path)
+    monkeypatch.setattr(peers, "parse_company_page", sc.parse_company_page)  # peers imported the name; use the patched one
+    assert (peers.fetch_peer_snapshot(c, "TCS", True) is not None) == kept

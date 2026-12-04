@@ -29,6 +29,9 @@ from datetime import datetime
 from email.message import EmailMessage
 from pathlib import Path
 
+if sys.version_info < (3, 10):  # reportlab 4 and the engine need 3.10+; fail here with a clear message
+    sys.exit(f"Equity Research Agent needs Python 3.10 or newer (this is {sys.version.split()[0]}).")
+
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 

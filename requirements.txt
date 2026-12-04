@@ -1,11 +1,13 @@
-openpyxl>=3.1.2
-reportlab>=4.0.0
-matplotlib>=3.8.0
-numpy>=1.24.0
-yfinance>=0.2.40
-requests>=2.31.0
-beautifulsoup4>=4.12.0
-Pillow>=10.0.0
-pypdf>=3.17.0
-pytest>=8.0.0
-formulas>=1.2.8
+# Lower bounds are the oldest versions the code supports; upper bounds stop a new major release from
+# changing behaviour unnoticed. CI installs the newest versions inside these ranges.
+openpyxl>=3.1.2,<4
+reportlab>=4.0.0,<6
+matplotlib>=3.8.0,<4
+numpy>=1.24.0,<3
+yfinance>=0.2.40,<2
+requests>=2.31.0,<3
+beautifulsoup4>=4.12.0,<5
+Pillow>=10.0.0,<14
+pypdf>=3.17.0,<8
+pytest>=8.0.0,<10
+formulas>=1.2.8,<2

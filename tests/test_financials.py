@@ -153,3 +153,17 @@ def test_missing_price_stops_run(raw_tata):
                                        ("Employee Cost", "OPEX"), ("Selling and admin", "OPEX"), ("Other Expenses", "OPEX")])
 def test_expense_classification(name, kind):
     assert classify_expense(name) == kind
+
+
+@pytest.mark.parametrize("path, expected", [
+    (["Information Technology", "Information Technology", "IT - Software", "Computers - Software & Consulting"],
+     ("Information Technology", "Computers - Software & Consulting")),
+    (["IT - Software", "Computers - Software & Consulting"], ("IT - Software", "Computers - Software & Consulting")),
+    (["Consumer Durables", "Paints"], ("Consumer Durables", "Paints")),
+    (["Diversified"], ("Diversified", "Diversified")),
+    ([], ("Unclassified", "Unclassified")),
+])
+def test_sector_and_industry_from_two_or_four_levels(path, expected):
+    from equity_agent.financials import sector_and_industry
+
+    assert sector_and_industry(path) == expected

@@ -11,7 +11,7 @@ The tool needs the exact symbol used in the Screener.in URL
 (`https://www.screener.in/company/<SYMBOL>/`). Examples: Tata Technologies `TATATECH`,
 Asian Paints `ASIANPAINT`, Reliance Industries `RELIANCE`, Infosys `INFY`. If you are not
 sure, look it up on nseindia.com or ask the user. US and other non-Indian stocks are not
-supported; banks and NBFCs are rejected (exit code 3).
+supported; banks, NBFCs, insurers and financial holding / investment companies are rejected (exit code 3).
 
 ## 2. Step 1 - draft run
 
@@ -127,7 +127,7 @@ Read `output/<SYMBOL>_summary.json`:
 |---|---|---|
 | 0 | Success | Share files, rating, target, return, flags and warnings |
 | 2 | Symbol not found | Ask for the correct NSE symbol |
-| 3 | Bank / NBFC / financial company | Not supported yet |
+| 3 | Bank / NBFC / insurer / financial holding or investment company | Not supported yet |
 | 4 | Screener data failed validation | Report the message; do not build numbers yourself |
 | 5 | Network failure | Retry later |
 | 6 | narrative.json / analyst_inputs.json invalid or missing | Fix the listed errors and run `--render` again |

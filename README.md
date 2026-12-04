@@ -89,7 +89,8 @@ flowchart LR
 * **Flags need answers.** Every high-severity flag needs a written response in the narrative, or the host agent must fix the inputs and render again.
 * **Analyst inputs are labelled.** The Excel and PDF outputs mark them as analyst inputs, so readers can tell them apart from reported figures.
 * **Review status is stated.** Every report says whether a human analyst reviewed it (a `review` block in the narrative); until then the PDF lists the narrative checks for the reviewer.
-* **Scope.** Banks and NBFCs are rejected with exit code 3 because they use a different statement format.
+* **Scope.** Banks and NBFCs are rejected with exit code 3 because they use a different statement format. Insurers
+  and financial holding / investment companies are rejected the same way: an operating-company DCF does not value them.
 
 ### Example output
 
@@ -144,7 +145,8 @@ totals do not add up, the run stops with a clear error instead of filling gaps. 
 `./cache` and requests are rate-limited to about one per second. Screener has no official API; if its page layout
 changes, the run fails loudly.
 
-Banks and NBFCs use a different statement format and are rejected for now (exit code 3).
+Banks and NBFCs use a different statement format and are rejected for now (exit code 3), as are insurers and
+financial holding / investment companies (matched on Screener's industry classification).
 
 ## The Excel model
 
@@ -237,7 +239,7 @@ python generate_equity_report.py --ticker SYMBOL [--output-dir DIR] [--cache-dir
 `--render` is step 2: it reuses the cached data, requires `<SYMBOL>_narrative.json` and applies
 `<SYMBOL>_analyst_inputs.json` when present (both default to the output folder).
 
-Exit codes: 0 ok, 2 symbol not found, 3 bank not supported, 4 data validation failed, 5 network failure,
+Exit codes: 0 ok, 2 symbol not found, 3 bank / financial company not supported, 4 data validation failed, 5 network failure,
 6 narrative / analyst inputs invalid or missing, 1 other.
 Email uses `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` environment variables.
 
@@ -265,6 +267,9 @@ MARUTI; refresh them with `python scripts/capture_fixture.py TATATECH ASIANPAINT
 recalculated with LibreOffice when installed, otherwise with the `formulas` package, and compared to the Python
 engine. Number formats are checked in Excel when it is installed (Windows, pywin32). Set `EQUITY_AGENT_CACHE_VALUES=0`
 to skip saving calculated values and `EQUITY_AGENT_NO_HISTORY=1` to switch the estimate history off.
+CI (`.github/workflows/tests.yml`) runs the suite on Python 3.10, 3.11 and 3.12, with LibreOffice on 3.11. It sets
+`EQUITY_AGENT_REQUIRE_RECALC` (`1`: any engine, `libreoffice`: LibreOffice), which turns a missing recalculation
+engine into a failure instead of a skip, and fails on any unexpected skipped test.
 `python scripts/snapshot_results.py` records the headline results for the fixtures
 (`tests/fixtures/baseline_snapshot.json` is v1, `v2_snapshot.json` this version).
 
