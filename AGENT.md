@@ -21,7 +21,8 @@ python generate_equity_report.py --ticker <SYMBOL>
 ```
 
 Writes to `output/`: the Excel model, a **draft** PDF (watermarked), `<SYMBOL>_summary.json`
-and `<SYMBOL>_research_pack.json`.
+and `<SYMBOL>_research_pack.json`. When results filings were supplied (section 3b) it also writes
+`<SYMBOL>_analyst_inputs.draft.json`.
 
 ## 3. Step 2 - research and write two files
 
@@ -30,7 +31,11 @@ answer** (`flags_to_answer`), peers, quarterly results, shareholding, technicals
 `tokens` you may use in text, and the schemas (`narrative_schema`, `analyst_inputs_schema`).
 
 Research the company from primary sources first (annual report, earnings-call transcripts,
-investor presentations, exchange filings), then industry and news sources. Then write:
+investor presentations, exchange filings), then industry and news sources. The pack's `documents.items` lists
+the links Screener.in has for the company (recent exchange announcements, annual reports, credit-rating
+rationales, earnings-call transcripts, presentations and recordings; each with `type`, `title`, `date` or
+`period`, `url`): start there. `scripted_download` says whether a plain scripted request to that host worked when
+the sources were tested (`ok`, `blocked` such as tcs.com, or `untested`); open blocked links in a browser. Then write:
 
 * `output/<SYMBOL>_narrative.json` (required): headline, at least three thesis points,
   company overview, business model, management, industry, market share, Porter's five
@@ -155,6 +160,52 @@ appendix as a record.
   full-year point value of `revenue_growth`, `ebitda_margin` or `tax_rate` it may also leave out `years` (the guided
   value is used for that year); for a range, give `years` with the value you chose.
 
+## 3b. Segment filings and the draft analyst inputs
+
+The engine reads the segment table (revenue, result, assets and liabilities by segment) from the XBRL file of a
+results filing, but it cannot find the filings: the exchange listing pages refuse scripts. You supply them.
+
+1. Open the company's results on nseindia.com (Corporate filings > Financial results for periods up to December
+   2024, Integrated filing > Financials from March 2025). Take the XBRL link of the **consolidated fourth-quarter**
+   filing of each of the last three years (the fourth-quarter file holds the full year); use standalone files only
+   when the research pack says `company.consolidated` is false. Links look like
+   `https://nsearchives.nseindia.com/corporate/xbrl/INTEGRATED_FILING_INDAS_<...>_WEB.xml`.
+2. Run the draft with them (a downloaded `.xml` path works as well as a URL):
+
+```bash
+python generate_equity_report.py --ticker <SYMBOL> --fetch-filing <url1> --fetch-filing <url2> --fetch-filing <url3>
+```
+
+   The files are kept in `cache/<SYMBOL>/filings/` and read on every later run. They change no number.
+3. Read `segments_reported` in the research pack: the history by fiscal year with the filing each year came from,
+   and `detection` (whether the latest year has two or more segments of at least 10% of segment revenue).
+   `detection.multi` reports what the company files; it does **not** make the company multi-segment in the model
+   (an IT company files its verticals as segments). The model's multi-segment list is `config/market.json`
+   `multi_segment.symbols`; `multi_segment.auto_detect` (off by default) lets detection supplement it for sectors
+   without a template of their own.
+4. When segment history was found the engine writes `output/<SYMBOL>_analyst_inputs.draft.json` (also in the pack
+   under `analyst_inputs_draft.content`): a `revenue_build` on the detected template with every segment's
+   `revenue_cr` history filled and sourced to the filings, every other KPI and every forecast empty, and a
+   `_draft` block with a `todo` list and the `reconciliation` of the segment total with reported revenue per year.
+   * **The engine never reads the draft.** A path ending in `.draft.json` is refused, and any analyst inputs that
+     still carry `draft` or `_draft` fail validation (exit 6).
+   * Complete it: fill the missing KPIs and forecasts with sources, check every pre-filled figure against the
+     filing, delete `draft` and `_draft`, set `prepared_by` and `as_of`, and save it as
+     `<SYMBOL>_analyst_inputs.json`. That is the confirmation.
+   * Figures are copied as filed. Segment revenue is gross of inter-segment sales and, for some companies, of
+     taxes collected; when `_draft.base_year_reconciles` is false (RELIANCE: 24% above reported revenue) replace
+     `revenue_cr` with net external segment revenue from the annual report, or the build will be rejected by the
+     2% rule. Segment result is profit before tax and finance costs, not EBITDA; it is given under each
+     segment's `_reported` for reference only.
+   * No draft is written without segment history (single-segment filers, no filings supplied) or when your
+     analyst inputs already hold a revenue build.
+
+Two lints check a revenue build's history and are passed on in `summary.warnings` (they never block a render):
+`Revenue build history: ...` when the growth implied by a segment's historical KPIs differs from its reported
+revenue growth by more than 2 points in any year, and `Revenue build currency check: ...` (IT services) when
+US$ revenue x average USD/INR differs from rupee revenue by more than 2% in the base year. Fix the series or
+explain the gap to the user.
+
 ## 4. Step 3 - final render
 
 ```bash
@@ -174,7 +225,8 @@ Read `output/<SYMBOL>_summary.json`:
   `valuation.target_method`, `valuation.weights`, `valuation.scenarios`
 * `flags` (each with `category`: `model` or `company`), `flags_by_category` and `high_flags_unanswered`
 * `guidance` and `promoter_pledge` (the records taken from the analyst inputs; empty / null when not supplied)
-* `files.excel`, `files.pdf`, `files.research_pack`, `files.history` (final only)
+* `files.excel`, `files.pdf`, `files.research_pack`, `files.history` (final only), `files.analyst_inputs_draft`
+  (null unless a draft was written, section 3b)
 * `change_in_estimates` (final only, null for the first report): `previous_date` and rows (FY1 /
   FY2 revenue, EBITDA, EPS, target, rating; old, new, change). Each final render appends one line
   to `output/history/<SYMBOL>.jsonl`; the report compares with the last report of an earlier date
@@ -240,4 +292,5 @@ case above the price, an FY1 below trailing revenue and a multi-segment company 
 sum of the parts; answer every high flag. A second family of flags (category `company`) questions the company's
 earnings quality and governance: weak cash conversion, receivable days stretching, a falling promoter stake, profit
 resting on other income and, when you supply it, promoter pledge; they change no number. Market inputs live in `config/market.json`; update
-them when they go stale. The report is not investment advice.
+them when they go stale (`python scripts/refresh_market_inputs.py` shows the current 10-year G-sec yield against
+the config and updates it only with `--write`; a report run never refreshes them). The report is not investment advice.

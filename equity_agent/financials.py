@@ -79,6 +79,9 @@ class CompanyFinancials:
     latest_bs: Dict[str, object] = field(default_factory=dict)
     shares_basis: str = "market cap / price"
     market_cap_reported: Optional[float] = None  # Screener's market cap (rounded) before shares x price
+    # filings.detect_multi_segment() on the results filings supplied for the company (None without filings); read
+    # by valuation.is_multi_segment only when config multi_segment.auto_detect is on
+    segments_detected: Optional[dict] = None
 
     # -- helpers ------------------------------------------------------------ #
     def line(self, key: str) -> List[float]:

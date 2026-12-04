@@ -1,0 +1,93 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?><!--SHP V1.2 (28-08-2026)--><xbrli:xbrl xmlns:xbrli="http://www.xbrl.org/2003/instance" xmlns:in-bse-shp="http://www.bseindia.com/xbrl/shp/2025-10-31/in-bse-shp" xmlns:in-bse-shp-types="http://www.bseindia.com/xbrl/shp/2025-10-31/in-bse-shp-types" xmlns:iso4217="http://www.xbrl.org/2003/iso4217" xmlns:link="http://www.xbrl.org/2003/linkbase" xmlns:negated="http://www.xbrl.org/2009/role/negated" xmlns:net="http://www.xbrl.org/2009/role/net" xmlns:nonnum="http://www.xbrl.org/dtr/type/non-numeric" xmlns:num="http://www.xbrl.org/dtr/type/numeric" xmlns:xbrldi="http://xbrl.org/2006/xbrldi" xmlns:xbrldt="http://xbrl.org/2005/xbrldt" xmlns:xl="http://www.xbrl.org/2003/XLink" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+<!-- Trimmed test sample of an NSE shareholding-pattern filing: general information, promoter group and total rows only. Values unchanged. -->
+<xbrli:context id="MainD"><xbrli:entity><xbrli:identifier scheme="http://www.bseindia.com/in-bse-shp/ScripCode">523838</xbrli:identifier></xbrli:entity><xbrli:period><xbrli:startDate>2026-08-31</xbrli:startDate><xbrli:endDate>2026-11-30</xbrli:endDate></xbrli:period></xbrli:context>
+<xbrli:context id="MainI"><xbrli:entity><xbrli:identifier scheme="http://www.bseindia.com/in-bse-shp/ScripCode">523838</xbrli:identifier></xbrli:entity><xbrli:period><xbrli:instant>2026-11-30</xbrli:instant></xbrli:period></xbrli:context>
+<xbrli:context id="ShareholdingOfPromoterAndPromoterGroup_ContextI"><xbrli:entity><xbrli:identifier scheme="http://www.bseindia.com/in-bse-shp/ScripCode">523838</xbrli:identifier></xbrli:entity><xbrli:period><xbrli:instant>2026-11-30</xbrli:instant></xbrli:period><xbrli:scenario><xbrldi:explicitMember dimension="in-bse-shp:CategoryOfShareholdersAxis">in-bse-shp:ShareholdingOfPromoterAndPromoterGroupMember</xbrldi:explicitMember></xbrli:scenario></xbrli:context>
+<xbrli:context id="ShareholdingPattern_ContextI"><xbrli:entity><xbrli:identifier scheme="http://www.bseindia.com/in-bse-shp/ScripCode">523838</xbrli:identifier></xbrli:entity><xbrli:period><xbrli:instant>2026-11-30</xbrli:instant></xbrli:period><xbrli:scenario><xbrldi:explicitMember dimension="in-bse-shp:CategoryOfShareholdersAxis">in-bse-shp:ShareholdingPatternMember</xbrldi:explicitMember></xbrli:scenario></xbrli:context>
+<xbrli:unit id="pure"><xbrli:measure>xbrli:pure</xbrli:measure></xbrli:unit>
+<xbrli:unit id="shares"><xbrli:measure>xbrli:shares</xbrli:measure></xbrli:unit>
+<in-bse-shp:ScripCode contextRef="MainD">523838</in-bse-shp:ScripCode>
+<in-bse-shp:Symbol contextRef="MainD">SIMPLEXINF</in-bse-shp:Symbol>
+<in-bse-shp:MSEISymbol contextRef="MainD">NOTLISTED</in-bse-shp:MSEISymbol>
+<in-bse-shp:ISIN contextRef="MainD">INE059B01024</in-bse-shp:ISIN>
+<in-bse-shp:NameOfTheCompany contextRef="MainD">SIMPLEX INFRASTRUCTURES LIMITED</in-bse-shp:NameOfTheCompany>
+<in-bse-shp:WhetherCompanyIsSME contextRef="MainI">******</in-bse-shp:WhetherCompanyIsSME>
+<in-bse-shp:ClassOfSecurity contextRef="MainD">******</in-bse-shp:ClassOfSecurity>
+<in-bse-shp:TypeOfReport contextRef="MainD">******</in-bse-shp:TypeOfReport>
+<in-bse-shp:DateOfReport contextRef="MainI">2026-11-30</in-bse-shp:DateOfReport>
+<in-bse-shp:DateOfAllotment contextRef="MainI">2026-11-30</in-bse-shp:DateOfAllotment>
+<in-bse-shp:ShareholdingPatternFiledUnder contextRef="MainD">******</in-bse-shp:ShareholdingPatternFiledUnder>
+<in-bse-shp:WhetherTheListedEntityIsPublicSectorUndertaking contextRef="MainI">false</in-bse-shp:WhetherTheListedEntityIsPublicSectorUndertaking>
+<in-bse-shp:WhetherTheListedEntityHasIssuedAnyPartlyPaidUpShares contextRef="MainI">false</in-bse-shp:WhetherTheListedEntityHasIssuedAnyPartlyPaidUpShares>
+<in-bse-shp:WhetherTheListedEntityHasIssuedAnyPartlyPaidUpSharesForPromoterAndPromoterGroup contextRef="MainI">false</in-bse-shp:WhetherTheListedEntityHasIssuedAnyPartlyPaidUpSharesForPromoterAndPromoterGroup>
+<in-bse-shp:WhetherTheListedEntityHasIssuedAnyPartlyPaidUpSharesForPublicShareholder contextRef="MainI">false</in-bse-shp:WhetherTheListedEntityHasIssuedAnyPartlyPaidUpSharesForPublicShareholder>
+<in-bse-shp:WhetherTheListedEntityHasIssuedAnyPartlyPaidUpSharesForNonPromoterNonPublic contextRef="MainI">false</in-bse-shp:WhetherTheListedEntityHasIssuedAnyPartlyPaidUpSharesForNonPromoterNonPublic>
+<in-bse-shp:WhetherTheListedEntityHasIssuedAnyConvertibleSecurities contextRef="MainI">false</in-bse-shp:WhetherTheListedEntityHasIssuedAnyConvertibleSecurities>
+<in-bse-shp:WhetherTheListedEntityHasIssuedAnyConvertibleSecuritiesForPromoterAndPromoterGroup contextRef="MainI">false</in-bse-shp:WhetherTheListedEntityHasIssuedAnyConvertibleSecuritiesForPromoterAndPromoterGroup>
+<in-bse-shp:WhetherTheListedEntityHasIssuedAnyConvertibleSecuritiesForPublicShareholder contextRef="MainI">false</in-bse-shp:WhetherTheListedEntityHasIssuedAnyConvertibleSecuritiesForPublicShareholder>
+<in-bse-shp:WhetherTheListedEntityHasIssuedAnyConvertibleSecuritiesForNonPromoterNonPublic contextRef="MainI">false</in-bse-shp:WhetherTheListedEntityHasIssuedAnyConvertibleSecuritiesForNonPromoterNonPublic>
+<in-bse-shp:WhetherTheListedEntityHasIssuedAnyWarrants contextRef="MainI">false</in-bse-shp:WhetherTheListedEntityHasIssuedAnyWarrants>
+<in-bse-shp:WhetherTheListedEntityHasIssuedAnyWarrantsForPromoterAndPromoterGroup contextRef="MainI">false</in-bse-shp:WhetherTheListedEntityHasIssuedAnyWarrantsForPromoterAndPromoterGroup>
+<in-bse-shp:WhetherTheListedEntityHasIssuedAnyWarrantsForPublicShareholder contextRef="MainI">false</in-bse-shp:WhetherTheListedEntityHasIssuedAnyWarrantsForPublicShareholder>
+<in-bse-shp:WhetherTheListedEntityHasIssuedAnyWarrantsForNonPromoterNonPublic contextRef="MainI">false</in-bse-shp:WhetherTheListedEntityHasIssuedAnyWarrantsForNonPromoterNonPublic>
+<in-bse-shp:WhetherTheListedEntityHasGrantedAnyESOPWhichAreOutstanding contextRef="MainI">false</in-bse-shp:WhetherTheListedEntityHasGrantedAnyESOPWhichAreOutstanding>
+<in-bse-shp:WhetherTheListedEntityHasGrantedAnyESOPWhichAreOutstandingForPromoterAndPromoterGroup contextRef="MainI">false</in-bse-shp:WhetherTheListedEntityHasGrantedAnyESOPWhichAreOutstandingForPromoterAndPromoterGroup>
+<in-bse-shp:WhetherTheListedEntityHasGrantedAnyESOPWhichAreOutstandingForPublicShareholder contextRef="MainI">false</in-bse-shp:WhetherTheListedEntityHasGrantedAnyESOPWhichAreOutstandingForPublicShareholder>
+<in-bse-shp:WhetherTheListedEntityHasGrantedAnyESOPWhichAreOutstandingForNonPromoterNonPublic contextRef="MainI">false</in-bse-shp:WhetherTheListedEntityHasGrantedAnyESOPWhichAreOutstandingForNonPromoterNonPublic>
+<in-bse-shp:WhetherTheListedEntityHasAnySharesAgainstWhichDepositoryReceiptsAreIssued contextRef="MainI">false</in-bse-shp:WhetherTheListedEntityHasAnySharesAgainstWhichDepositoryReceiptsAreIssued>
+<in-bse-shp:WhetherTheListedEntityHasAnySharesAgainstWhichDepositoryReceiptsAreIssuedForPromoterAndPromoterGroup contextRef="MainI">false</in-bse-shp:WhetherTheListedEntityHasAnySharesAgainstWhichDepositoryReceiptsAreIssuedForPromoterAndPromoterGroup>
+<in-bse-shp:WhetherTheListedEntityHasAnySharesAgainstWhichDepositoryReceiptsAreIssuedForPublicShareholder contextRef="MainI">false</in-bse-shp:WhetherTheListedEntityHasAnySharesAgainstWhichDepositoryReceiptsAreIssuedForPublicShareholder>
+<in-bse-shp:WhetherTheListedEntityHasAnySharesAgainstWhichDepositoryReceiptsAreIssuedForNonPromoterNonPublic contextRef="MainI">false</in-bse-shp:WhetherTheListedEntityHasAnySharesAgainstWhichDepositoryReceiptsAreIssuedForNonPromoterNonPublic>
+<in-bse-shp:WhetherTheListedEntityHasAnySharesInLockedIn contextRef="MainI">true</in-bse-shp:WhetherTheListedEntityHasAnySharesInLockedIn>
+<in-bse-shp:WhetherTheListedEntityHasAnySharesInLockedInForPromoterAndPromoterGroup contextRef="MainI">true</in-bse-shp:WhetherTheListedEntityHasAnySharesInLockedInForPromoterAndPromoterGroup>
+<in-bse-shp:WhetherTheListedEntityHasAnySharesInLockedInForPublicShareholder contextRef="MainI">true</in-bse-shp:WhetherTheListedEntityHasAnySharesInLockedInForPublicShareholder>
+<in-bse-shp:WhetherTheListedEntityHasAnySharesInLockedInForNonPromoterNonPublic contextRef="MainI">false</in-bse-shp:WhetherTheListedEntityHasAnySharesInLockedInForNonPromoterNonPublic>
+<in-bse-shp:WhetherAnySharesHeldByPromotersAreEncumberedUnderPledged contextRef="MainI">true</in-bse-shp:WhetherAnySharesHeldByPromotersAreEncumberedUnderPledged>
+<in-bse-shp:WhetherAnySharesHeldByPromotersAreEncumberedUnderPledgedForPromoterAndPromoterGroup contextRef="MainI">true</in-bse-shp:WhetherAnySharesHeldByPromotersAreEncumberedUnderPledgedForPromoterAndPromoterGroup>
+<in-bse-shp:WhetherAnySharesHeldByPromotersAreEncumberedUnderNonDisposalUndertaking contextRef="MainI">false</in-bse-shp:WhetherAnySharesHeldByPromotersAreEncumberedUnderNonDisposalUndertaking>
+<in-bse-shp:WhetherAnySharesHeldByPromotersAreEncumberedUnderNonDisposalUndertakingForPromoterAndPromoterGroup contextRef="MainI">false</in-bse-shp:WhetherAnySharesHeldByPromotersAreEncumberedUnderNonDisposalUndertakingForPromoterAndPromoterGroup>
+<in-bse-shp:WhetherAnySharesHeldByPromotersAreEncumberedOtherThanByWayOfPledgeOrNDU contextRef="MainI">false</in-bse-shp:WhetherAnySharesHeldByPromotersAreEncumberedOtherThanByWayOfPledgeOrNDU>
+<in-bse-shp:WhetherAnySharesHeldByPromotersAreEncumberedOtherThanByWayOfPledgeOrNDUForPromoterAndPromoterGroup contextRef="MainI">false</in-bse-shp:WhetherAnySharesHeldByPromotersAreEncumberedOtherThanByWayOfPledgeOrNDUForPromoterAndPromoterGroup>
+<in-bse-shp:WhetherCompanyHasEquitySharesWithDifferentialVotingRights contextRef="MainI">false</in-bse-shp:WhetherCompanyHasEquitySharesWithDifferentialVotingRights>
+<in-bse-shp:WhetherCompanyHasEquitySharesWithDifferentialVotingRightsForPromoterAndPromoterGroup contextRef="MainI">false</in-bse-shp:WhetherCompanyHasEquitySharesWithDifferentialVotingRightsForPromoterAndPromoterGroup>
+<in-bse-shp:WhetherCompanyHasEquitySharesWithDifferentialVotingRightsForPublicShareholder contextRef="MainI">false</in-bse-shp:WhetherCompanyHasEquitySharesWithDifferentialVotingRightsForPublicShareholder>
+<in-bse-shp:WhetherCompanyHasEquitySharesWithDifferentialVotingRightsForNonPromoterNonPublic contextRef="MainI">false</in-bse-shp:WhetherCompanyHasEquitySharesWithDifferentialVotingRightsForNonPromoterNonPublic>
+<in-bse-shp:WhetherTheListedEntityHasAnySignificantBeneficialOwner contextRef="MainI">true</in-bse-shp:WhetherTheListedEntityHasAnySignificantBeneficialOwner>
+<in-bse-shp:NumberOfShareholders contextRef="ShareholdingOfPromoterAndPromoterGroup_ContextI" decimals="INF" unitRef="pure">10</in-bse-shp:NumberOfShareholders>
+<in-bse-shp:NumberOfFullyPaidUpEquityShares contextRef="ShareholdingOfPromoterAndPromoterGroup_ContextI" decimals="INF" unitRef="shares">30200267</in-bse-shp:NumberOfFullyPaidUpEquityShares>
+<in-bse-shp:NumberOfShares contextRef="ShareholdingOfPromoterAndPromoterGroup_ContextI" decimals="INF" unitRef="shares">30200267</in-bse-shp:NumberOfShares>
+<in-bse-shp:ShareholdingAsAPercentageOfTotalNumberOfShares contextRef="ShareholdingOfPromoterAndPromoterGroup_ContextI" decimals="INF" unitRef="pure">0.3526</in-bse-shp:ShareholdingAsAPercentageOfTotalNumberOfShares>
+<in-bse-shp:NumberOfVotingRightsHeldBySameClassOfSecurities contextRef="ShareholdingOfPromoterAndPromoterGroup_ContextI" decimals="INF" unitRef="pure">30200267</in-bse-shp:NumberOfVotingRightsHeldBySameClassOfSecurities>
+<in-bse-shp:NumberOfVotingRights contextRef="ShareholdingOfPromoterAndPromoterGroup_ContextI" decimals="INF" unitRef="pure">30200267</in-bse-shp:NumberOfVotingRights>
+<in-bse-shp:PercentageOfTotalVotingRights contextRef="ShareholdingOfPromoterAndPromoterGroup_ContextI" decimals="INF" unitRef="pure">0.3526</in-bse-shp:PercentageOfTotalVotingRights>
+<in-bse-shp:NumberOfSharesOnFullyDilutedBasisIncludingWarrantsESOPAndConvertibleSecurities contextRef="ShareholdingOfPromoterAndPromoterGroup_ContextI" decimals="INF" unitRef="shares">30200267</in-bse-shp:NumberOfSharesOnFullyDilutedBasisIncludingWarrantsESOPAndConvertibleSecurities>
+<in-bse-shp:ShareholdingAsAPercentageAssumingFullConversionOfConvertibleSecuritiesWarrantsAndESOP contextRef="ShareholdingOfPromoterAndPromoterGroup_ContextI" decimals="INF" unitRef="pure">0.3526</in-bse-shp:ShareholdingAsAPercentageAssumingFullConversionOfConvertibleSecuritiesWarrantsAndESOP>
+<in-bse-shp:NumberOfTheLockedInShares contextRef="ShareholdingOfPromoterAndPromoterGroup_ContextI" decimals="INF" unitRef="shares">1730104</in-bse-shp:NumberOfTheLockedInShares>
+<in-bse-shp:LockedInSharesAsAPercentageOfTotalNumberOfShares contextRef="ShareholdingOfPromoterAndPromoterGroup_ContextI" decimals="INF" unitRef="pure">0.0573</in-bse-shp:LockedInSharesAsAPercentageOfTotalNumberOfShares>
+<in-bse-shp:NumberOfSharesEncumberedUnderPledged contextRef="ShareholdingOfPromoterAndPromoterGroup_ContextI" decimals="INF" unitRef="shares">9421636</in-bse-shp:NumberOfSharesEncumberedUnderPledged>
+<in-bse-shp:EncumberedShareUnderPledgedAsPercentageOfTotalNumberOfShares contextRef="ShareholdingOfPromoterAndPromoterGroup_ContextI" decimals="INF" unitRef="pure">0.312</in-bse-shp:EncumberedShareUnderPledgedAsPercentageOfTotalNumberOfShares>
+<in-bse-shp:NumberOfSharesEncumbered contextRef="ShareholdingOfPromoterAndPromoterGroup_ContextI" decimals="INF" unitRef="shares">9421636</in-bse-shp:NumberOfSharesEncumbered>
+<in-bse-shp:EncumberedSharesHeldAsPercentageOfTotalNumberOfShares contextRef="ShareholdingOfPromoterAndPromoterGroup_ContextI" decimals="INF" unitRef="pure">0.312</in-bse-shp:EncumberedSharesHeldAsPercentageOfTotalNumberOfShares>
+<in-bse-shp:NumberOfEquitySharesHeldInDematerializedForm contextRef="ShareholdingOfPromoterAndPromoterGroup_ContextI" decimals="INF" unitRef="shares">30200267</in-bse-shp:NumberOfEquitySharesHeldInDematerializedForm>
+<in-bse-shp:NumberOfShareholders contextRef="ShareholdingPattern_ContextI" decimals="INF" unitRef="pure">14705</in-bse-shp:NumberOfShareholders>
+<in-bse-shp:NumberOfFullyPaidUpEquityShares contextRef="ShareholdingPattern_ContextI" decimals="INF" unitRef="shares">85644309</in-bse-shp:NumberOfFullyPaidUpEquityShares>
+<in-bse-shp:NumberOfShares contextRef="ShareholdingPattern_ContextI" decimals="INF" unitRef="shares">85644309</in-bse-shp:NumberOfShares>
+<in-bse-shp:ShareholdingAsAPercentageOfTotalNumberOfShares contextRef="ShareholdingPattern_ContextI" decimals="INF" unitRef="pure">1</in-bse-shp:ShareholdingAsAPercentageOfTotalNumberOfShares>
+<in-bse-shp:NumberOfVotingRightsHeldBySameClassOfSecurities contextRef="ShareholdingPattern_ContextI" decimals="INF" unitRef="pure">85644309</in-bse-shp:NumberOfVotingRightsHeldBySameClassOfSecurities>
+<in-bse-shp:NumberOfVotingRights contextRef="ShareholdingPattern_ContextI" decimals="INF" unitRef="pure">85644309</in-bse-shp:NumberOfVotingRights>
+<in-bse-shp:PercentageOfTotalVotingRights contextRef="ShareholdingPattern_ContextI" decimals="INF" unitRef="pure">1</in-bse-shp:PercentageOfTotalVotingRights>
+<in-bse-shp:NumberOfSharesOnFullyDilutedBasisIncludingWarrantsESOPAndConvertibleSecurities contextRef="ShareholdingPattern_ContextI" decimals="INF" unitRef="shares">85644309</in-bse-shp:NumberOfSharesOnFullyDilutedBasisIncludingWarrantsESOPAndConvertibleSecurities>
+<in-bse-shp:ShareholdingAsAPercentageAssumingFullConversionOfConvertibleSecuritiesWarrantsAndESOP contextRef="ShareholdingPattern_ContextI" decimals="INF" unitRef="pure">1</in-bse-shp:ShareholdingAsAPercentageAssumingFullConversionOfConvertibleSecuritiesWarrantsAndESOP>
+<in-bse-shp:NumberOfTheLockedInShares contextRef="ShareholdingPattern_ContextI" decimals="INF" unitRef="shares">6548963</in-bse-shp:NumberOfTheLockedInShares>
+<in-bse-shp:LockedInSharesAsAPercentageOfTotalNumberOfShares contextRef="ShareholdingPattern_ContextI" decimals="INF" unitRef="pure">0.0765</in-bse-shp:LockedInSharesAsAPercentageOfTotalNumberOfShares>
+<in-bse-shp:NumberOfSharesEncumberedUnderPledged contextRef="ShareholdingPattern_ContextI" decimals="INF" unitRef="shares">9421636</in-bse-shp:NumberOfSharesEncumberedUnderPledged>
+<in-bse-shp:EncumberedShareUnderPledgedAsPercentageOfTotalNumberOfShares contextRef="ShareholdingPattern_ContextI" decimals="INF" unitRef="pure">0.11</in-bse-shp:EncumberedShareUnderPledgedAsPercentageOfTotalNumberOfShares>
+<in-bse-shp:NumberOfSharesEncumbered contextRef="ShareholdingPattern_ContextI" decimals="INF" unitRef="shares">9421636</in-bse-shp:NumberOfSharesEncumbered>
+<in-bse-shp:EncumberedSharesHeldAsPercentageOfTotalNumberOfShares contextRef="ShareholdingPattern_ContextI" decimals="INF" unitRef="pure">0.11</in-bse-shp:EncumberedSharesHeldAsPercentageOfTotalNumberOfShares>
+<in-bse-shp:NumberOfEquitySharesHeldInDematerializedForm contextRef="ShareholdingPattern_ContextI" decimals="INF" unitRef="shares">85290562</in-bse-shp:NumberOfEquitySharesHeldInDematerializedForm>
+<in-bse-shp:NumberOfSharesUnderSubCategoryOne contextRef="ShareholdingPattern_ContextI" decimals="INF" unitRef="shares">38482994</in-bse-shp:NumberOfSharesUnderSubCategoryOne>
+<in-bse-shp:NumberOfSharesUnderSubCategoryTwo contextRef="ShareholdingPattern_ContextI" decimals="INF" unitRef="shares">145739</in-bse-shp:NumberOfSharesUnderSubCategoryTwo>
+<in-bse-shp:NumberOfSharesUnderSubCategoryThree contextRef="ShareholdingPattern_ContextI" decimals="INF" unitRef="shares">16815309</in-bse-shp:NumberOfSharesUnderSubCategoryThree>
+<in-bse-shp:PercentageOfBoardApprovedLimits contextRef="MainI" decimals="INF" unitRef="pure">1</in-bse-shp:PercentageOfBoardApprovedLimits>
+<in-bse-shp:PercentageOfLimitsUtilized contextRef="MainI" decimals="INF" unitRef="pure">0.0103</in-bse-shp:PercentageOfLimitsUtilized>
+</xbrli:xbrl>

@@ -27,6 +27,8 @@ python -m pytest                                              # full offline sui
 python -m pytest tests/test_parity.py                         # Excel vs Python parity
 python scripts/capture_fixture.py TATATECH ASIANPAINT HDFCBANK
 python scripts/snapshot_results.py --out tests/fixtures/v2_snapshot.json
+python generate_equity_report.py --ticker TCS --fetch-filing <XBRL url or file>   # segment table -> draft inputs
+python scripts/refresh_market_inputs.py            # G-sec yield: old vs new (dry run); --write updates the config
 ```
 
 Environment switches: `EQUITY_AGENT_CACHE_VALUES=0` skips saving calculated values, `EQUITY_AGENT_NO_HISTORY=1`
@@ -41,5 +43,8 @@ switches off the estimate history (set in `tests/conftest.py`). Email uses the `
 * Market inputs (risk-free rate, ERP, terminal growth, rating bands, weights, scenario offsets) live in
   `config/market.json` with sources and an as-of date. Do not hard-code them.
 * Network access is cached for 24 hours in `./cache` and rate-limited to about one request per second.
+* A report run fetches Screener and yfinance only. Exchange filings enter through `--fetch-filing`; market inputs
+  change only through `scripts/refresh_market_inputs.py --write`. Neither happens implicitly.
+* A draft (`*_analyst_inputs.draft.json`, or any analyst inputs carrying `draft` / `_draft`) is never applied.
 * Fail loudly with the documented exit code instead of guessing.
 * Tests must run offline. New behaviour gets a test on the fixtures (TATATECH, ASIANPAINT, TCS, RELIANCE, MARUTI).

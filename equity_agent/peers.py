@@ -466,6 +466,31 @@ def fetch_peer_snapshot(client: ScreenerClient, sym: str, consolidated: bool) ->
     return snapshot_from_page(parsed, sym, consolidated, cash, minority)
 
 
+def embedded_peer_table(page_html: str) -> Optional[str]:
+    """The peer table Screener now renders inside the company page (``#peers-table-placeholder``), or None."""
+    node = BeautifulSoup(page_html, "html.parser").find(id="peers-table-placeholder")
+    return str(node) if node is not None and node.find("table") is not None else None
+
+
+def peer_table_html(client: ScreenerClient, raw) -> Optional[str]:
+    """HTML of Screener's peer table for a company.
+
+    Until late 2026 the page loaded it from ``/api/company/{warehouse_id}/peers/``; that endpoint now answers 405
+    and the table is part of the company page. The page (already cached by the company fetch) is read first and
+    the old endpoint is the fallback."""
+    try:
+        page = client.fetch_page(raw.symbol, consolidated=raw.consolidated)
+    except EquityAgentError:
+        page = None
+    table = embedded_peer_table(page) if page else None
+    if table is not None:
+        return table
+    if not raw.warehouse_id:
+        return None
+    resp = client._http_get(f"{BASE_URL}/api/company/{raw.warehouse_id}/peers/")
+    return resp.text if resp.status_code == 200 else None
+
+
 def get_peers(client: ScreenerClient, raw, cfg: dict, symbols: Optional[List[str]] = None,
               reason: str = "") -> Optional[PeerSet]:
     """Peer snapshot for ``raw`` (a RawCompany). Returns None when nothing is available."""
@@ -489,12 +514,10 @@ def get_peers(client: ScreenerClient, raw, cfg: dict, symbols: Optional[List[str
         rows = [{"symbol": s, "name": s, "consolidated": True} for s in wanted]
         source = f"Analyst-selected peers: {reason}" if reason else "Analyst-selected peers"
     else:
-        if not raw.warehouse_id:
+        table_html = peer_table_html(client, raw)
+        if table_html is None:
             return None
-        resp = client._http_get(f"{BASE_URL}/api/company/{raw.warehouse_id}/peers/")
-        if resp.status_code != 200:
-            return None
-        rows = [r for r in parse_peer_table(resp.text) if r["symbol"] != raw.symbol.upper()][:max_n]
+        rows = [r for r in parse_peer_table(table_html) if r["symbol"] != raw.symbol.upper()][:max_n]
         source = "Screener.in peer table (same industry, by market cap)"
     peers: List[Peer] = []
     for r in rows:

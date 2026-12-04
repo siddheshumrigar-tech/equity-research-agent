@@ -24,6 +24,10 @@ equity_agent/
   analyst_inputs.py         sourced overrides, guidance record, promoter pledge, validation
   narrative.py              narrative schema, tokens, citations, lint, framework completeness
   research_pack.py          research_pack.json for the host agent
+  documents.py              primary-source links from the Screener page's Documents section
+  filings.py                results-filing XBRL: segment table parser, filing store, multi-segment detection
+  draft_inputs.py           <SYMBOL>_analyst_inputs.draft.json pre-filled from filings (never read by the engine)
+  market_refresh.py         explicit refresh of the 10-year G-sec yield in config/market.json (not run by a report)
   history.py                output/history/<SYMBOL>.jsonl, change in estimates, guidance log; run log (learnings.json)
   brand.py                  logo and brand colour (WCAG contrast)
   excel/                    workbook package: one module per sheet or group of sheets, live formulas
@@ -50,8 +54,9 @@ equity_agent/
   report/                   PDF package: styles, layout, charts, metrics, builder, sections/
   server/                   tool server (MCP over HTTP): security, config, jobs, service, http, app
 config/market.json          market inputs with sources and as-of date
-scripts/                    capture_fixture, snapshot_results, baseline_report, compare_workbooks
-tests/                      offline tests; fixtures/screener/<SYMBOL>/, fixtures/agent/
+scripts/                    capture_fixture, snapshot_results, baseline_report, compare_workbooks, refresh_market_inputs,
+                            trim_filing_sample
+tests/                      offline tests; fixtures/screener/<SYMBOL>/, fixtures/agent/, fixtures/filings/, fixtures/market/
 docs/superpowers/specs/     design docs, plans, baseline and HANDOFF tracker
 legacy/                     previous single-file generator (kept for the banking code)
 output/                     generated files (git-ignored); output/agent/ holds host-agent JSON

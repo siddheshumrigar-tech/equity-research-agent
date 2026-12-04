@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 
 from .analyst_inputs import SCHEMA_EXAMPLE as ANALYST_SCHEMA
+from .documents import research_pack_block
 from .checks import company_flags, high_flags, model_flags
 from .narrative import SCHEMA_EXAMPLE as NARRATIVE_SCHEMA, THESIS_EXHIBITS
 from .narrative import build_tokens
@@ -70,6 +71,54 @@ def _revenue_build(res) -> dict:
             "status": rb.to_dict() if rb is not None else None}
 
 
+def _segments_reported(res) -> dict:
+    """Segment table from the results filings supplied for the company, and what it says about multi-segment."""
+    from .valuation import is_multi_segment
+
+    hist = res.segment_history
+    ms = res.cfg.get("multi_segment", {})
+    det = getattr(res.fin, "segments_detected", None)
+    in_list = res.fin.symbol.upper() in {s.upper() for s in ms.get("symbols", [])}
+    block = {
+        "available": bool(hist),
+        "how_to_add": "Segment revenue, results, assets and liabilities are read from the XBRL file of a results "
+                      "filing. The exchange listing pages refuse scripts, so the engine does not search for "
+                      "filings: open the company's financial results on nseindia.com (Corporate filings > "
+                      "Financial results / Integrated filing), copy the XBRL link of the consolidated "
+                      "fourth-quarter filing of each of the last three years, and run the draft again with "
+                      f"--fetch-filing <url> (repeatable; a downloaded .xml path also works). Files are kept in "
+                      f"cache/{res.fin.symbol}/filings/.",
+        "detection": ({**det, "in_config_list": in_list, "auto_detect": bool(ms.get("auto_detect")),
+                       "treated_as_multi_segment": is_multi_segment(res.fin, res.cfg),
+                       "note": "'multi' = two or more segments of at least min_share of gross segment revenue in "
+                               "the latest filed year. It reports what the company files under Ind AS 108, not "
+                               "that the businesses are in different industries. The model treats a company as "
+                               "multi-segment (sum of the parts required) only when it is in config "
+                               "multi_segment.symbols, or when multi_segment.auto_detect is on and the sector "
+                               "has no template of its own."} if det else None),
+        "history": hist.to_dict() if hist else None,
+        "notes": list(res.filing_notes) + (list(hist.notes) if hist else []),
+    }
+    return block
+
+
+def _draft(res) -> dict:
+    from .draft_inputs import draft_filename
+
+    name = draft_filename(res.fin.symbol)
+    if res.draft_inputs is None:
+        why = ("analyst inputs with a revenue build are already supplied" if res.analyst is not None
+               and res.analyst.revenue_build else "no sourced segment history (see segments_reported.how_to_add)")
+        return {"file": None, "written": False, "reason": f"No draft written: {why}."}
+    return {"file": name, "written": True,
+            "status": res.draft_inputs["_draft"]["status"],
+            "how_to_use": f"{name} holds a revenue build with segment revenue history copied from the filings "
+                          "and every forecast empty. Complete it, delete 'draft' and '_draft', and save it as "
+                          f"{res.fin.symbol}_analyst_inputs.json. The engine never reads the draft file.",
+            "todo": res.draft_inputs["_draft"]["todo"],
+            "content": res.draft_inputs}
+
+
 def build_research_pack(res) -> dict:
     from .pipeline import summary_dict
 
@@ -84,6 +133,9 @@ def build_research_pack(res) -> dict:
             f"1. Read this file. 2. Research {f.name} and write {f.symbol}_narrative.json (schema below) in the output "
             f"folder. 3. Optionally write {f.symbol}_analyst_inputs.json with sourced overrides. 4. Run: python "
             f"generate_equity_report.py --ticker {f.symbol} --render",
+            "Start from 'documents' (primary-source links). When 'analyst_inputs_draft.written' is true, a draft "
+            "revenue build with sourced segment history is waiting to be completed; it changes nothing until you "
+            "confirm it by saving it under the analyst-inputs file name without the draft markers.",
         ],
         "writing_rules": WRITING_RULES,
         "company": {"symbol": f.symbol, "name": f.name, "sector": f.sector, "industry": f.industry,
@@ -153,6 +205,9 @@ def build_research_pack(res) -> dict:
         "analyst_inputs_applied": res.analyst.entries() if res.analyst else [],
         "guidance_recorded": res.analyst.guidance_record() if res.analyst else [],
         "revenue_build": _revenue_build(res),
+        "documents": research_pack_block(res.documents),
+        "segments_reported": _segments_reported(res),
+        "analyst_inputs_draft": _draft(res),
     }
     return _round(pack)
 

@@ -343,7 +343,25 @@ def pe_band(history: Dict[str, float], current: Optional[float], reversion: floa
 
 
 def is_multi_segment(fin: CompanyFinancials, cfg: dict) -> bool:
-    return fin.symbol.upper() in {s.upper() for s in cfg.get("multi_segment", {}).get("symbols", [])}
+    """Whether the company takes the multi-segment template and needs a sum of the parts.
+
+    The config list ``multi_segment.symbols`` decides first. Detection from results filings supplements it only
+    when ``multi_segment.auto_detect`` is on (off by default, so supplying a filing never changes a valuation
+    by itself): the latest filed year reports two or more material segments, the sector has no template of its
+    own (an IT company reports its verticals as segments and stays on the IT template), and the symbol is not in
+    ``multi_segment.exclude``."""
+    ms = cfg.get("multi_segment", {})
+    sym = fin.symbol.upper()
+    if sym in {s.upper() for s in ms.get("symbols", [])}:
+        return True
+    if not ms.get("auto_detect") or sym in {s.upper() for s in ms.get("exclude", [])}:
+        return False
+    det = getattr(fin, "segments_detected", None)
+    if not det or not det.get("multi"):
+        return False
+    from .revenue_build import detect_template
+
+    return detect_template(fin.sector, fin.industry) == "generic"
 
 
 def historical_pe(fin: CompanyFinancials, md: Optional[MarketData], max_years: int = 5, notes: Optional[list] = None):
