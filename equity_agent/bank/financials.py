@@ -370,12 +370,26 @@ def _set_share_count(fin: BankFinancials) -> None:
     fin.market_cap = implied * fin.price
 
 
+def _truncate_history(fin: BankFinancials, cut: int) -> None:
+    """Drop annual columns ``0 .. cut - 1`` in place, keeping consecutive clean years ``cut .. n - 1``."""
+    fin.years = fin.years[cut:]
+    fin.period_labels = fin.period_labels[cut:]
+    for key, vals in list(fin.lines.items()):
+        fin.lines[key] = vals[cut:]
+    fin.eps = fin.eps[cut:]
+    fin.reported_roe = fin.reported_roe[cut:]
+
+
 def validate(fin: BankFinancials, reported_other_exp=None) -> List[str]:
     """Accounting identities on the tolerance of the industrial model: a gap above max(Rs 2 Cr, 0.5% of interest
     earned) is a warning, and stops the run when it is also above 5% (1% for the balance-sheet totals) of the
-    larger of the figure and interest earned."""
+    larger of the figure and interest earned. If hard per-year errors occur strictly before the trailing
+    ``min_clean_years`` consecutive years ending in FY0, those earlier years are dropped with a warning."""
     L = fin.lines
-    hard: List[str] = []
+    n = fin.n
+    global_hard: List[str] = []
+    hard_by_year: List[tuple] = []
+    soft_by_year: List[tuple] = []
     rev = L["interest_earned"]
 
     def check(name: str, lhs: List[float], rhs: List[float], hard_pct: float = 0.05):
@@ -384,16 +398,17 @@ def validate(fin: BankFinancials, reported_other_exp=None) -> List[str]:
             if abs(diff) > _tol(rev[k]):
                 msg = f"FY{y}: {name} differs by {diff:,.1f} Cr"
                 if abs(diff) > hard_pct * max(abs(rhs[k]), abs(rev[k]), 1.0):
-                    hard.append(msg)
+                    hard_by_year.append((k, msg))
                 else:
-                    fin.warnings.append(msg + " (rounding/reporting gap, kept as reported)")
+                    soft_by_year.append((k, msg + " (rounding/reporting gap, kept as reported)"))
 
     if fin.latest("interest_earned") <= 0:
-        hard.append("Latest annual interest earned is zero or negative.")
+        global_hard.append("Latest annual interest earned is zero or negative.")
     if fin.latest("total_equity") <= 0:
-        hard.append("Latest net worth (equity capital + reserves) is zero or negative.")
-    if min(L["total_assets"]) <= 0:
-        hard.append("Total assets are zero or negative in a reported year.")
+        global_hard.append("Latest net worth (equity capital + reserves) is zero or negative.")
+    for k, y in enumerate(fin.years):
+        if L["total_assets"][k] <= 0:
+            hard_by_year.append((k, f"FY{y}: Total assets are zero or negative"))
     check("Revenue - Interest - Expenses vs Financing Profit",
           [a - b - c for a, b, c in zip(rev, L["interest_expended"], L["expenses"])], L["financing_profit"])
     check("Financing Profit + Other Income - Depreciation vs PBT",
@@ -409,12 +424,33 @@ def validate(fin: BankFinancials, reported_other_exp=None) -> List[str]:
     if reported_other_exp is not None:
         check("Expense breakdown vs total Expenses",
               [a + b for a, b in zip(L["employee_cost"], reported_other_exp)], L["expenses"], hard_pct=1.0)
+
+    min_clean_years = 5 if n >= 5 else min(n, 3)
+    if not global_hard and hard_by_year:
+        max_bad_idx = max(k for k, _ in hard_by_year)
+        if max_bad_idx <= n - min_clean_years - 1 and (n - (max_bad_idx + 1)) >= max(3, min_clean_years):
+            cut = max_bad_idx + 1
+            dropped = fin.years[:cut]
+            span_txt = f"FY{dropped[0]}" if len(dropped) == 1 else f"FY{dropped[0]}-FY{dropped[-1]}"
+            reasons = "; ".join(msg for _, msg in hard_by_year)
+            _truncate_history(fin, cut)
+            fin.warnings.append(
+                f"Dropped earlier Screener years {span_txt} (kept {fin.n} consecutive clean years "
+                f"FY{fin.years[0]}-FY{fin.years[-1]}) due to validation errors outside the recent "
+                f"{min_clean_years}-year window: {reasons}."
+            )
+            next_other = reported_other_exp[cut:] if reported_other_exp is not None else None
+            return validate(fin, next_other)
+
+    for _, msg in soft_by_year:
+        fin.warnings.append(msg)
     if fin.face_value and fin.latest("equity_capital") > 0:
         implied = fin.latest("equity_capital") / fin.face_value
         if abs(implied / fin.shares_cr - 1) > 0.05:
             fin.warnings.append(
                 f"Share count check: {fin.shares_basis} = {fin.shares_cr:,.2f} Cr shares vs equity capital / face "
                 f"value = {implied:,.2f} Cr; valuation uses {fin.shares_basis}.")
+    hard = global_hard + [msg for _, msg in hard_by_year]
     if hard:
         raise DataValidationError(f"{fin.symbol}: Screener data failed validation: " + "; ".join(hard))
     return fin.warnings

@@ -20,17 +20,20 @@ RATIO_LABELS = {"asset_growth": "Growth in total assets", "nii_ratio": "Net inte
 
 
 def _vs_history(r: R, m: dict):
-    """Each ratio: 10-year median, 3-year average and last year of the record against the forecast years."""
+    """Each ratio: anchor-window median, 3-year average and last year of the record against the forecast years."""
     res = r.res
     n = m["n_actual"]
     fc = res.forecast
-    heads = ["10-yr median", "3-yr average", m["labels"][n - 1]] + list(fc.year_labels) + ["Forecast average"]
+    an = res.drivers.bank_anchors
+    span = len(an.years) if an is not None else 10
+    med_head = f"{span}-yr median"
+    heads = [med_head, "3-yr average", m["labels"][n - 1]] + list(fc.year_labels) + ["Forecast average"]
     rows = [[r.P("", "thl")] + [r.P(h, "th") for h in heads]]
     for key in RATIO_KEYS + ("roa", "roe"):
         d = 1 if key in ("asset_growth", "roe") else 2
         hist = [x for x in m[key][:n] if x is not None]
         fcv = m[key][n:]
-        vals = [statistics.median(hist[-10:]), sum(hist[-3:]) / len(hist[-3:]), hist[-1]] + fcv + [sum(fcv) / len(fcv)]
+        vals = [statistics.median(hist[-span:]), sum(hist[-3:]) / len(hist[-3:]), hist[-1]] + fcv + [sum(fcv) / len(fcv)]
         rows.append([r.P(RATIO_LABELS[key], "tdl")] + [r.P(fmt_pct(x, d), "td") for x in vals])
     w = CONTENT_W
     lw = w * 0.28
@@ -182,8 +185,11 @@ def forecasts(r: R, num: int) -> list:
         out.append(r.P("Without a bank build, operating costs and provisions are one ratio. Good years for "
                        "operating costs can hide bad years for provisions, so the bear case understates a credit "
                        "shock.", "small"))
+    an = res.drivers.bank_anchors
+    win_note = (f"{len(an.years)}-year median ({an.years[0]}-{an.years[-1]})" if an is not None
+                else "10-year median")
     out.append(r.ex.make("Forecast against the record: driver ratios, return on assets and return on equity",
-                         _vs_history(r, m), "Screener.in (10-year median and 3-year average of the yearly "
+                         _vs_history(r, m), f"Screener.in ({win_note} and 3-year average of the yearly "
                                             "ratios), model estimates"))
     pg = lambda x: fmt_pct(x, 1, True)
     spec = [("Total assets", "total_assets", fmt_num, False), ("  growth", "asset_growth", pg, False),

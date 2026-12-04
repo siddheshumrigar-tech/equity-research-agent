@@ -157,21 +157,64 @@ def test_terminal_growth_input_reaches_the_valuation(tmp_path):
 
 
 # ---- bank groups ------------------------------------------------------------- #
-def test_group_detection_on_the_two_screener_views():
+def test_group_detection_on_attributable_profit():
+    from equity_agent.screener_client import ScheduleItem
+
     cfg = lender_cfg()
+    assert cfg["bank"]["group"]["profit_excess_min"] == pytest.approx(0.015)
+
+    # HDFCBANK (+1.81%): 76,026 vs 74,671 Cr (pre-minority Net Profit was 79,219 vs 74,671)
     hd = detect_group(lender_raw("HDFCBANK"), cfg)
-    assert hd.measurable and hd.year == "Mar 2026"
-    assert (hd.consolidated_profit, hd.standalone_profit) == (79219.0, 74671.0)
-    assert hd.excess == pytest.approx(79219 / 74671 - 1) and hd.detected and hd.threshold == 0.05
+    assert hd.measurable and hd.year == "Mar 2026" and hd.threshold == pytest.approx(0.015)
+    assert (hd.consolidated_profit, hd.standalone_profit) == (76026.0, 74671.0)
+    assert hd.excess == pytest.approx(76026 / 74671 - 1) and hd.detected
+
+    # SBIN (+4.08%): 83,299 vs 80,032 Cr
     sb = detect_group(lender_raw("SBIN"), cfg)
-    assert sb.detected and sb.excess == pytest.approx(86666 / 80032 - 1)
-    assert not detect_group(lender_raw("LICHSGFIN"), cfg).detected  # 0.2%
-    au = detect_group(lender_raw("AUBANK"), cfg)  # consolidated page stops in FY17
+    assert (sb.consolidated_profit, sb.standalone_profit) == (83299.0, 80032.0)
+    assert sb.excess == pytest.approx(83299 / 80032 - 1) and sb.detected
+
+    # BAJFINANCE (+6.81%): 19,017 vs 17,804 Cr
+    bj = detect_group(lender_raw("BAJFINANCE"), cfg)
+    assert (bj.consolidated_profit, bj.standalone_profit) == (19017.0, 17804.0)
+    assert bj.excess == pytest.approx(19017 / 17804 - 1) and bj.detected
+
+    # ICICIBANK (+8.10%): cons Net Profit 57,936, Minority share -3,727, Profit for EPS 54,208; standalone 50,147
+    icici = copy.deepcopy(lender_raw("HDFCBANK"))
+    cons, alone = icici.view(True), icici.view(False)
+    cons.symbol = alone.symbol = "ICICIBANK"
+    ic_c = cons.tables["profit-loss"].headers.index("Mar 2026")
+    ic_a = alone.tables["profit-loss"].headers.index("Mar 2026")
+    cons.tables["profit-loss"].rows["Net Profit"][ic_c] = 57936.0
+    alone.tables["profit-loss"].rows["Net Profit"][ic_a] = 50147.0
+    cons.schedule("profit-loss", "Net Profit")["Minority share"].values["Mar 2026"] = -3727.0
+    cons.schedule("profit-loss", "Net Profit")["Profit for EPS"].values["Mar 2026"] = 54208.0
+    alone.schedule("profit-loss", "Net Profit")["Profit for EPS"].values["Mar 2026"] = 50147.0
+    ic = detect_group(icici, cfg)
+    assert ic.detected and (ic.consolidated_profit, ic.standalone_profit) == (54208.0, 50147.0)
+    assert ic.excess == pytest.approx(54208 / 50147 - 1)
+
+    # Non-groups: LICHSGFIN (+0.16%) and AUBANK (out-of-date consolidated page)
+    lic = detect_group(lender_raw("LICHSGFIN"), cfg)
+    assert lic.measurable and not lic.detected and lic.excess == pytest.approx(5604 / 5595 - 1)
+    au = detect_group(lender_raw("AUBANK"), cfg)
     assert not au.measurable and not au.detected and "out of date" in au.note
-    cfg10 = copy.deepcopy(cfg)
-    cfg10["bank"]["group"]["profit_excess_min"] = 0.10  # the roadmap's starting value misses both
-    assert not detect_group(lender_raw("HDFCBANK"), cfg10).detected
-    assert not detect_group(lender_raw("SBIN"), cfg10).detected
+
+    # Synthetic bank whose pre-minority Net Profit is +6.0% solely due to minority holders, while Profit for EPS is +0.5%
+    syn = copy.deepcopy(lender_raw("HDFCBANK"))
+    sc, sa = syn.view(True), syn.view(False)
+    sc.tables["profit-loss"].rows["Net Profit"][ic_c] = 10600.0
+    sa.tables["profit-loss"].rows["Net Profit"][ic_a] = 10000.0
+    sc.schedule("profit-loss", "Net Profit")["Minority share"].values["Mar 2026"] = -550.0
+    sc.schedule("profit-loss", "Net Profit")["Profit for EPS"].values["Mar 2026"] = 10050.0
+    sa.schedule("profit-loss", "Net Profit")["Profit for EPS"] = ScheduleItem(values={"Mar 2026": 10000.0})
+    det_syn = detect_group(syn, cfg)
+    assert det_syn.measurable and not det_syn.detected and det_syn.excess == pytest.approx(0.005)
+
+    # Fallback when Profit for EPS is absent: Net Profit + Minority share still gives +0.5% (not detected)
+    del sc.schedule("profit-loss", "Net Profit")["Profit for EPS"]
+    det_fb = detect_group(syn, cfg)
+    assert det_fb.measurable and not det_fb.detected and det_fb.excess == pytest.approx(0.005)
 
 
 def test_group_without_sotp_is_flagged_high_and_valued_on_consolidated():
@@ -295,9 +338,46 @@ def test_group_inputs_need_sources_and_standalone_data(tmp_path):
     del g["investment_in_subsidiaries_cost_cr"]
     with pytest.raises(InputValidationError, match="investment_in_subsidiaries_cost_cr"):
         analyse_with("HDFCBANK", _inputs("HDFCBANK", bank_group=g), tmp_path)
-    # SBI: Screener's standalone balance sheet is inconsistent (FY17, FY18), so the run stops (exit 4)
-    with pytest.raises(DataValidationError, match="standalone page is needed for the sum of the parts"):
-        analyse_with("SBIN", _inputs("SBIN", bank_group=synthetic_group()), tmp_path)
+
+
+def test_sbin_sum_of_the_parts_succeeds_and_recalculates_in_excel(tmp_path):
+    """H2 + L5: SBIN standalone drops FY15-FY18 with a warning, models FY19-FY26, clears BANK_GROUP_NO_SOTP,
+    validates bank_build against standalone's kept years, and passes Excel recalculation parity."""
+    import recalc
+    from equity_agent.excel.bank_workbook import write_lender_model, build_lender_workbook
+    from lender_workbook_utils import compare, expected_cells
+
+    sbin_sotp = synthetic_group(
+        cost=18500.0, dividends=2200.0, discount=0.20,
+        subs=[{"name": "SBI Life Insurance", "stake": 0.554, "listed": True, "value_cr": 165000.0, "source": dict(SRC)},
+              {"name": "SBI Cards", "stake": 0.686, "listed": True, "value_cr": 68000.0, "source": dict(SRC)},
+              {"name": "SBI Funds Management", "stake": 0.620, "listed": False, "value_cr": 95000.0,
+               "method": "28x FY26 PAT", "source": dict(SRC)}],
+    )
+    res = analyse_with("SBIN", _inputs("SBIN", bank_group=sbin_sotp), tmp_path)
+    assert not res.fin.consolidated and res.fin.years == list(range(2019, 2027))
+    assert "BANK_GROUP_NO_SOTP" not in {f.code for f in res.flags}
+    assert res.valuation.target_method == "sotp" and res.valuation.target_price > 0
+    assert any("FY2017" in w and "FY2018" in w for w in res.warnings)
+
+    # L5: bank_build history years are validated against standalone SBIN's kept years (FY19..FY26), so FY17 is rejected
+    fin_alone = standalone_fin("SBIN")
+    bad_build = synthetic_build(fin_alone)
+    bad_build["kpis"]["advances"]["history"]["FY17"] = 1500000.0  # present on consolidated, dropped on standalone
+    with pytest.raises(InputValidationError, match="FY17"):
+        analyse_with("SBIN", _inputs("SBIN", bank_group=sbin_sotp, bank_build=bad_build), tmp_path)
+
+    # Excel model writes cleanly and passes full recalculation parity
+    xlsx_path = tmp_path / "SBIN_SOTP.xlsx"
+    write_lender_model(xlsx_path, res, cache_values=False)
+    assert xlsx_path.exists()
+    if recalc.available():
+        wb = build_lender_workbook(res)
+        p = tmp_path / "SBIN_SOTP_recalc.xlsx"
+        wb.save(p)
+        vals = recalc.recalc(p)
+        bad, n_checked, worst = compare(vals, expected_cells(res, wb.lender_map, "base"))
+        assert not bad and n_checked >= 500 and worst < 1e-9
 
 
 def test_build_and_group_together_use_the_standalone_basis(tmp_path):

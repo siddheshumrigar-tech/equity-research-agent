@@ -1,11 +1,12 @@
 """The lender workbook (banks and NBFCs): ``build_lender_workbook`` runs the sheet writers in order;
 ``write_lender_model`` saves the file, with cached values when LibreOffice is installed.
 
-Sheets: Cover Page, Drivers, Analyst Inputs, Bank Build (only with a sourced build), Income Statement, Balance
-Sheet, Quarterly, Capital & Returns, Cost of Equity, Residual Income, Valuation Summary, Peers, Scenarios, Checks.
-Every forecast and valuation number is a live formula (``tests/test_bank_workbook.py`` recalculates the workbook
-and compares it with the Python engine); the only stored results are the bull / base / bear snapshot and the
-sensitivity grids on the Scenarios sheet, as in the industrial workbook. The industrial workbook is not changed.
+Sheets: Cover Page, Dashboard, Drivers, Analyst Inputs, Bank Build (only with a sourced build), Income Statement,
+Balance Sheet, Quarterly, Capital & Returns, Cost of Equity, Residual Income, Valuation Summary, Peers, Scenarios,
+Checks. Every forecast, Dashboard and valuation number is a live formula (``tests/test_bank_workbook.py``
+recalculates the workbook and compares it with the Python engine); the only stored results are the bull / base /
+bear snapshot and the sensitivity grids on the Scenarios sheet, as in the industrial workbook. The industrial
+workbook is not changed.
 """
 from __future__ import annotations
 
@@ -17,6 +18,7 @@ from openpyxl.workbook.properties import CalcProperties
 from .analyst_inputs import write_analyst_inputs
 from .bank_base import LENDER_SHEETS, BankCtx, analyst_shim, build_lender_layouts
 from .bank_checks import write_bank_checks, write_bank_cover
+from .bank_dashboard import write_bank_dashboard
 from .bank_drivers import drivers_layout, link_scenario_multiples, write_bank_drivers
 from .bank_statements import (quarterly_layout, write_bank_balance_sheet, write_bank_build,
                               write_bank_income_statement, write_bank_quarterly, write_capital_returns)
@@ -54,7 +56,8 @@ def build_lender_workbook(res, flag_responses: Optional[dict] = None) -> Workboo
     link_scenario_multiples(wb, ctx)
     write_bank_scenarios(wb, ctx)
     write_bank_checks(wb, ctx)
-    # sheet order (LENDER_SHEETS): Residual Income before the Valuation Summary, Peers after it
+    write_bank_dashboard(wb, ctx)
+    # sheet order (LENDER_SHEETS): Dashboard after Cover Page, Residual Income before Valuation Summary
     for pos, name in enumerate(s for s in LENDER_SHEETS if s in wb.sheetnames):
         wb.move_sheet(name, offset=pos - wb.sheetnames.index(name))
     write_bank_cover(wb, ctx)

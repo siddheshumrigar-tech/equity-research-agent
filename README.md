@@ -362,7 +362,8 @@ section.
 | Tab | What it holds |
 |---|---|
 | Cover Page | Live summary (price, cost of equity, the three values, target, return, rating, MODEL CHECKS, flag status), sources, contents, flags, warnings |
-| Drivers | Scenario switch (C4), the driver table (history, base / bull / bear, FY1-FY5 paths), the valuation inputs and the anchor block (10-year medians and percentiles, the FY1 anchors) |
+| Dashboard | Executive summary with four charts: live valuation & return KPIs, 5-year reported + 5-year forecast performance (NII / average assets, cost + provisions / average assets, ROA, ROE, P/B, scale lines) and quarterly gross / net NPA % |
+| Drivers | Scenario switch (C4), the driver table (history, base / bull / bear, FY1-FY5 paths), the valuation inputs and the anchor block (anchor-window medians and percentiles, the FY1 anchors) |
 | Analyst Inputs | Every applied input with its source |
 | Bank Build | Only with a sourced build: advances, loan growth, margin, cost to income, credit cost, the lines they add and the base-year reconciliation |
 | Income Statement, Balance Sheet, Quarterly | Reported years (blue) and forecast formulas; quarters with gross and net NPA and the FY1 estimate of each flow |
@@ -373,17 +374,17 @@ section.
 | Scenarios | Bull / base / bear snapshot and the cost of equity x terminal growth grids, with stale checks |
 | Checks | Integrity checks behind MODEL CHECKS, credibility items and both flag families (a final render marks answered flags) |
 
-There is no Dashboard tab for a lender.
-
 **Method.** Formulas for every line are in [docs/upgrade/bank-model.md](docs/upgrade/bank-model.md).
 
 * **Forecast (automatic core).** Total assets grow with a growth driver; net interest income, other income and one
   combined expense ratio (operating costs, provisions and depreciation) are shares of average total assets. FY1 =
   year to date + last year's remaining quarters x (1 + year-to-date growth), and asset growth from the latest
   half-year balance sheet, annualised. Each ratio then moves in a straight line to its long-run anchor by FY5: the
-  10-year median of the lender's own yearly ratio (asset growth: the lower of the 10-year and 3-year medians,
-  between terminal growth and 20%). Net worth = opening + attributable profit - dividends; funding (deposits and
-  borrowings) is the balancing item, so the balance sheet always balances. No equity is issued and growth is not
+  median of up to 10 years of the lender's own yearly ratio, shortened automatically to the post-shift regime when a
+  persistent structural break (merger, consolidation change or credit-cycle cleanup) is detected (asset growth: the
+  lower of the anchor-window and 3-year medians, between terminal growth and 20%). Net worth = opening +
+  attributable profit - dividends; funding (deposits and borrowings) is the balancing item, so the balance sheet
+  always balances. No equity is issued and growth is not
   capped: leverage is an output, checked against a bound (own 10-year high x 1.10, ceiling 20x for banks, 12x for
   NBFCs).
 * **Bank build** (optional, sourced by the host agent): year-end advances and loan growth, net interest margin,
@@ -398,19 +399,24 @@ There is no Dashboard tab for a lender.
   the valuation date and 12 months further at cost of equity - dividend yield. Price to book: current + 50% of the
   gap to the median fiscal-year-end multiple of the last 5 years, on book value per share 12 months ahead; P/E by
   the same rule on next-twelve-months EPS. Target = 60 / 25 / 15 for banks and 50 / 20 / 30 for NBFCs (residual
-  income / price to book / P/E), renormalised when a leg is missing. Peers' price to book and ROE are a cross-check
-  and a flag, never a leg. Rating bands as for non-financial companies.
+  income / price to book / P/E), renormalised over positive legs (`METHOD_NOT_MEANINGFUL` when a leg is not
+  positive; exit code 4 when no leg is positive or the resulting target is not positive). Peers' price to book and
+  ROE are a cross-check and a flag, never a leg. Rating bands as for non-financial companies.
 * **Scenarios.** Asset growth +/- 2 points, the spread +/- 6% of its anchor, the expense ratio at the 25th / 75th
-  percentile of the lender's own 10 years (with a build: cost to income -/+ 2 points, credit cost x 0.75 / x 1.5),
+  percentile of the lender's anchor window (with a build: cost to income -/+ 2 points, credit cost x 0.75 / x 1.5),
   cost of equity -/+ 1 point, the bear / bull multiples.
-* **Bank groups.** When consolidated profit exceeds standalone profit by more than 5%, the lender is a group. Without
-  inputs it is valued on consolidated figures and gets the high flag `BANK_GROUP_NO_SOTP`. With a sourced
-  `bank_group` (investment in subsidiaries at cost, their dividends, each subsidiary's stake and value, the
-  holding-company discount) the bank is valued on standalone figures, with the cost taken out of net worth and the
-  dividends out of profit, and the subsidiaries are added at stake x value x (1 - discount).
+* **Bank groups.** When consolidated attributable profit (`Profit for EPS`) exceeds standalone attributable profit
+  by more than 1.5%, the lender is a group. Without inputs it is valued on consolidated figures and gets the high
+  flag `BANK_GROUP_NO_SOTP`. With a sourced `bank_group` (investment in subsidiaries at cost, their dividends, each
+  subsidiary's stake and value, the holding-company discount) the bank is valued on standalone figures, with the
+  cost taken out of net worth and the dividends out of profit, and the subsidiaries are added at stake x value x
+  (1 - discount). Earlier Screener years outside the recent 5-year window that fail accounting identities (such as
+  SBI standalone FY17-FY18) are dropped with a warning so standalone sum of the parts can run cleanly.
 * **Flags.** Model family: `RI_MULTIPLES_DIVERGENCE` (residual income and the multiples more than 2x apart),
+  `METHOD_NOT_MEANINGFUL` (non-positive valuation leg excluded; high for residual income, medium for multiples),
   `EXTREME_UPSIDE`, `BEAR_ABOVE_PRICE`, `SCENARIO_ORDER`, `FORECAST_LEVERAGE`, `BANK_GROUP_NO_SOTP`,
-  `LENDER_CORE_FORECAST` (medium, always present without a bank build), `ANCHOR_VS_RECENT`, `PB_PEER_DIVERGENCE`.
+  `LENDER_CORE_FORECAST` (medium, always present without a bank build), `ANCHOR_VS_RECENT` (checked per ratio as
+  well as combined pre-tax ROA; medium or high), `PB_PEER_DIVERGENCE`.
   Company family: `ROE_BELOW_COE_PREMIUM` (ROE below the cost of equity while the stock trades above book),
   `GROSS_NPA_RISING`, `PROMOTER_STAKE_FALLING`, `PROMOTER_PLEDGE`. Thresholds are in `config/market.json` under
   `bank`.
@@ -426,22 +432,17 @@ There is no Dashboard tab for a lender.
 * The automatic core cannot separate provisions from operating costs (Screener does not), so it understates a
   credit shock: good years for operating costs can hide bad years for provisions. A sourced bank build removes
   this; without one every report carries the flag `LENDER_CORE_FORECAST`.
-* Long-run anchors are 10-year medians of the lender's own ratios. They pull HDFC Bank (merged with HDFC Ltd in
-  FY24; consolidated figures include insurance from then) and State Bank of India (the bad-loan years) toward
-  older levels. The flag `ANCHOR_VS_RECENT` reports a large gap.
-* Residual-income values sit well below market prices for strong franchises at the configured cost of equity.
-  On the fixtures of 4 December 2026 the 12-month residual-income value is 57% of the price for Bajaj Finance,
-  63% for SBI and 74% for HDFC Bank and AU Small Finance Bank (128% for LIC Housing Finance). The flag
-  `RI_MULTIPLES_DIVERGENCE` is raised when it is more than 2x away from the multiples (Bajaj Finance); the method
-  is not tuned to the price.
-* The bank-group threshold is 5% of profit. The roadmap's starting value was 10%, which misses HDFC Bank and SBI
-  on FY26 figures; at 5% Bajaj Finance is detected too.
-* Screener's standalone page for State Bank of India is inconsistent in FY17-FY18 (borrowings include deposits),
-  so a sum of the parts for SBIN stops with exit code 4.
+* Long-run anchors are medians of up to 10 years of the lender's own ratios, shortened to the post-shift regime when
+  a persistent break (such as HDFC Bank's FY24 merger or SBI's post-FY22 credit-cycle cleanup) exceeds the configured
+  MAD threshold; gradual drift below that threshold is flagged by `ANCHOR_VS_RECENT`.
+* Residual-income values sit well below market prices for high-multiple franchises at the configured cost of equity
+  with excess returns fading by half over years 6-10. The flag `RI_MULTIPLES_DIVERGENCE` is raised when residual
+  income is more than 2x away from the multiples (Bajaj Finance); the method is not tuned to the price.
+* The bank-group threshold is 1.5% on attributable profit (`Profit for EPS`), calibrated because standalone profit
+  already includes subsidiary dividends (FY26: HDFC Bank +1.81%, SBI +4.08%, Bajaj Finance +6.81%, ICICI Bank +8.10%).
 * Listed subsidiaries' market values are sourced inputs, not fetched.
-* The bank build and the sum of the parts are tested on synthetic inputs only (constructed to reconcile with the
-  fixtures); no real sourced build has been run through them.
-* No lender Dashboard tab; no guidance block inside the PDF; Screener's cash-flow statement is not used for lenders.
+* The bank build and the sum of the parts are tested on synthetic inputs constructed from the fixtures.
+* No guidance block inside the PDF body; Screener's cash-flow statement is not used for lenders.
 
 ## Command-line options
 

@@ -431,17 +431,39 @@ class GroupDetection:
     year: str = ""
     consolidated_profit: Optional[float] = None
     standalone_profit: Optional[float] = None
-    excess: Optional[float] = None  # consolidated / standalone - 1
-    threshold: float = 0.10
+    excess: Optional[float] = None  # consolidated / standalone - 1 (on attributable profit)
+    threshold: float = 0.015
     note: str = ""
 
     def to_dict(self) -> dict:
         return dict(self.__dict__)
 
 
+def _attributable_profit(raw, header: str) -> Optional[float]:
+    """Attributable profit for ``header``: 'Profit for EPS' in the Net Profit schedule, falling back to
+    Net Profit + Minority share when Minority share is reported, else Net Profit."""
+    from ..financials import _sched_series
+
+    pl = raw.tables.get("profit-loss")
+    if pl is None or "Net Profit" not in pl.rows or header not in pl.headers:
+        return None
+    pat = pl.rows["Net Profit"][pl.headers.index(header)]
+    if pat is None:
+        return None
+    items = raw.schedule("profit-loss", pl.schedules.get("Net Profit", "Net Profit"))
+    if items:
+        eps_s = _sched_series(items, "Profit for EPS", [header], missing=None)
+        if eps_s and eps_s[0] is not None:
+            return float(eps_s[0])
+        min_s = _sched_series(items, "Minority share", [header], missing=None)
+        if min_s and min_s[0] is not None:
+            return float(pat) + float(min_s[0])
+    return float(pat)
+
+
 def detect_group(lr, cfg: dict) -> GroupDetection:
-    """Group when consolidated net profit of the last reported year exceeds standalone by more than the threshold
-    (config ``bank.group.profit_excess_min``). Read from the two Screener pages as reported."""
+    """Group when consolidated attributable profit of the last reported year exceeds standalone attributable profit
+    by more than the threshold (config ``bank.group.profit_excess_min``)."""
     thr = float(cfg["bank"]["group"]["profit_excess_min"])
     cons, alone = lr.view(True), lr.view(False)
     if cons is None or alone is None:
@@ -460,10 +482,10 @@ def detect_group(lr, cfg: dict) -> GroupDetection:
     if _period_year(h) != max(_period_year(x) or 0 for x in last_any):
         return GroupDetection(False, False, threshold=thr, year=h,
                               note=f"The latest year the two pages share is {h}; one page is out of date.")
-    c, a = pc.rows["Net Profit"][pc.headers.index(h)], pa.rows["Net Profit"][pa.headers.index(h)]
+    c, a = _attributable_profit(cons, h), _attributable_profit(alone, h)
     if c is None or a is None or a <= 0:
         return GroupDetection(False, False, threshold=thr, year=h,
-                              note="Standalone net profit is not positive; the profit test is not measurable.")
+                              note="Standalone attributable profit is not positive; the profit test is not measurable.")
     excess = c / a - 1
     return GroupDetection(True, excess > thr, year=h, consolidated_profit=c, standalone_profit=a, excess=excess,
                           threshold=thr)

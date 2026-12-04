@@ -233,8 +233,10 @@ def scenarios(r: R) -> list:
     note = (f"Probability-weighted value {RS}{v.prob_weighted_value:,.0f}; the target is the base case. Each "
             "scenario runs through the forecast and the three methods.")
     if not build:
-        note += (" The combined expense ratio uses the lender's own 10-year range (25th / 75th percentile); it "
-                 "understates a credit shock, because provisions are not separated from operating costs.")
+        span = len(res.drivers.bank_anchors.years) if res.drivers.bank_anchors is not None else 10
+        note += (f" The combined expense ratio uses the lender's own {span}-year anchor range (25th / 75th "
+                 "percentile); it understates a credit shock, because provisions are not separated from operating "
+                 "costs.")
     return [r.ex.make("Bull / base / bear (each through forecast, residual income and multiples)",
                       [t, Spacer(1, 2), r.P(note, "small")],
                       "Model; scenario rules in config/market.json (bank.scenarios)")]

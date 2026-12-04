@@ -26,6 +26,7 @@ def test_no_iferror_zero(book):
            if any(f in ("0", "0.0") for f in _iferror_fallbacks(c.value))]
     assert not bad, bad[:5]
     assert not [c.coordinate for _, c in _formulas(wb) if "IFERROR(" in c.value]  # the lender sheets use none at all
+    assert not [(ws.title, c.coordinate, c.value) for ws, c in _formulas(wb) if "_xlfn." in c.value]
 
 
 def test_no_literal_spreads_or_thresholds(book):
@@ -110,16 +111,26 @@ def test_named_ranges(book):
 
 
 def test_print_setup(book):
+    from openpyxl.utils import range_boundaries
+
     _, wb, _ = book
     for ws in wb.worksheets:
         assert ws.print_area, ws.title
         assert ws.page_setup.orientation == "landscape", ws.title
         assert ws.sheet_properties.pageSetUpPr.fitToPage, ws.title
-        assert ws.page_setup.fitToWidth == 1 and ws.page_setup.fitToHeight == 0, ws.title
-        if ws.freeze_panes and ws.freeze_panes[1:] not in ("1", ""):
+        want_h = 1 if ws.title == "Dashboard" else 0
+        assert ws.page_setup.fitToWidth == 1 and ws.page_setup.fitToHeight == want_h, ws.title
+        if ws.freeze_panes and ws.freeze_panes[1:] not in ("1", "") and ws.title != "Dashboard":
             assert ws.print_title_rows, ws.title
-        assert not ws._charts and not ws._images  # no drawings: the print area is the used range
-        assert ws.print_area.split("!")[-1].replace("$", "") == f"A1:{ws.dimensions.split(':')[1]}", ws.title
+        if ws.title == "Dashboard":
+            assert len(ws._charts) == 4
+            _, _, max_col, max_row = range_boundaries(ws.print_area.split(",")[0].split("!")[-1].replace("$", ""))
+            for d in ws._charts:
+                end = getattr(d.anchor, "to", None) or d.anchor._from
+                assert end.col + 1 <= max_col and end.row + 1 <= max_row, (ws.title, end.col, end.row, ws.print_area)
+        else:
+            assert not ws._charts and not ws._images  # non-Dashboard sheets have no drawings
+            assert ws.print_area.split("!")[-1].replace("$", "") == f"A1:{ws.dimensions.split(':')[1]}", ws.title
 
 
 def test_units_in_headers(book):
@@ -136,8 +147,8 @@ def test_units_in_headers(book):
 
 def test_long_labels_moved_to_comments(book):
     case, wb, _ = book
-    sheets = ["Drivers", "Income Statement", "Balance Sheet", "Quarterly", S_CAP, S_COE, S_RI, "Valuation Summary",
-              "Scenarios"] + ([S_BB] if case == "HDFC_GROUP_BUILD" else [])
+    sheets = ["Dashboard", "Drivers", "Income Statement", "Balance Sheet", "Quarterly", S_CAP, S_COE, S_RI,
+              "Valuation Summary", "Scenarios"] + ([S_BB] if case == "HDFC_GROUP_BUILD" else [])
     for name in sheets:
         ws = wb[name]
         for r in range(5, ws.max_row + 1):
