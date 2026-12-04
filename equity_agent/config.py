@@ -69,7 +69,7 @@ DEFAULTS = {
                       "credit_cost_mult": {"bull": 0.75, "bear": 1.5}, "cost_to_income_offset": 0.02},
         "leverage": {"years": 10, "headroom": 0.10, "ceiling": {"bank": 20.0, "nbfc": 12.0}},
         "pb": {"history_years": 5, "reversion": 0.5, "outlier_multiple": 2.0, "peer_ratio_max": 1.5},
-        "group": {"profit_excess_min": 0.05},
+        "group": {"profit_excess_min": 0.015},
         "build": {"min_history_years": 3, "nim_assets_band": [0.70, 1.10], "ppop_tolerance": 0.05,
                   "advances_share_band": [0.30, 1.0]},
         "checks": {"ri_multiples_ratio_max": 2.0, "npa_min_quarters": 4, "npa_quarters": 8, "npa_rise_pp": 0.25,

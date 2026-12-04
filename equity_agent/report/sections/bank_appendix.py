@@ -50,10 +50,10 @@ def methodology(res) -> list:
         "spread +/- 6% of its anchor, the expense ratio at the 25th / 75th percentile of the lender's own 10 years "
         "(with a bank build: cost to income -/+ 2 points and credit cost x 0.75 / x 1.5), cost of equity -/+ 1 "
         "point, the bear / bull multiples.",
-        f"Bank groups: detected when consolidated profit exceeds standalone profit by more than "
-        f"{grp.get('profit_excess_min', 0.05):.0%}. With a sourced sum of the parts the bank is valued on standalone "
-        "figures (investment in subsidiaries at cost out of net worth, their dividends out of profit) and each "
-        "subsidiary is added at stake x value x (1 - holding-company discount).",
+        f"Bank groups: detected when consolidated attributable profit exceeds standalone attributable profit by more "
+        f"than {grp.get('profit_excess_min', 0.015):.1%}. With a sourced sum of the parts the bank is valued on "
+        "standalone figures (investment in subsidiaries at cost out of net worth, their dividends out of profit) and "
+        "each subsidiary is added at stake x value x (1 - holding-company discount).",
         "Rating on expected total return (upside + dividend yield): " + ", ".join(
             f"{lab} >= {t:+.0%}" for t, lab in cfg["rating_thresholds"]) + f", else {cfg.get('rating_floor', 'SELL')}.",
     ]

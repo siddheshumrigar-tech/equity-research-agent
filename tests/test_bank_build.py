@@ -157,21 +157,64 @@ def test_terminal_growth_input_reaches_the_valuation(tmp_path):
 
 
 # ---- bank groups ------------------------------------------------------------- #
-def test_group_detection_on_the_two_screener_views():
+def test_group_detection_on_attributable_profit():
+    from equity_agent.screener_client import ScheduleItem
+
     cfg = lender_cfg()
+    assert cfg["bank"]["group"]["profit_excess_min"] == pytest.approx(0.015)
+
+    # HDFCBANK (+1.81%): 76,026 vs 74,671 Cr (pre-minority Net Profit was 79,219 vs 74,671)
     hd = detect_group(lender_raw("HDFCBANK"), cfg)
-    assert hd.measurable and hd.year == "Mar 2026"
-    assert (hd.consolidated_profit, hd.standalone_profit) == (79219.0, 74671.0)
-    assert hd.excess == pytest.approx(79219 / 74671 - 1) and hd.detected and hd.threshold == 0.05
+    assert hd.measurable and hd.year == "Mar 2026" and hd.threshold == pytest.approx(0.015)
+    assert (hd.consolidated_profit, hd.standalone_profit) == (76026.0, 74671.0)
+    assert hd.excess == pytest.approx(76026 / 74671 - 1) and hd.detected
+
+    # SBIN (+4.08%): 83,299 vs 80,032 Cr
     sb = detect_group(lender_raw("SBIN"), cfg)
-    assert sb.detected and sb.excess == pytest.approx(86666 / 80032 - 1)
-    assert not detect_group(lender_raw("LICHSGFIN"), cfg).detected  # 0.2%
-    au = detect_group(lender_raw("AUBANK"), cfg)  # consolidated page stops in FY17
+    assert (sb.consolidated_profit, sb.standalone_profit) == (83299.0, 80032.0)
+    assert sb.excess == pytest.approx(83299 / 80032 - 1) and sb.detected
+
+    # BAJFINANCE (+6.81%): 19,017 vs 17,804 Cr
+    bj = detect_group(lender_raw("BAJFINANCE"), cfg)
+    assert (bj.consolidated_profit, bj.standalone_profit) == (19017.0, 17804.0)
+    assert bj.excess == pytest.approx(19017 / 17804 - 1) and bj.detected
+
+    # ICICIBANK (+8.10%): cons Net Profit 57,936, Minority share -3,727, Profit for EPS 54,208; standalone 50,147
+    icici = copy.deepcopy(lender_raw("HDFCBANK"))
+    cons, alone = icici.view(True), icici.view(False)
+    cons.symbol = alone.symbol = "ICICIBANK"
+    ic_c = cons.tables["profit-loss"].headers.index("Mar 2026")
+    ic_a = alone.tables["profit-loss"].headers.index("Mar 2026")
+    cons.tables["profit-loss"].rows["Net Profit"][ic_c] = 57936.0
+    alone.tables["profit-loss"].rows["Net Profit"][ic_a] = 50147.0
+    cons.schedule("profit-loss", "Net Profit")["Minority share"].values["Mar 2026"] = -3727.0
+    cons.schedule("profit-loss", "Net Profit")["Profit for EPS"].values["Mar 2026"] = 54208.0
+    alone.schedule("profit-loss", "Net Profit")["Profit for EPS"].values["Mar 2026"] = 50147.0
+    ic = detect_group(icici, cfg)
+    assert ic.detected and (ic.consolidated_profit, ic.standalone_profit) == (54208.0, 50147.0)
+    assert ic.excess == pytest.approx(54208 / 50147 - 1)
+
+    # Non-groups: LICHSGFIN (+0.16%) and AUBANK (out-of-date consolidated page)
+    lic = detect_group(lender_raw("LICHSGFIN"), cfg)
+    assert lic.measurable and not lic.detected and lic.excess == pytest.approx(5604 / 5595 - 1)
+    au = detect_group(lender_raw("AUBANK"), cfg)
     assert not au.measurable and not au.detected and "out of date" in au.note
-    cfg10 = copy.deepcopy(cfg)
-    cfg10["bank"]["group"]["profit_excess_min"] = 0.10  # the roadmap's starting value misses both
-    assert not detect_group(lender_raw("HDFCBANK"), cfg10).detected
-    assert not detect_group(lender_raw("SBIN"), cfg10).detected
+
+    # Synthetic bank whose pre-minority Net Profit is +6.0% solely due to minority holders, while Profit for EPS is +0.5%
+    syn = copy.deepcopy(lender_raw("HDFCBANK"))
+    sc, sa = syn.view(True), syn.view(False)
+    sc.tables["profit-loss"].rows["Net Profit"][ic_c] = 10600.0
+    sa.tables["profit-loss"].rows["Net Profit"][ic_a] = 10000.0
+    sc.schedule("profit-loss", "Net Profit")["Minority share"].values["Mar 2026"] = -550.0
+    sc.schedule("profit-loss", "Net Profit")["Profit for EPS"].values["Mar 2026"] = 10050.0
+    sa.schedule("profit-loss", "Net Profit")["Profit for EPS"] = ScheduleItem(values={"Mar 2026": 10000.0})
+    det_syn = detect_group(syn, cfg)
+    assert det_syn.measurable and not det_syn.detected and det_syn.excess == pytest.approx(0.005)
+
+    # Fallback when Profit for EPS is absent: Net Profit + Minority share still gives +0.5% (not detected)
+    del sc.schedule("profit-loss", "Net Profit")["Profit for EPS"]
+    det_fb = detect_group(syn, cfg)
+    assert det_fb.measurable and not det_fb.detected and det_fb.excess == pytest.approx(0.005)
 
 
 def test_group_without_sotp_is_flagged_high_and_valued_on_consolidated():

@@ -229,9 +229,9 @@ def run_bank_checks(fin, drivers, forecast, val, md, cfg: Optional[dict] = None,
     add(_leverage(fin, forecast, cfg))
     if detection is not None and detection.detected and val.group is None:
         flags.append(Flag("BANK_GROUP_NO_SOTP", HIGH,
-                          f"Consolidated net profit ({detection.year}: Rs {detection.consolidated_profit:,.0f} Cr) "
-                          f"is {detection.excess:.0%} above standalone (Rs {detection.standalone_profit:,.0f} Cr; "
-                          f"limit {detection.threshold:.0%}): the subsidiaries are a material part of the group. "
+                          f"Consolidated attributable profit ({detection.year}: Rs {detection.consolidated_profit:,.0f} "
+                          f"Cr) is {detection.excess:.1%} above standalone (Rs {detection.standalone_profit:,.0f} Cr; "
+                          f"limit {detection.threshold:.1%}): the subsidiaries are a material part of the group. "
                           "No sourced sum-of-the-parts is supplied, so the group is valued on consolidated figures "
                           "with one set of lender multiples; supply bank_group in analyst_inputs.json (stakes, "
                           "values, holding-company discount, investment at cost, subsidiary dividends).",
