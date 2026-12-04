@@ -94,7 +94,7 @@ def test_guidance_is_scored_once_the_new_quarter_is_loaded(refreshed):
     note = json.loads((refreshed["out"] / "TCS_what_changed.json").read_text(encoding="utf-8"))
     assert [e["id"] for e in note["guidance_scored"]] == ["q2rev"]
     # guidance never moves the model: the same data without the guidance file gives the same target
-    assert refreshed["second"]["valuation"]["target_price"] == pytest.approx(3434.26, abs=0.01)
+    assert refreshed["second"]["valuation"]["target_price"] == pytest.approx(3441.53, abs=0.01)
 
 
 def test_note_is_readable(refreshed):

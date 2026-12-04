@@ -38,6 +38,9 @@ class MarketData:
     price_low_unadj: List[float] = field(default_factory=list)
     fetched_at: str = ""
     warnings: List[str] = field(default_factory=list)
+    # analyst consensus from Yahoo Finance (consensus.parse_yahoo); {} when not fetched or not available. Shown next
+    # to the model for comparison only: it never changes a model number
+    consensus: Dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         return self.__dict__.copy()
@@ -134,6 +137,14 @@ def download_market_data(symbol: str, cfg: dict) -> MarketData:
         md.month_end_prices_unadj = {d.strftime("%Y-%m"): float(v) for d, v in mu.items() if not math.isnan(v)}
     except Exception as exc:
         md.warnings.append(f"Monthly price history failed ({exc.__class__.__name__}); historical P/E band omitted.")
+    from . import consensus
+
+    if consensus.fetch_enabled(cfg):  # optional: analyst consensus for the comparison table; never blocks a run
+        try:
+            md.consensus = consensus.download(yf, tick)
+        except Exception as exc:
+            md.warnings.append(f"Analyst consensus not downloaded ({exc.__class__.__name__}); the model vs consensus "
+                               "comparison is left out unless analyst_inputs.json has a consensus block.")
     return md
 
 

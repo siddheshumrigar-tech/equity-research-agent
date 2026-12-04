@@ -81,7 +81,7 @@ def _dcf_table(r: R):
     spec = [("Revenue", rev, fmt_num), ("NOPAT", nopat, fmt_num), ("Net reinvestment", v.reinvestment, fmt_num),
             ("Reinvestment rate", v.reinvestment_rate, fmt_pct),
             ("FCFF", v.fcff, fmt_num),
-            ("Share of year after valuation date", v.year_fraction or [1.0] * len(v.fcff), lambda x: f"{x:.2f}"),
+            ("Share of year after the balance sheet", v.year_fraction or [1.0] * len(v.fcff), lambda x: f"{x:.2f}"),
             ("Discount factor", v.discount_factors, lambda x: f"{x:.3f}"),
             ("PV of FCFF", v.pv_fcff, fmt_num)]
     for lab, vals, fmt in spec:
@@ -104,10 +104,13 @@ def _bridge(r: R, width: float):
             [r.P(f"+ cash + investments ({v.bridge_date or 'latest balance sheet'})", "tdl"),
              r.P(fmt_num(v.cash + v.investments), "td")],
             [r.P("- borrowings - minority interest", "tdl"), r.P(fmt_num(-(v.borrowings + v.minority_interest)), "td")],
-            [r.P("<b>Equity value</b>", "tdl"), r.P(f"<b>{fmt_num(v.equity_value)}</b>", "tdb")],
+            [r.P("<b>Equity value</b> (at the balance-sheet date)", "tdl"),
+             r.P(f"<b>{fmt_num(v.equity_value)}</b>", "tdb")],
+            [r.P(f"  rolled {v.bridge_gap_years * 365:.0f} days to the valuation date at Ke - dividend yield (x)", "tdl"),
+             r.P(f"{v.bridge_roll:.4f}", "td")],
             [r.P(f"DCF per share today ({RS})", "tdl"), r.P(f"{v.dcf_value:,.2f}", "td")],
             [r.P(f"<b>DCF per share in 12 months ({RS})</b>", "tdl"), r.P(f"<b>{v.dcf_value_12m:,.2f}</b>", "tdb")]]
-    return data_table(r.theme, rows, [width * 0.7, width * 0.3], total_rows=(4, 9, 11))
+    return data_table(r.theme, rows, [width * 0.7, width * 0.3], total_rows=(4, 9, 12))
 
 
 def _grid(r: R, rows_lab, cols_lab, grid, width, corner, center=(2, 2)):
@@ -146,11 +149,23 @@ def valuation(r: R, num: int) -> list:
     else:
         right = Spacer(1, 1)
     out.append(pair(left, right))
+    if v.target_grid_sotp:  # the target is a sum of the parts: its own sensitivity, not WACC x g
+        from ...valuation import SOTP_EBITDA_STEPS, SOTP_MULT_STEPS
+
+        g3 = _grid(r, [fmt_pct(s, 0, True) for s in SOTP_MULT_STEPS], [fmt_pct(s, 0, True) for s in SOTP_EBITDA_STEPS],
+                   v.target_grid_sotp, HALF_W, "Multiple \\ EBITDA")
+        out.append(pair(r.ex.make(f"Sum-of-the-parts target ({RS}/share): segment multiples vs NTM EBITDA", g3,
+                                  "Model; every segment multiple (rows) and NTM segment EBITDA (columns) moved "
+                                  "together by the step shown", width=HALF_W), Spacer(1, 1)))
     rows = football_rows(res)
     p = r.charts.football("football", rows, f.price, v.target_price, CONTENT_W, 40 + 24 * len(rows))
     if p:
         out.append(r.ex.make(f"Valuation football field ({RS} per share)", r.img(p, CONTENT_W, 40 + 24 * len(rows))))
     out += scenarios(r)
+    from .valuation_depth import consensus_block, monte_carlo_block
+
+    out += monte_carlo_block(r)  # only when the simulation ran (stored result; not part of the target)
+    out += consensus_block(r)  # only when there is a consensus (comparison only)
     out += estimate_changes(r)
     out += flags_block(r)
     return out
@@ -254,6 +269,11 @@ def scenarios(r: R) -> list:
     pw = v.prob_weighted_value
     note = (f"Probability-weighted value {RS}{pw:,.0f}; the target is the base case"
             + (" (sum of the parts)" if v.target_method == "sotp" else "") + ". ")
+    if v.sotp_linked:
+        ms = [(x["multiple_bear"], x["multiple_base"], x["multiple_bull"]) for x in v.sotp if "multiple_base" in x]
+        lo, hi = (min(a / b for a, b, _ in ms) - 1, max(c_ / b for _, b, c_ in ms) - 1) if ms else (0.0, 0.0)
+        note += (f"Sum of the parts in the bear / bull case: NTM segment EBITDA of the scenario at segment multiples "
+                 f"{fmt_pct(lo, 0, True)} to {fmt_pct(hi, 0, True)} from the base multiples. ")
     if v.reverse_dcf_growth is not None:
         note += (f"Reverse DCF: the current price implies {v.reverse_dcf_growth:.1%} revenue growth a year for five years "
                  f"(base case {forecast_revenue_cagr(res.fin, res.forecast):.1%} a year), all else unchanged.")

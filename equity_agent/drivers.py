@@ -17,7 +17,8 @@ are any (``quarterly.fy1_anchor``; a scenario offset then applies only to the un
 year 5. For these two drivers base / bull / bear are the long-run anchor +/- the scenario offset.
 
 Reinvestment drivers (decision 7, config ``reinvestment``): sales-to-capital (5-year median, bounded) for growth
-capex, the capex scenario multiple, CWIP / capex, retirements % of opening gross block, new leases % of revenue and
+capex, the share of a year's growth that needs no growth capex (``non_capex_growth``: 0 unless a sourced analyst
+input marks acquired or price-driven growth), the capex scenario multiple, CWIP / capex, retirements % of opening gross block, new leases % of revenue and
 lease principal repaid % of opening lease liabilities.
 """
 from __future__ import annotations
@@ -62,6 +63,9 @@ class Override:
     value: float
     source: str
     kind: str = "analyst"  # "analyst" (driver override) or "build" (revenue build, linked to its Excel sheet)
+    # a build that makes its own bull / bear values (metals: the price deck is moved): {"bull": v, "bear": v};
+    # the scenario offset of the driver is then not added
+    scenario: Optional[Dict[str, float]] = None
 
 
 @dataclass
@@ -104,6 +108,8 @@ class Drivers:
             return v
         ov = self.overrides.get(key, {}).get(t)
         if ov is not None:
+            if ov.scenario is not None and scenario in ov.scenario:
+                return ov.scenario[scenario]
             return ov.value + (v - item.base)
         p = self.paths.get(key)
         if p is not None:
@@ -302,6 +308,11 @@ def build_drivers(fin: CompanyFinancials, cfg: Optional[dict] = None, peers=None
         statistics.median(s2c) if s2c else None, float(lo), float(hi),
         f"{ny}-yr median revenue / (net block + CWIP - lease liabilities); growth capex = increase in revenue / "
         f"this", default=float(hi))
+    # sourced lever (analyst input only, 0 otherwise): revenue growth that needs no growth capex
+    items["non_capex_growth"] = Driver(
+        "non_capex_growth", "Revenue growth needing no growth capex (acquired or price-driven), points", "pct", None,
+        0.0, 0.0, 0.0, "0 unless a sourced analyst input marks part of a year's growth as acquired (deal already "
+        "paid for) or price-driven; that part is taken out of the growth-capex base")
     items["capex_mult"] = Driver("capex_mult", "Capex scenario multiple (x maintenance + growth capex)", "x", None,
                                  1.0, float(capex_mult.get("bull", 1.0)), float(capex_mult.get("bear", 1.0)),
                                  "config/market.json scenarios capex_mult")
@@ -407,7 +418,7 @@ def build_drivers(fin: CompanyFinancials, cfg: Optional[dict] = None, peers=None
 
 DRIVER_ORDER = [
     "sales_growth", "cogs_pct", "ebitda_margin", "other_income_pct", "interest_rate", "dep_rate", "retire_rate",
-    "tax_rate", "minority_pct", "sales_to_capital", "capex_mult", "cwip_ratio", "lease_add_pct", "lease_repay_rate",
+    "tax_rate", "minority_pct", "sales_to_capital", "non_capex_growth", "capex_mult", "cwip_ratio", "lease_add_pct", "lease_repay_rate",
     "dso", "dio", "dpo", "dividend_payout", "other_ca_pct", "other_liab_pct", "ronic_share",
 ]
 # drivers with a per-forecast-year value (everything except valuation-only inputs)

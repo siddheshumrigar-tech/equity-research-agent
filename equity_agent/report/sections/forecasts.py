@@ -52,6 +52,8 @@ def revenue_build_block(r: R) -> list:
     def kpi_fmt(kpi):
         if kpi.unit == "pct":
             return fmt_pct
+        if kpi.unit in ("mt", "x"):
+            return lambda v: fmt_num(v, 2)
         return (lambda v: fmt_num(v, 1)) if kpi.unit in ("inr", "lakh") else fmt_num
 
     def kpi_rows(sb, specs, indent="  "):
@@ -67,6 +69,8 @@ def revenue_build_block(r: R) -> list:
         rows.append(row_cells(r, s.name, [rev.get(y) for y in hist] + s.revenue, fmt_num, bold=True))
         rows.append(row_cells(r, "  Revenue growth", [growth_hist(rev, y) for y in hist] + s.growth, fmt_pct))
         kpi_rows(s, tpl.segment(s.kind).kpis)
+        for chk in tpl.segment(s.kind).segment_checks:
+            rows.append(row_cells(r, f"  {chk.label}", [None] * len(hist) + s.checks.get(chk.key, []), kpi_fmt(chk)))
         if rb.has_ebitda:
             m = s.history[tpl.margin_kpi]
             rows.append(row_cells(r, "  EBITDA", [rev[y] * m[y] if y in rev and y in m else None for y in hist]
@@ -100,13 +104,18 @@ def revenue_build_block(r: R) -> list:
         rows.append(row_cells(r, xc.label, imp_h + rb.cross_implied, fmt_num))
         rows.append(row_cells(r, "  vs build revenue", [x / sales[y] - 1 if x is not None else None
                                                         for x, y in zip(imp_h, hist)] + rb.cross_gap, fmt_pct))
+    for chk in tpl.company_checks:
+        if chk.key in rb.checks:
+            rows.append(row_cells(r, chk.label.strip(), [None] * len(hist) + rb.checks[chk.key], kpi_fmt(chk)))
     w = CONTENT_W
     lw = w * 0.28
     t = data_table(r.theme, rows, [lw] + [(w - lw) / len(heads)] * len(heads),
                    estimate_cols=tuple(range(len(hist) + 1, len(heads) + 1)))
+    scen = (f"Bull / bear move the price deck by {fmt_pct(rb.stress, 0)} up / down in every forecast year (no growth "
+            "offset)." if rb.scenario_growth else "Bull / bear add the scenario growth offset to the base-case growth.")
     note = (f"analyst_inputs.json (segment KPIs, each sourced), Screener.in (reported revenue). {tpl.formula_text}. "
             f"The reconciling item ({fmt_pct(rb.base_gap, 1, True)} of FY{rb.base_year % 100:02d} revenue) keeps its base-year share "
-            "of the segments. Bull / bear add the scenario growth offset to the base-case growth.")
+            f"of the segments. {scen}")
     if rb.has_ebitda:
         note += (f" Eliminations / unallocated EBITDA keep their FY{rb.base_year % 100:02d} share of segment EBITDA "
                  f"({fmt_pct(rb.elim_ratio, 1, True)}); the build sets the EBITDA margin.")

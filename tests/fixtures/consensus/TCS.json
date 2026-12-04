@@ -1,0 +1,54 @@
+{
+ "_note": "yfinance 1.8.0 analyst fields for TCS.NS, saved 2026-12-04 by the step 7 consensus spike (docs/upgrade/step7-consensus-spike.md); trimmed to the fields equity_agent/consensus.py reads.",
+ "info": {
+  "targetMeanPrice": 2415.3901,
+  "targetMedianPrice": 2400.0,
+  "targetHighPrice": 3266.0,
+  "targetLowPrice": 1920.0,
+  "numberOfAnalystOpinions": 41,
+  "recommendationKey": "buy",
+  "recommendationMean": 2.26829,
+  "currency": "INR",
+  "financialCurrency": "INR"
+ },
+ "earnings_estimate": [
+  {
+   "period": "0y",
+   "avg": 153.98813,
+   "low": 151.08173,
+   "high": 156.7,
+   "yearAgoEps": 145.4567,
+   "numberOfAnalysts": 35,
+   "currency": "INR"
+  },
+  {
+   "period": "+1y",
+   "avg": 160.6557,
+   "low": 151.9,
+   "high": 166.9,
+   "yearAgoEps": 153.98813,
+   "numberOfAnalysts": 37,
+   "currency": "INR"
+  }
+ ],
+ "revenue_estimate": [
+  {
+   "period": "0y",
+   "avg": 2931384466640,
+   "low": 2854715000000,
+   "high": 2969300000000,
+   "yearAgoRevenue": 2670210000000,
+   "numberOfAnalysts": 42,
+   "currency": "INR"
+  },
+  {
+   "period": "+1y",
+   "avg": 3066773256650,
+   "low": 2977113643220,
+   "high": 3163238000000,
+   "yearAgoRevenue": 2931384466640,
+   "numberOfAnalysts": 42,
+   "currency": "INR"
+  }
+ ]
+}

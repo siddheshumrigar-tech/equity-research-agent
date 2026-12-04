@@ -68,8 +68,8 @@ flowchart LR
 * checks the reported data. A run that fails validation stops with exit code 4 instead of filling gaps.
 * takes one market snapshot (price, price date, 52-week range) used everywhere.
 * sets the first forecast year from the reported quarters, then glides growth and margin to long-run anchors (company
-  history and trimmed peer growth). A sourced revenue build by segment (IT services, autos, consumer, multi-segment
-  templates) replaces top-down growth when the host agent supplies the KPIs.
+  history and trimmed peer growth). A sourced revenue build by segment (IT services, autos, consumer, multi-segment,
+  pharma, cement, capital goods and metals templates) replaces top-down growth when the host agent supplies the KPIs.
 * forecasts five years in base, bull and bear cases (full stress: growth, margin, capex, WACC, terminal growth,
   multiples).
 * values the company with a 3-stage DCF from the valuation date, P/E against its own five-year history (partial
@@ -201,7 +201,7 @@ and matches the PDF report.</sub>
 | Income Statement, Quarterly | Reported actuals (blue) and forecast formulas (black); the last 12 quarters with YoY / QoQ, TTM and the FY1 estimate from year to date + remaining quarters |
 | PP&E Schedule, Working Capital, Cash Flow, Balance Sheet | Capex = maintenance + growth (sales-to-capital), depreciation capped at the opening net block, CWIP ratio; cash comes from the cash-flow statement, so the balance check is real (no plug) |
 | Schedules, Ratios | Leases, debt, minority interest, share count and current EV; DuPont, ROIC, ROCE, per-share figures and multiples by year |
-| CAPM & WACC, DCF Valuation | Cost of capital, 3-stage FCFF DCF from the valuation date (stub first year, 5 explicit + 5 fade years, value-driver terminal value), equity bridge on the latest reported balance sheet, roll-forward, WACC x g sensitivity |
+| CAPM & WACC, DCF Valuation | Cost of capital, 3-stage FCFF DCF from the bridge balance sheet, rolled to the valuation date (stub first year, 5 explicit + 5 fade years, value-driver terminal value), equity bridge on the latest reported balance sheet, roll-forward, WACC x g sensitivity |
 | Valuation Summary | DCF, P/E with partial reversion, EV/EBITDA vs the trimmed peer median, sum-of-the-parts, weights, target, expected total return, rating; target grids (WACC x g, P/E x EPS), football field and implied multiples |
 | Peers | Snapshot on one set of definitions with the trim (balance-sheet date, 0-100x, Tukey fences) and live medians, and 5 fiscal years of growth, margins, ROE and ROCE for the company and each peer |
 | Scenarios | Bull / base / bear values and the probability-weighted value, reverse DCF, with snapshot checks |
@@ -227,13 +227,22 @@ installed) and recalculates when opened.
   count forecast in schedules. Working-capital days glide from the last reported year. Bull / bear: growth +/-3 pp,
   EBITDA margin +/-1.5 pp, capex x0.9 / x1.1, WACC -/+1 pp, terminal growth +0.5 / -1 pp (below the risk-free rate),
   P/E and peer multiples at their bull / bear values. Sourced analyst inputs replace individual years.
-* **Revenue build** (optional, sourced by the host agent): 5 sector templates (IT services: US$ revenue from
+* **Revenue build** (optional, sourced by the host agent): 9 sector templates (IT services: US$ revenue from
   constant-currency growth and USD/INR, headcount cross-check; autos: units x revenue per unit; consumer: volume and
   price / mix; multi-segment: segment revenue and EBITDA margin with a linked sum-of-the-parts; generic fallback).
+  * Pharma: revenue by geography; growth = (1 + base volume) x (1 + price change, US price erosion) - 1 + new launches.
+  * Cement: volume (mn tonnes) x realisation per tonne; lints on utilisation above 100% and on EBITDA per tonne against
+    the model's EBITDA margin.
+  * Capital goods and defence: revenue = opening order book x execution rate; the order book rolls forward (opening +
+    order inflow - revenue); lints on execution rate, a negative book and book-to-bill.
+  * Metals: volume x sourced commodity price deck x realisation factor; bull / bear move the price deck by +/-10%
+    (`scenarios.price_deck_stress`) instead of revenue growth by 3 points.
   At least 3 reported years per KPI; the base year must match reported revenue within 2%. Without it the model uses
   top-down growth and says so in the PDF and `summary.json`.
-* **Valuation**: Ke = Rf + Blume beta x ERP; WACC on market-cap and borrowing weights. 3-stage DCF discounted from
-  the valuation date (stub first year): FCFF for 5 explicit years, 5 fade years (growth to g, reinvestment to
+* **Valuation**: Ke = Rf + Blume beta x ERP; WACC on market-cap and borrowing weights (borrowings of the latest
+  reported balance sheet, the one the equity bridge uses). 3-stage DCF discounted from that balance-sheet date (stub
+  first year from there, so the cash generated between the balance sheet and the valuation date is counted once), the
+  value per share then rolled to the valuation date at Ke - dividend yield: FCFF for 5 explicit years, 5 fade years (growth to g, reinvestment to
   g / RONIC, RONIC capped at 40%), value-driver terminal value, rolled forward 12 months. P/E: base multiple = current
   + 50% of the gap to the 5-year median (years above 2x the median dropped), bear = min(current, base - 1 SD),
   bull = max(current, base + 1 SD), on NTM EPS. EV/EBITDA: Tukey-trimmed (1.5 x IQR) peer median on NTM EBITDA (25th /
@@ -242,6 +251,43 @@ installed) and recalculates when opened.
   weight and a high flag. Rating on 12-month expected total return (upside + dividend yield): BUY >= +15%,
   ADD >= +5%, REDUCE >= -5%, else SELL. Also: a probability-weighted value, a reverse DCF, an exit-multiple
   cross-check, target sensitivity grids, a football field and the multiples implied by the target.
+* **No negative or meaningless target.** A method whose value per share is not positive (a negative DCF equity
+  value, P/E on negative NTM EPS, EV/EBITDA on negative NTM EBITDA or below net debt) is left out of the blend, its
+  weight goes to the methods that remain and a `METHOD_NOT_MEANINGFUL` flag is raised (high for the DCF, medium for
+  a multiple). When no method is usable, or the target is still not positive, the run stops with exit code 4 and a
+  message that the company cannot be valued by these methods: no report, target or rating is written. The workbook
+  mirrors it (the method shows n/a, a target guard cell, rating "NOT RATED", a Checks row).
+* **Growth capex on acquired or price-driven growth.** Growth capex applies the 5-year sales-to-capital ratio to all
+  revenue growth. A sourced analyst input, `driver_overrides` with driver `non_capex_growth` (points of that year's
+  growth, e.g. `{"FY27": 0.20}`), marks growth that needs no new capacity (revenue of a business already bought and
+  paid for, or growth from a price increase) and takes it out of the growth-capex base: growth capex =
+  max(0, increase in revenue - non_capex_growth x opening revenue) / sales-to-capital. It is 0 without the input, so
+  nothing changes by default. `CAPEX_STEP_UP` (medium) fires when a base-case forecast year's capex is more than 3x
+  the average of the last 3 reported years (`checks.capex_step_multiple`) and no such input is given.
+* **Sum of the parts in scenarios.** A sum of the parts on the revenue build (linked SOTP) moves in bull / bear
+  through the scenario's NTM segment EBITDA and through its multiples: every segment multiple x 1.15 / x 0.85
+  (`scenarios.sotp_multiple_stress`), or the segment's sourced `multiple_bull` / `multiple_bear`. The WACC and
+  terminal-growth offsets cannot enter a multiple-based value directly; the multiple is where they show. When a sum
+  of the parts is the target method, the target sensitivity grid is the SOTP at segment multiples +/-10% and 20%
+  against NTM EBITDA +/-5% and 10% (workbook, live, and PDF) instead of WACC x g and P/E x EPS grids that would
+  repeat one number. The Scenarios sheet columns B-D and the reverse-DCF grid stay a stored snapshot with stale
+  checks (LibreOffice does not evaluate data tables, and three live scenarios would triple the model).
+* **Monte Carlo on the drivers** (optional: `--monte-carlo`, `EQUITY_AGENT_MONTE_CARLO=1` or `monte_carlo.enabled`
+  in `config/market.json`; off by default). 2,000 draws with a fixed seed sample revenue growth, EBITDA margin, capex,
+  WACC and terminal growth around the base path and re-run the forecast, the DCF and the multiples with the engine's
+  own functions (about 0.4 s per ticker). A bull / bear offset is read as 1.3 standard deviations (1 SD: growth
+  2.3 pp, margin 1.15 pp, capex 7.7%, WACC 0.77 pp, terminal growth 0.38 pp up / 0.77 pp down); growth and margin
+  shocks are correlated 0.3; P/E and EV/EBITDA multiples are held at the base case. Reported: mean, median, 5th /
+  25th / 75th / 95th percentile of the 12-month target, the probability that it is above the share price and the
+  probability of each rating band, in `summary.json` (`valuation.monte_carlo`), the research pack, a PDF exhibit (histogram)
+  and a "Monte Carlo" sheet that is a stored snapshot with a stale check. It never changes the target or the rating.
+* **Model vs consensus** (comparison only; consensus never changes a model number). Yahoo Finance analyst data
+  (mean / median / high / low target, number of analysts, recommendation, EPS and revenue for the current and next
+  fiscal year; no EBITDA) is fetched and cached with the market data when available; a sourced `consensus` block in
+  `analyst_inputs.json` replaces it row by row. Each row is labelled "market data" or "analyst input" with its
+  source and date. Shown in the PDF valuation section, on the Analyst Inputs sheet (consensus as values, model and
+  difference live) and in `summary.json` (`valuation.consensus`). `CONSENSUS_GAP` flags a model target more than 15% (low)
+  or 30% (medium) from the consensus target. Spike: `docs/upgrade/step7-consensus-spike.md`.
 * **One definition per ratio** (`equity_agent/ratios.py`), used by the PDF, the Excel formulas, the peer tables and
   the narrative tokens; `tests/test_parity.py` recalculates the workbook and checks every year.
   ROE = net profit / average equity, ROA = net profit / average total assets, ROCE = (PBT + interest) / average
@@ -404,6 +450,7 @@ python generate_equity_report.py --ticker SYMBOL [--output-dir DIR] [--cache-dir
                                  [--refresh] [--offline] [--no-pdf] [--email ADDRESS]
                                  [--render] [--narrative PATH] [--analyst-inputs PATH]
                                  [--fetch-filing URL_OR_FILE ...] [--refresh-if-new-results]
+                                 [--monte-carlo]
 python generate_equity_report.py --tickers A,B,C | --watchlist FILE      (coverage mode, drafts only)
                                  [--output-dir DIR] [--cache-dir DIR] [--refresh] [--offline] [--no-pdf]
                                  [--refresh-if-new-results] [--fresh-hours H]

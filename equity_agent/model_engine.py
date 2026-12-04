@@ -8,7 +8,9 @@ Treatment notes:
 * Loans & advances are non-operating and held flat (they are not working capital).
 * Reinvestment (plan decision 7): capex = (maintenance + growth) x the scenario multiple. Maintenance = non-lease
   depreciation x (1 + revenue growth), with lease (right-of-use) depreciation proxied by the lease principal repaid;
-  growth = increase in revenue / sales-to-capital. Capex goes through CWIP: year-end CWIP = CWIP / capex ratio x
+  growth = increase in revenue / sales-to-capital, where a sourced analyst input (``non_capex_growth``, points of
+  that year's growth: acquired revenue whose price is already paid, or price-driven growth) is taken out of the
+  increase first. Capex goes through CWIP: year-end CWIP = CWIP / capex ratio x
   capex (never more than opening CWIP + capex), the rest is capitalised.
 * Depreciation = rate x opening gross block, capped at the opening net block; retirements (fully depreciated assets)
   leave the gross block and accumulated depreciation together.
@@ -121,7 +123,9 @@ def run_forecast(fin: CompanyFinancials, drivers: Drivers, scenario: str = "base
         cur["lease_depreciation"] = min(cur["depreciation"], cur["lease_repaid"])
         cur["non_lease_depreciation"] = cur["depreciation"] - cur["lease_depreciation"]
         cur["capex_maintenance"] = cur["non_lease_depreciation"] * (1 + growth)
-        cur["capex_growth"] = max(0.0, cur["sales"] - prev["sales"]) / dv("sales_to_capital", t)
+        # growth that needs no new capacity (acquired or price-driven, sourced analyst input) is taken out
+        cur["capex_growth"] = (max(0.0, cur["sales"] - prev["sales"] * (1 + dv("non_capex_growth", t)))
+                               / dv("sales_to_capital", t))
         cur["capex"] = (cur["capex_maintenance"] + cur["capex_growth"]) * dv("capex_mult", t)
         cur["cwip"] = min(cur["capex"] * dv("cwip_ratio", t), prev["cwip"] + cur["capex"])
         cur["capitalised"] = prev["cwip"] + cur["capex"] - cur["cwip"]

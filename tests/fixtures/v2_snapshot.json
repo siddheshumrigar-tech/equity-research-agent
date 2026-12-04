@@ -1,67 +1,69 @@
 {
-  "generated_at": "2026-11-17T22:52:40",
-  "commit": "c623ae3",
-  "note": "Offline fixtures, no analyst inputs. After record (v2) for the before/after table in baseline.md; not a test.",
+  "generated_at": "2026-12-04T21:00:01",
+  "commit": "65c77a9",
+  "note": "Offline fixtures, no analyst inputs. After record (v2) for the before/after table in baseline.md; not a test. Updated for step 7 (valuation depth), valuation date 2026-12-04: the DCF starts at the bridge balance sheet (Sep 2026) and is rolled to the valuation date, the WACC debt weight uses that balance sheet, and CAPEX_STEP_UP is a new medium flag. The earlier record was taken on 2026-11-17, so part of each move is the later valuation date (same code on 2026-12-04, before step 7: TATATECH 685.93, ASIANPAINT 1709.79, TCS 3434.26, RELIANCE 1167.97).",
   "results": {
     "TATATECH": {
       "price": 676.0,
-      "target_price": 678.73,
-      "upside": 0.004,
+      "target_price": 687.0,
+      "upside": 0.0163,
       "rating": "REDUCE",
-      "dcf_value": 385.46,
-      "dcf_value_12m": 429.79,
-      "pe_value": 978.06,
-      "ev_ebitda_value": 877.26,
-      "tv_share_of_ev": 0.7243,
+      "dcf_value": 389.58,
+      "dcf_value_12m": 434.38,
+      "pe_value": 991.19,
+      "ev_ebitda_value": 888.05,
+      "tv_share_of_ev": 0.7259,
       "flags": [
-        "DCF_RELATIVE_DIVERGENCE"
+        "DCF_RELATIVE_DIVERGENCE",
+        "CAPEX_STEP_UP",
+        "CASH_CONVERSION_WEAK"
       ]
     },
     "ASIANPAINT": {
       "price": 2550.0,
-      "target_price": 1698.23,
-      "upside": -0.334,
+      "target_price": 1711.63,
+      "upside": -0.3288,
       "rating": "SELL",
-      "dcf_value": 775.94,
-      "dcf_value_12m": 860.67,
-      "pe_value": 3112.26,
-      "ev_ebitda_value": 1959.33,
-      "tv_share_of_ev": 0.642,
+      "dcf_value": 782.61,
+      "dcf_value_12m": 868.07,
+      "pe_value": 3136.73,
+      "ev_ebitda_value": 1973.64,
+      "tv_share_of_ev": 0.6412,
       "flags": [
         "DCF_RELATIVE_DIVERGENCE"
       ]
     },
     "TCS": {
       "price": 2472.0,
-      "target_price": 3419.42,
-      "upside": 0.3833,
+      "target_price": 3441.53,
+      "upside": 0.3922,
       "rating": "BUY",
-      "dcf_value": 3193.81,
-      "dcf_value_12m": 3476.96,
-      "pe_value": 3678.75,
-      "ev_ebitda_value": 3045.0,
-      "tv_share_of_ev": 0.6034,
+      "dcf_value": 3216.65,
+      "dcf_value_12m": 3501.83,
+      "pe_value": 3700.63,
+      "ev_ebitda_value": 3061.85,
+      "tv_share_of_ev": 0.6001,
       "flags": [
-        "ROIC_CAPPED",
-        "PRICE_DATE_LAG"
+        "ROIC_CAPPED"
       ]
     },
     "RELIANCE": {
       "price": 1335.0,
-      "target_price": 1149.56,
-      "upside": -0.1389,
+      "target_price": 1150.3,
+      "upside": -0.1384,
       "rating": "SELL",
-      "dcf_value": 572.4,
-      "dcf_value_12m": 645.13,
-      "pe_value": 2158.4,
-      "ev_ebitda_value": 866.67,
-      "tv_share_of_ev": 1.4374,
+      "dcf_value": 558.48,
+      "dcf_value_12m": 629.44,
+      "pe_value": 2192.03,
+      "ev_ebitda_value": 876.87,
+      "tv_share_of_ev": 1.4723,
       "flags": [
         "TV_SHARE_HIGH",
         "DCF_RELATIVE_DIVERGENCE",
         "NEGATIVE_FCFF",
-        "PRICE_DATE_LAG",
-        "MULTI_SEGMENT_NO_SOTP"
+        "MULTI_SEGMENT_NO_SOTP",
+        "CAPEX_STEP_UP",
+        "RECEIVABLES_STRETCHING"
       ]
     }
   }

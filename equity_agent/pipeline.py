@@ -64,6 +64,8 @@ class RunResult:
     draft_inputs: Optional[dict] = None  # draft_inputs.build_draft: never read back by the engine
     draft_path: Optional[str] = None
     guidance_scoring: Optional[dict] = None  # guidance_score.for_run: recorded guidance vs reported figures
+    monte_carlo: object = None  # monte_carlo.MonteCarloResult (stored snapshot; changes no number) or None
+    consensus: Optional[dict] = None  # consensus.compare: model vs street (comparison only) or None
 
     @property
     def is_final(self) -> bool:
@@ -136,9 +138,24 @@ def analyse(symbol: str, cache_dir: str | Path = "cache", offline: bool = False,
     snap = build_snapshot(fin, md)
     apply_snapshot(fin, snap)  # one price everywhere (valuation, tables, Excel)
     val = compute_valuation(fin, drivers, forecast, md, cfg, peers=peers, analyst=analyst)
+    from .valuation import not_meaningful_message
+
+    no_value = not_meaningful_message(fin, val)
+    if no_value:  # never a zero or negative target with a rating (exit 4)
+        from .errors import DataValidationError
+
+        raise DataValidationError(no_value)
     tech = (compute_technicals(snap.dates, snap.closes, md.index_close, price=snap.price, price_date=snap.price_date,
                                high_52=snap.high_52, low_52=snap.low_52) if snap.closes else None)
     flags = run_checks(fin, drivers, val, md, cfg, peers=peers, snapshot=snap, analyst=analyst)
+    from . import consensus as consensus_mod, monte_carlo as monte_carlo_mod
+
+    # comparison and simulation only: neither changes the forecast, the target or the rating
+    cons = consensus_mod.compare(fin, forecast, val, md.consensus, analyst.consensus if analyst is not None else None)
+    gap = consensus_mod.gap_flag(cons, cfg)
+    if gap is not None:
+        flags.insert(len(model_flags(flags)), gap)
+    mc = monte_carlo_mod.for_run(fin, drivers, val, cfg, analyst=analyst)
     palette = get_brand(fin.symbol, fin.logo_url, fin.website, client)
     warnings = (list(fin.warnings) + list(rb.warnings) + list(drivers.notes) + list(md.warnings) + list(snap.warnings) + list(val.warnings)
                 + peer_warn
@@ -150,7 +167,7 @@ def analyse(symbol: str, cache_dir: str | Path = "cache", offline: bool = False,
     return RunResult(fin=fin, drivers=drivers, forecast=forecast, valuation=val, palette=palette, market=md, cfg=cfg,
                      peers=peers, technicals=tech, snapshot=snap, flags=flags, analyst=analyst, warnings=warnings,
                      documents=list(getattr(raw, "documents", []) or []), segment_history=seg_hist,
-                     filing_notes=filing_notes, draft_inputs=draft)
+                     filing_notes=filing_notes, draft_inputs=draft, monte_carlo=mc, consensus=cons)
 
 
 def write_outputs(res: RunResult, output_dir: str | Path = "output", make_pdf: bool = True) -> RunResult:
@@ -178,6 +195,7 @@ def write_outputs(res: RunResult, output_dir: str | Path = "output", make_pdf: b
     xlsx = out / f"{sym}_Financial_Model.xlsx"
     write_model(xlsx, res.fin, res.drivers, res.forecast, res.valuation, res.palette, res.cfg, res.market,
                 peers=res.peers, analyst=res.analyst, flags=res.flags, snapshot=res.snapshot,
+                monte_carlo=res.monte_carlo, consensus=res.consensus,
                 flag_responses=(res.narrative.flag_responses if getattr(res, "narrative", None) else None))
     res.xlsx_path = str(xlsx)
     if make_pdf:
@@ -204,6 +222,12 @@ def write_outputs(res: RunResult, output_dir: str | Path = "output", make_pdf: b
 
 def _r(x, d=4):
     return round(x, d) if isinstance(x, (int, float)) else x
+
+
+def _consensus_summary(res) -> Optional[dict]:
+    from .consensus import to_summary
+
+    return to_summary(res.consensus)
 
 
 def summary_dict(res: RunResult) -> dict:
@@ -287,6 +311,9 @@ def summary_dict(res: RunResult) -> dict:
                               "probability": sv.probability, "wacc": round(sv.wacc, 4),
                               "terminal_growth": round(sv.terminal_growth, 4)} for s, sv in v.scenarios.items()},
             "probability_weighted_value": _r(v.prob_weighted_value, 2),
+            # context only, never part of the target or the rating (null when switched off / not available)
+            "monte_carlo": res.monte_carlo.to_dict() if res.monte_carlo is not None else None,
+            "consensus": _consensus_summary(res),
         },
         "revenue_build": res.drivers.revenue_build.to_dict() if res.drivers.revenue_build is not None else None,
         "flags": [fl.to_dict() for fl in res.flags],

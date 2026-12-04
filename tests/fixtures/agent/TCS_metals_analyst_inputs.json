@@ -1,0 +1,206 @@
+{
+ "symbol": "TCS",
+ "prepared_by": "Test fixture (sample data, not research)",
+ "as_of": "2026-11-16",
+ "revenue_build": {
+  "template": "metals",
+  "rationale": "SAMPLE volume x price-deck build for tests on the TCS fixture (not a metals company); not sourced research.",
+  "segments": [
+   {
+    "name": "Steel, India",
+    "kpis": {
+     "revenue_cr": {
+      "history": {
+       "FY24": 158895,
+       "FY25": 155984,
+       "FY26": 168480
+      },
+      "source": {
+       "type": "annual_report",
+       "title": "Sample data for tests (not research)",
+       "document": "AR FY26 segment note (sample)",
+       "date": "2026-11-01"
+      }
+     },
+     "volume_mt": {
+      "history": {
+       "FY24": 27.0,
+       "FY25": 28.6,
+       "FY26": 30.0
+      },
+      "forecast": {
+       "FY27": 31.5,
+       "FY28": 33.5,
+       "FY29": 35.5,
+       "FY30": 37.0,
+       "FY31": 38.5
+      },
+      "source": {
+       "type": "investor_presentation",
+       "title": "Sample data for tests (not research)",
+       "document": "Q2 FY27 presentation (sample)",
+       "date": "2026-11-01"
+      }
+     },
+     "price_deck": {
+      "history": {
+       "FY24": 55000,
+       "FY25": 50500,
+       "FY26": 52000
+      },
+      "forecast": {
+       "FY27": 53000,
+       "FY28": 54000,
+       "FY29": 54500,
+       "FY30": 55000,
+       "FY31": 55500
+      },
+      "source": {
+       "type": "industry_report",
+       "title": "Sample data for tests (not research)",
+       "document": "HRC price deck, Rs per tonne, FY27-FY31 (sample)",
+       "date": "2026-11-01"
+      }
+     },
+     "realisation_factor": {
+      "history": {
+       "FY24": 1.07,
+       "FY25": 1.08,
+       "FY26": 1.08
+      },
+      "forecast": {
+       "FY27": 1.08,
+       "FY28": 1.08,
+       "FY29": 1.085,
+       "FY30": 1.085,
+       "FY31": 1.09
+      },
+      "source": {
+       "type": "investor_presentation",
+       "title": "Sample data for tests (not research)",
+       "document": "Q2 FY27 presentation (sample)",
+       "date": "2026-11-01"
+      }
+     }
+    }
+   },
+   {
+    "name": "Steel, Europe",
+    "kpis": {
+     "revenue_cr": {
+      "history": {
+       "FY24": 70972,
+       "FY25": 68904,
+       "FY26": 73440
+      },
+      "source": {
+       "type": "annual_report",
+       "title": "Sample data for tests (not research)",
+       "document": "AR FY26 segment note (sample)",
+       "date": "2026-11-01"
+      }
+     },
+     "volume_mt": {
+      "history": {
+       "FY24": 8.4,
+       "FY25": 8.7,
+       "FY26": 9.0
+      },
+      "forecast": {
+       "FY27": 9.0,
+       "FY28": 9.1,
+       "FY29": 9.2,
+       "FY30": 9.2,
+       "FY31": 9.3
+      },
+      "source": {
+       "type": "investor_presentation",
+       "title": "Sample data for tests (not research)",
+       "document": "Q2 FY27 presentation (sample)",
+       "date": "2026-11-01"
+      }
+     },
+     "price_deck": {
+      "history": {
+       "FY24": 71000,
+       "FY25": 66000,
+       "FY26": 68000
+      },
+      "forecast": {
+       "FY27": 69000,
+       "FY28": 70000,
+       "FY29": 70500,
+       "FY30": 71000,
+       "FY31": 71500
+      },
+      "source": {
+       "type": "industry_report",
+       "title": "Sample data for tests (not research)",
+       "document": "North Europe HRC price deck converted at the deck's EUR/INR, Rs per tonne (sample)",
+       "date": "2026-11-01"
+      }
+     },
+     "realisation_factor": {
+      "history": {
+       "FY24": 1.19,
+       "FY25": 1.2,
+       "FY26": 1.2
+      },
+      "forecast": {
+       "FY27": 1.2,
+       "FY28": 1.2,
+       "FY29": 1.2,
+       "FY30": 1.2,
+       "FY31": 1.2
+      },
+      "source": {
+       "type": "investor_presentation",
+       "title": "Sample data for tests (not research)",
+       "document": "Q2 FY27 presentation (sample)",
+       "date": "2026-11-01"
+      }
+     }
+    }
+   },
+   {
+    "name": "Mining, services and other",
+    "kind": "other",
+    "kpis": {
+     "revenue_cr": {
+      "history": {
+       "FY24": 20470,
+       "FY25": 21698,
+       "FY26": 23000
+      },
+      "source": {
+       "type": "annual_report",
+       "title": "Sample data for tests (not research)",
+       "document": "AR FY26 segment note (sample)",
+       "date": "2026-11-01"
+      }
+     },
+     "revenue_growth": {
+      "history": {
+       "FY24": 0.05,
+       "FY25": 0.06,
+       "FY26": 0.06
+      },
+      "forecast": {
+       "FY27": 0.06,
+       "FY28": 0.06,
+       "FY29": 0.05,
+       "FY30": 0.05,
+       "FY31": 0.05
+      },
+      "source": {
+       "type": "concall",
+       "title": "Sample data for tests (not research)",
+       "document": "Q2 FY27 call (sample)",
+       "date": "2026-11-01"
+      }
+     }
+    }
+   }
+  ]
+ }
+}

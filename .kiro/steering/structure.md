@@ -14,7 +14,7 @@ equity_agent/
   quarterly.py              last 12 quarters, YTD, FY1 anchor
   market_data.py            one MarketSnapshot: price, price date, 52-week range, beta
   drivers.py                historical drivers and glide paths to long-run anchors
-  revenue_build.py          sector templates (IT services, autos, consumer, multi-segment, generic)
+  revenue_build.py          sector templates (IT services, autos, consumer, multi-segment, pharma, cement, capital goods, metals, generic)
   model_engine.py           3-statement forecast, capex / lease / minority / share schedules
   ratios.py                 the single definition of every ratio
   valuation.py              3-stage DCF, P/E reversion, peer EV/EBITDA, SOTP, scenarios, rating

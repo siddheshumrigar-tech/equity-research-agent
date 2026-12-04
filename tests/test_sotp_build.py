@@ -194,7 +194,8 @@ def test_scenarios_use_the_sotp(res_rel_sotp):
     for s in ("bull", "bear"):
         fc = run_forecast(res.fin, res.drivers, s, 5)
         k = ntm(fc.lines["ebitda"][0], fc.lines["ebitda"][1], w) / base_ntm
-        exp = linked_sotp(rb, ai.sotp, w, k, v.sotp_net_cash, 0.0, res.fin.shares_cr)[1]
+        # NTM EBITDA of the scenario at the scenario's segment multiples (tests/test_sotp_scenarios.py)
+        exp = linked_sotp(rb, ai.sotp, w, k, v.sotp_net_cash, 0.0, res.fin.shares_cr, scenario=s, cfg=res.cfg)[1]
         assert v.scenarios[s].target == pytest.approx(exp)
     assert v.scenarios["base"].target == pytest.approx(v.target_price)
     assert v.scenarios["bear"].target <= v.target_price <= v.scenarios["bull"].target

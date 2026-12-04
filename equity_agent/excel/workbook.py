@@ -31,18 +31,19 @@ from .statements import (write_balance_sheet, write_cash_flow, write_cost_breakd
                          write_working_capital)
 from .valuation_extras import write_valuation_extras
 from .valuation_summary import write_valuation_summary
+from .valuation_depth import write_valuation_depth
 from .wacc import write_wacc
 
 
 def build_workbook(fin: CompanyFinancials, drivers: Drivers, forecast: Forecast, val: Valuation, palette: Palette,
                    cfg: dict, md: Optional[MarketData] = None, peers=None, analyst=None, flags=None,
-                   snapshot=None, flag_responses=None) -> Workbook:
+                   snapshot=None, flag_responses=None, monte_carlo=None, consensus=None) -> Workbook:
     from ..config import with_defaults
     from ..dashboard import build_dashboard  # local import: dashboard needs the row layouts
 
     ctx = Ctx(fin=fin, drivers=drivers, forecast=forecast, val=val, palette=palette, cfg=with_defaults(cfg), md=md,
               peers=peers, analyst=analyst, flags=list(flags or []), snapshot=snapshot,
-              flag_responses=dict(flag_responses or {}))
+              flag_responses=dict(flag_responses or {}), monte_carlo=monte_carlo, consensus=consensus)
     build_layouts(ctx)
     ctx.rows[S_DCF] = DCF_ROWS
     wb = Workbook()
@@ -66,6 +67,7 @@ def build_workbook(fin: CompanyFinancials, drivers: Drivers, forecast: Forecast,
     _link_scenario_multiples(wb, ctx)
     write_scenarios(wb, ctx)
     write_valuation_extras(wb, ctx)  # football field + implied multiples (needs the Scenarios rows)
+    write_valuation_depth(wb, ctx)  # consensus comparison (Analyst Inputs) and the Monte Carlo snapshot sheet
     write_ratios(wb, ctx)
     write_checks(wb, ctx)
     write_cover(wb, ctx)

@@ -1,0 +1,54 @@
+{
+ "_note": "yfinance 1.8.0 analyst fields for TATATECH.NS, saved 2026-12-04 by the step 7 consensus spike (docs/upgrade/step7-consensus-spike.md); trimmed to the fields equity_agent/consensus.py reads.",
+ "info": {
+  "targetMeanPrice": 757.7857,
+  "targetMedianPrice": 712.5,
+  "targetHighPrice": 1340.0,
+  "targetLowPrice": 535.0,
+  "numberOfAnalystOpinions": 14,
+  "recommendationKey": "hold",
+  "recommendationMean": 3.21429,
+  "currency": "INR",
+  "financialCurrency": "INR"
+ },
+ "earnings_estimate": [
+  {
+   "period": "0y",
+   "avg": 18.95406,
+   "low": 17.93,
+   "high": 19.9,
+   "yearAgoEps": 15.3676,
+   "numberOfAnalysts": 15,
+   "currency": "INR"
+  },
+  {
+   "period": "+1y",
+   "avg": 23.17421,
+   "low": 21.8,
+   "high": 24.2,
+   "yearAgoEps": 18.95406,
+   "numberOfAnalysts": 15,
+   "currency": "INR"
+  }
+ ],
+ "revenue_estimate": [
+  {
+   "period": "0y",
+   "avg": 69298406870,
+   "low": 68540000000,
+   "high": 70195969110,
+   "yearAgoRevenue": 55055700000,
+   "numberOfAnalysts": 15,
+   "currency": "INR"
+  },
+  {
+   "period": "+1y",
+   "avg": 78111566930,
+   "low": 74977000000,
+   "high": 81049000000,
+   "yearAgoRevenue": 69298406870,
+   "numberOfAnalysts": 15,
+   "currency": "INR"
+  }
+ ]
+}

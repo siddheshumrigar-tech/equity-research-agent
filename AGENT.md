@@ -75,7 +75,34 @@ the sources were tested (`ok`, `blocked` such as tcs.com, or `untested`); open b
   `revenue_build.company_kpis`, `cross_currency`, `usdinr` (average rate), `headcount` and
   `revenue_per_employee_lakh` (history and forecasts); headcount x revenue per employee is a
   cross-check (lint above 5%). Autos: per segment (domestic, exports) `revenue_cr`, `units`
-  and `revenue_per_unit_growth`. Multi-segment (symbols in `config/market.json`
+  and `revenue_per_unit_growth`. Pharma: per geography (India, US, rest of world; API as its
+  own segment or `"kind": "other"`) `revenue_cr`, `volume_growth` (base business),
+  `price_growth` (price change of the base business; for the US the price erosion, a negative
+  number; for a segment reported in rupees it includes the currency effect, say so in the
+  source) and `new_launch_contribution` (growth points from new launches and introductions,
+  net of lost exclusivities); growth = (1 + volume)(1 + price) - 1 + new launches. Cement: per
+  segment `revenue_cr`, `volume_mt` (million tonnes) and `realisation_per_tonne` (Rs);
+  growth = volume x realisation / last year's - 1; once for the company, under
+  `revenue_build.company_kpis`, `capacity_mt` and `ebitda_per_tonne`. Three lints: segment
+  volume above capacity, EBITDA per tonne x volume / revenue more than 3 points away from the
+  model's EBITDA margin (override `ebitda_margin` with a source if the per-tonne view is
+  right), and volume x realisation / 10 more than 2% away from segment revenue in the last
+  reported year. Capital goods and defence (order-book driven): per segment `revenue_cr`,
+  `order_book_cr` (closing order book, history only), `order_inflow_cr` and
+  `execution_rate` (revenue / opening order book); revenue = opening order book x execution
+  rate and the build rolls the order book forward every year (closing = opening + inflow -
+  revenue). Lints: an execution rate above 100%, a negative order book, book-to-bill (inflow /
+  revenue) outside 0.3-3.0, and a reported order book that does not follow the roll-forward
+  within 5% (cancellations or revaluation). Bull / bear add the growth offset to revenue; the
+  order book shown is the base case. Metals: per segment `revenue_cr`, `volume_mt`,
+  `price_deck` (a commodity price per year in Rs per tonne, history and forecast, with the
+  deck's source; convert a US$ deck at the deck's own exchange rate) and `realisation_factor`
+  (segment revenue per tonne / deck price: premium, product mix, discounts); growth = volume x
+  deck x factor / last year's - 1, with the same 2% level lint as cement. For metals only,
+  bull and bear move the price deck by +/-10% (`config/market.json`
+  `scenarios.price_deck_stress`) in every forecast year instead of adding 3 points to revenue
+  growth (a segment of kind `other` and the history are not moved); margin, capex, WACC and
+  multiples move as for every company. Multi-segment (symbols in `config/market.json`
   `multi_segment.symbols`, e.g. RELIANCE): per segment `revenue_cr`, `revenue_growth` and
   `ebitda_margin`; consolidated EBITDA = segments + eliminations (the base-year gap to
   reported EBITDA, held at its share), and the build sets the EBITDA margin (do not also
@@ -202,9 +229,12 @@ python generate_equity_report.py --ticker <SYMBOL> --fetch-filing <url1> --fetch
    * No draft is written without segment history (single-segment filers, no filings supplied) or when your
      analyst inputs already hold a revenue build.
 
-Two lints check a revenue build's history and are passed on in `summary.warnings` (they never block a render):
+These lints check a revenue build and are passed on in `summary.warnings` (they never block a render):
 `Revenue build history: ...` when the growth implied by a segment's historical KPIs differs from its reported
-revenue growth by more than 2 points in any year, and `Revenue build currency check: ...` (IT services) when
+revenue growth by more than 2 points in any year (also when a reported order book does not follow opening + inflow
+- revenue), `Revenue build level check: ...` (cement, metals: volume x realisation against segment revenue),
+`Revenue build check: ...` (a template check outside its range: cement utilisation and EBITDA per tonne, capital
+goods execution rate, order book and book-to-bill), and `Revenue build currency check: ...` (IT services) when
 US$ revenue x average USD/INR differs from rupee revenue by more than 2% in the base year. Fix the series or
 explain the gap to the user.
 
@@ -317,6 +347,54 @@ the sum of the parts). `valuation` has `residual_income_value_12m`, `pb_value`, 
 `net_interest_income`, `profit_attributable`, `eps` and `bvps`. A sample pair of files (labelled as a sample, not
 research) is in `tests/fixtures/agent/AUBANK_narrative.json` and `AUBANK_analyst_inputs.json`.
 
+## 3d. Valuation depth: optional sourced inputs
+
+**Growth that needs no growth capex (`non_capex_growth`).** The model sizes growth capex as the increase in
+revenue / the 5-year sales-to-capital ratio, for all revenue growth. When part of a year's growth is acquired (a
+business already bought and paid for, so the price is on the reported balance sheet) or price-driven (a commodity
+price, a tariff or price increase), say so with a sourced driver override; that part is taken out of the
+growth-capex base for the year (maintenance capex still grows with revenue):
+
+```json
+{"driver": "non_capex_growth", "years": {"FY27": 0.20},
+ "rationale": "Revenue of X, acquired in June 2026 for Rs 1,200 Cr in cash, about 20 points of FY27 growth",
+ "source": {"type": "exchange_filing", "title": "...", "url": "...", "date": "2026-06-15"}}
+```
+
+The value is points of that year's revenue growth as a decimal (0.20 = 20 points), between 0 and 1. Do not use it
+for an acquisition that is not yet paid for. The medium flag `CAPEX_STEP_UP` tells you when to look: a forecast year's
+capex is more than 3x the average of the last 3 reported years and no such input is given. If the capacity really
+must be built, leave the input out and say why in the narrative.
+
+**Scenario multiples of a sum of the parts.** With a sum of the parts on the multi-segment build
+(`sotp.segments[].build_segment`), the bull and bear cases apply the scenario's NTM segment EBITDA and move every
+segment multiple by +15% / -15% (`config/market.json` `scenarios.sotp_multiple_stress`). When you have a sourced
+view of a segment's range (for example the trading range of its listed peers), add `multiple_bull` (at least the
+base multiple) and `multiple_bear` (positive, at most the base multiple) to that segment's entry; they replace the
+percentage for that segment and are covered by the entry's `source`. The base case and the target do not change.
+
+**Consensus (`consensus`).** The engine fetches Yahoo Finance analyst data with the market data when it can
+(target, analyst count, recommendation, EPS and revenue for two fiscal years; no EBITDA) and shows the model next
+to it. Consensus never changes a model number. If you have a better or newer source, or EBITDA estimates, add a
+sourced block to `analyst_inputs.json`; every figure you give replaces the market-data figure for that row:
+
+```json
+"consensus": {"as_of": "2026-11-30", "target": 3400, "target_low": 2900, "target_high": 4100, "analysts": 38,
+              "rating": "buy",
+              "estimates": {"FY27": {"revenue_cr": 293000, "ebitda_cr": 78000, "eps": 154.0},
+                            "FY28": {"revenue_cr": 307000, "eps": 161.0}},
+              "source": {"type": "other", "title": "...", "url": "https://...", "date": "2026-11-30"}}
+```
+
+Give a `target` or at least one estimate; years are forecast years (`FY27`), amounts in Rs Cr, EPS in Rs.
+`CONSENSUS_GAP` (low above 15%, medium above 30%) tells you when the model target is far from the street: say in
+the narrative what the model assumes that the street does not. Do not move inputs just to close the gap.
+
+**Monte Carlo.** Add `--monte-carlo` to the draft and the render command (or set `EQUITY_AGENT_MONTE_CARLO=1`)
+to get the distribution of the 12-month target around the base case (2,000 draws on revenue growth, EBITDA
+margin, capex, WACC and terminal growth; fixed seed). It is a stored result shown in the PDF, the workbook
+("Monte Carlo" sheet, labelled as a snapshot) and `summary.json`; it never changes the target or the rating.
+
 ## 4. Step 3 - final render
 
 ```bash
@@ -342,6 +420,13 @@ Read `output/<SYMBOL>_summary.json`:
   `beaten`, `missed`, `not_scored`, `hit_rate`, `average_miss_pp`, `average_miss_pct`). Scoring never changes
   the model. Quote the track record when you write about management credibility; do not restate a `not_scored`
   entry as met or missed
+* `valuation.monte_carlo` (null unless the run used `--monte-carlo` or `EQUITY_AGENT_MONTE_CARLO=1`): a stored simulation
+  around the base case, `target_distribution` (mean, median, p5, p25, p75, p95),
+  `probability_target_above_price` and `probability_by_rating`. It is context for the risk-reward discussion; it
+  is not the target and does not change the rating
+* `valuation.consensus` (null when there is none): `rows[]` with `item`, `model`, `consensus`, `difference` and `source`
+  (`market data` = Yahoo Finance via yfinance, `analyst input` = your sourced block), `consensus_target`,
+  `target_gap`, `consensus_upside`, `analysts`, `recommendation`. Comparison only
 * `latest_quarter` (the last quarter in Screener's quarterly table) and `estimates` (FY1 / FY2 revenue, EBITDA
   and EPS of this run; for a lender net interest income, attributable profit, EPS and book value per share)
 * `files.excel`, `files.pdf`, `files.research_pack`, `files.history` (final only), `files.analyst_inputs_draft`
@@ -362,7 +447,7 @@ Read `output/<SYMBOL>_summary.json`:
 | 0 | Success | Share files, rating, target, return, flags and warnings |
 | 2 | Symbol not found | Ask for the correct NSE symbol |
 | 3 | Insurer, financial holding / investment company, or another non-lender in the financial layout (broker, exchange, asset manager). Banks and NBFCs are supported | Tell the user the company type is not covered; do not retry |
-| 4 | Screener data failed validation | Report the message; do not build numbers yourself |
+| 4 | Screener data failed validation, or the company cannot be valued by these methods (no method gives a positive value, e.g. a loss-making company: the message says which) | Report the message; do not build numbers yourself. For "cannot be valued", sourced analyst inputs that give a path to positive free cash flow are the only lever |
 | 5 | Network failure (after 3 attempts per request with back-off) | Retry later |
 | 6 | narrative.json / analyst_inputs.json invalid or missing | Fix the listed errors and run `--render` again |
 | 1 | Unexpected error | Report the traceback |
@@ -435,7 +520,7 @@ FY1 comes from the reported quarters (year to date + last year's remaining quart
 YTD growth); years 2-5 glide to long-run growth and margin anchors (company history and
 trimmed peer growth); a sourced revenue build replaces top-down growth. Capex is maintenance
 + growth at the 5-year sales-to-capital ratio. Bull / bear move growth, margin, capex, WACC,
-terminal growth and the multiples. Valuation: 3-stage FCFF DCF from the valuation date (5
+terminal growth and the multiples. Valuation: 3-stage FCFF DCF from the latest reported balance sheet, rolled to the valuation date (5
 explicit years, 5 fade years toward g / RONIC, value-driver terminal value) rolled forward 12
 months; P/E at current + 50% of the gap to the 5-year median on NTM EPS; EV/EBITDA at the
 Tukey-trimmed peer median; weights 50 / 25 / 25 (config), or a sourced sum-of-the-parts
@@ -444,7 +529,9 @@ ADD >= 5%, REDUCE >= -5%, else SELL. Credibility checks flag, among others, a te
 above 75% of EV, DCF vs multiples more than 2x apart, |upside| above 40%, negative FCFF, a bear
 case above the price, an FY1 below trailing revenue and a multi-segment company without a
 sum of the parts; answer every high flag. Banks and NBFCs use the lender model instead (section 3c): assets-based
-forecast, residual income / price to book / P/E. A second family of flags (category `company`) questions the company's
+forecast, residual income / price to book / P/E. A method whose value is not positive (negative DCF equity
+value, negative NTM EPS or EBITDA) is left out of the target and flagged (`METHOD_NOT_MEANINGFUL`, high for the
+DCF); with no usable method the run stops with exit 4 instead of a negative target. A second family of flags (category `company`) questions the company's
 earnings quality and governance: weak cash conversion, receivable days stretching, a falling promoter stake, profit
 resting on other income and, when you supply it, promoter pledge; they change no number. Market inputs live in `config/market.json`; update
 them when they go stale (`python scripts/refresh_market_inputs.py` shows the current 10-year G-sec yield against

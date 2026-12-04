@@ -186,8 +186,9 @@ def write_ppe(wb, ctx: Ctx):
       lambda i: f"={x('non_lease_dep', i)}*(1+{x('growth', i)})")
     d_sales = lambda i: f"={sales(i)}-{sales(i - 1)}"
     w("delta_sales", "Increase in revenue", both(d_sales), d_sales)
-    w("capex_growth", "Growth capex = max(0, increase in revenue) / sales-to-capital", None,
-      lambda i: f"=MAX(0,{x('delta_sales', i)})/{dy('sales_to_capital', i)}")
+    w("capex_growth", "Growth capex = max(0, increase in revenue - growth needing no capex x opening revenue) / "
+                      "sales-to-capital", None,
+      lambda i: f"=MAX(0,{x('delta_sales', i)}-{dy('non_capex_growth', i)}*{sales(i - 1)})/{dy('sales_to_capital', i)}")
     _section(ws, R["h_ratios"], "Ratios", ctx.palette, ctx.n_all)
     cpct = lambda i: f'=IF({sales(i)}>0,{x("capex", i)}/{sales(i)},"n/a")'
     w("capex_pct", "Capex % of revenue", cpct, cpct, fmt=F_PCT)

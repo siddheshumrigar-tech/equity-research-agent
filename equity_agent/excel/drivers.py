@@ -12,7 +12,7 @@ from openpyxl.worksheet.datavalidation import DataValidation
 
 from ..drivers import DRIVER_ORDER, GLIDE_KEYS, YEAR_DRIVERS
 from ..peers import EV_EBITDA_RANGE
-from ..valuation import SHARE_BAND, fy1_end_date, min_spread
+from ..valuation import SHARE_BAND, bridge_end_date, fy1_end_date, min_spread
 
 from .base import (BLACK, BLUE, BUILD_FILL, F_DATE, F_EPS, F_NUM, F_PCT, F_X, F_X1, GREY, LABEL_MAX, READONLY_INPUTS,
                    S_BS, S_DRV, S_IS, S_PPE, S_Q, S_RB, S_SCH, S_VAL, S_WC, YEAR_COL0, Ctx, _comment, _fill, _head_row,
@@ -122,6 +122,8 @@ def write_drivers(wb, ctx: Ctx):
                 if ov is not None and ov.kind == "build":  # base case of the Revenue Build + scenario offset
                     rb_row = {"sales_growth": "cons_growth", "ebitda_margin": "cons_margin"}[key]
                     f = f"={q(S_RB)}!{ctx.col(n + t)}{ctx.r(S_RB, rb_row)}+($F${r}-$C${r})"
+                    if ov.scenario is not None:  # the build follows the active scenario itself (price deck)
+                        f = f"={q(S_RB)}!{ctx.col(n + t)}{ctx.r(S_RB, rb_row)}"
                 elif ov is not None:
                     f = f"={ov.value}+($F${r}-$C${r})"
                 elif p is not None and t == 0:
@@ -142,7 +144,10 @@ def write_drivers(wb, ctx: Ctx):
                 c.number_format = fmt
                 if ov is not None and ov.kind == "build":
                     c.fill = _fill(BUILD_FILL)
-                    c.comment = Comment(f"{ov.source}: base case + scenario offset", "equity-research-agent")
+                    c.comment = Comment(f"{ov.source}: " + ("active scenario of the build (price deck moved)"
+                                                            if ov.scenario is not None
+                                                            else "base case + scenario offset"),
+                                        "equity-research-agent")
                 elif ov is not None:
                     mark_input(c, sourced=True, bold=True)
                     c.comment = _comment(f"Analyst input: {ov.value}\nSource: {ov.source}")
@@ -464,6 +469,7 @@ def _driver_inputs(ctx: Ctx) -> list:
     g_note = ("Analyst input: " + ai._terminal_src) if ai is not None and ai.terminal_growth is not None \
         else cfg.get("terminal_growth_source", "")
     ronic_ovr = ai.terminal_ronic if ai is not None and ai.terminal_ronic is not None else None
+    vd = date.fromisoformat(val.valuation_date)
     beta_note = val.beta_source + (f" (raw regression beta {val.beta_raw:.2f})" if val.beta_raw is not None else "")
     return [
         ("rf", "Risk-free rate (INR)", cfg["risk_free_rate"], F_PCT, cfg.get("risk_free_source", "")),
@@ -473,10 +479,10 @@ def _driver_inputs(ctx: Ctx) -> list:
         ("w_dcf", "Target weight: DCF", w.get("dcf", 0.5), '0%', "Renormalised over available methods"),
         ("w_pe", "Target weight: P/E vs own history", w.get("pe", 0.25), '0%', ""),
         ("w_ev", "Target weight: EV/EBITDA vs peers", w.get("ev_ebitda", 0.25), '0%', ""),
-        ("ntm_w", f"Share of {ctx.forecast.year_labels[0]} after the valuation date (NTM weight, DCF stub)",
+        ("ntm_w", f"Share of {ctx.forecast.year_labels[0]} after the valuation date (NTM weight)",
          lambda: (f"=MIN(1,IF({ctx.drv['vdate']}>={ctx.drv['fy1_end']},0,"
                   f"YEARFRAC({ctx.drv['vdate']},{ctx.drv['fy1_end']},3)))"), '0.0000',
-         "YEARFRAC(valuation date, FY1 end, actual/365); next-12-month weight and the share of FY1 FCFF in the DCF"),
+         "YEARFRAC(valuation date, FY1 end, actual/365); weight of FY1 in next-12-month EPS and EBITDA"),
         ("div_yield", "Dividend yield", val.dividend_yield, '0.00%', "Screener.in; used for roll-forward and total return"),
         ("roic_cap", "Cap on current ROIC", cfg.get("roic_cap", 1.0), '0%', "Limits reinvestment math for asset-light firms"),
         ("ronic_ovr", "Terminal RONIC override (blank = rule)", ronic_ovr, F_PCT,
@@ -520,4 +526,13 @@ def _driver_inputs(ctx: Ctx) -> list:
         ("peer_ev_hi", "Peer EV/EBITDA kept below (x)", EV_EBITDA_RANGE[1], F_X1, ""),
         ("stale_tol", "Snapshot check tolerance (₹ per share)", 0.01, '0.00',
          "Scenarios sheet: a live value further than this from its stored value is STALE"),
+        ("bs_date", f"Balance sheet of the equity bridge: {val.bridge_date} (date)", bridge_end_date(ctx.fin, vd),
+         F_DATE, "Latest balance sheet reported on or before the valuation date; the DCF cash flows start here"),
+        ("dcf_stub", f"Share of {ctx.forecast.year_labels[0]} after the bridge balance sheet (DCF stub)",
+         lambda: (f"=MIN(1,IF({ctx.drv['bs_date']}>={ctx.drv['fy1_end']},0,"
+                  f"YEARFRAC({ctx.drv['bs_date']},{ctx.drv['fy1_end']},3)))"), '0.0000',
+         "FY1 FCFF is counted from the balance-sheet date, so cash generated since then is in the value"),
+        ("bs_gap", "Years from the bridge balance sheet to the valuation date",
+         lambda: f"=MAX(0,({ctx.drv['vdate']}-{ctx.drv['bs_date']})/365)", '0.0000',
+         "The value at the balance-sheet date is rolled forward over this period at Ke - dividend yield"),
     ]

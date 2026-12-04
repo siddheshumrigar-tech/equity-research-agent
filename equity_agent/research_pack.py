@@ -177,6 +177,8 @@ def build_research_pack(res) -> dict:
             "reverse_dcf_growth": v.reverse_dcf_growth,
             "scenarios": {s: sv.__dict__ for s, sv in v.scenarios.items()},
         },
+        "monte_carlo": summ["valuation"].get("monte_carlo"),  # stored simulation of the target (None when switched off)
+        "consensus": summ["valuation"].get("consensus"),  # model vs street, comparison only (None when no consensus)
         "quarters": {"labels": f.quarter_labels, **f.quarters},
         "shareholding": {"labels": f.shareholding_labels, **f.shareholding},
         "peers": res.peers.to_dict() if res.peers else None,

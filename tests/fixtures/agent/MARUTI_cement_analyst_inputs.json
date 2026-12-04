@@ -1,0 +1,208 @@
+{
+ "symbol": "MARUTI",
+ "prepared_by": "Test fixture (sample data, not research)",
+ "as_of": "2026-11-16",
+ "revenue_build": {
+  "template": "cement",
+  "rationale": "SAMPLE volume / realisation build for tests on the Maruti fixture (not a cement company); not sourced research.",
+  "segments": [
+   {
+    "name": "Grey cement",
+    "kpis": {
+     "revenue_cr": {
+      "history": {
+       "FY24": 140170,
+       "FY25": 147525,
+       "FY26": 165000
+      },
+      "source": {
+       "type": "annual_report",
+       "title": "Sample data for tests (not research)",
+       "document": "AR FY26 segment note (sample)",
+       "date": "2026-11-01"
+      }
+     },
+     "volume_mt": {
+      "history": {
+       "FY24": 262.0,
+       "FY25": 281.0,
+       "FY26": 300.0
+      },
+      "forecast": {
+       "FY27": 318.0,
+       "FY28": 336.0,
+       "FY29": 354.0,
+       "FY30": 372.0,
+       "FY31": 390.0
+      },
+      "source": {
+       "type": "investor_presentation",
+       "title": "Sample data for tests (not research)",
+       "document": "Q2 FY27 presentation (sample)",
+       "date": "2026-11-01"
+      }
+     },
+     "realisation_per_tonne": {
+      "history": {
+       "FY24": 5350,
+       "FY25": 5250,
+       "FY26": 5500
+      },
+      "forecast": {
+       "FY27": 5580,
+       "FY28": 5690,
+       "FY29": 5800,
+       "FY30": 5920,
+       "FY31": 6040
+      },
+      "source": {
+       "type": "investor_presentation",
+       "title": "Sample data for tests (not research)",
+       "document": "Q2 FY27 presentation (sample)",
+       "date": "2026-11-01"
+      }
+     }
+    }
+   },
+   {
+    "name": "White cement and putty",
+    "kpis": {
+     "revenue_cr": {
+      "history": {
+       "FY24": 9976,
+       "FY25": 10856,
+       "FY26": 12000
+      },
+      "source": {
+       "type": "annual_report",
+       "title": "Sample data for tests (not research)",
+       "document": "AR FY26 segment note (sample)",
+       "date": "2026-11-01"
+      }
+     },
+     "volume_mt": {
+      "history": {
+       "FY24": 8.6,
+       "FY25": 9.2,
+       "FY26": 10.0
+      },
+      "forecast": {
+       "FY27": 10.7,
+       "FY28": 11.4,
+       "FY29": 12.1,
+       "FY30": 12.8,
+       "FY31": 13.5
+      },
+      "source": {
+       "type": "investor_presentation",
+       "title": "Sample data for tests (not research)",
+       "document": "Q2 FY27 presentation (sample)",
+       "date": "2026-11-01"
+      }
+     },
+     "realisation_per_tonne": {
+      "history": {
+       "FY24": 11600,
+       "FY25": 11800,
+       "FY26": 12000
+      },
+      "forecast": {
+       "FY27": 12240,
+       "FY28": 12480,
+       "FY29": 12730,
+       "FY30": 12990,
+       "FY31": 13250
+      },
+      "source": {
+       "type": "investor_presentation",
+       "title": "Sample data for tests (not research)",
+       "document": "Q2 FY27 presentation (sample)",
+       "date": "2026-11-01"
+      }
+     }
+    }
+   },
+   {
+    "name": "Ready-mix concrete and other",
+    "kind": "other",
+    "kpis": {
+     "revenue_cr": {
+      "history": {
+       "FY24": 4095,
+       "FY25": 4545,
+       "FY26": 5000
+      },
+      "source": {
+       "type": "annual_report",
+       "title": "Sample data for tests (not research)",
+       "document": "AR FY26 segment note (sample)",
+       "date": "2026-11-01"
+      }
+     },
+     "revenue_growth": {
+      "history": {
+       "FY24": 0.1,
+       "FY25": 0.11,
+       "FY26": 0.1
+      },
+      "forecast": {
+       "FY27": 0.09,
+       "FY28": 0.09,
+       "FY29": 0.08,
+       "FY30": 0.08,
+       "FY31": 0.08
+      },
+      "source": {
+       "type": "concall",
+       "title": "Sample data for tests (not research)",
+       "document": "Q2 FY27 call (sample)",
+       "date": "2026-11-01"
+      }
+     }
+    }
+   }
+  ],
+  "company_kpis": {
+   "capacity_mt": {
+    "history": {
+     "FY24": 340.0,
+     "FY25": 362.0,
+     "FY26": 380.0
+    },
+    "forecast": {
+     "FY27": 398.0,
+     "FY28": 416.0,
+     "FY29": 434.0,
+     "FY30": 452.0,
+     "FY31": 470.0
+    },
+    "source": {
+     "type": "investor_presentation",
+     "title": "Sample data for tests (not research)",
+     "document": "Q2 FY27 presentation (sample)",
+     "date": "2026-11-01"
+    }
+   },
+   "ebitda_per_tonne": {
+    "history": {
+     "FY24": 640,
+     "FY25": 650,
+     "FY26": 690
+    },
+    "forecast": {
+     "FY27": 540,
+     "FY28": 600,
+     "FY29": 660,
+     "FY30": 730,
+     "FY31": 800
+    },
+    "source": {
+     "type": "concall",
+     "title": "Sample data for tests (not research)",
+     "document": "Q2 FY27 call (sample)",
+     "date": "2026-11-01"
+    }
+   }
+  }
+ }
+}
