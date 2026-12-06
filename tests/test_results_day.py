@@ -85,7 +85,7 @@ def test_new_quarter_reruns_and_writes_the_what_changed_note(refreshed):
     assert note["flags"]["cleared"]["model"] == ["EXTREME_UPSIDE"] and note["flags"]["new"] == {"model": [], "company": []}
 
 
-def test_guidance_is_scored_once_the_new_quarter_is_loaded(refreshed):
+def test_guidance_is_scored_once_the_new_quarter_is_loaded(refreshed, res_tcs):
     before = {e["id"]: e for e in refreshed["first"]["guidance_scoring"]["entries"]}
     after = {e["id"]: e for e in refreshed["second"]["guidance_scoring"]["entries"]}
     assert before["q2rev"]["status"] == "not_scored" and "not reported yet" in before["q2rev"]["reason"]
@@ -94,7 +94,7 @@ def test_guidance_is_scored_once_the_new_quarter_is_loaded(refreshed):
     note = json.loads((refreshed["out"] / "TCS_what_changed.json").read_text(encoding="utf-8"))
     assert [e["id"] for e in note["guidance_scored"]] == ["q2rev"]
     # guidance never moves the model: the same data without the guidance file gives the same target
-    assert refreshed["second"]["valuation"]["target_price"] == pytest.approx(3441.53, abs=0.01)
+    assert refreshed["second"]["valuation"]["target_price"] == pytest.approx(res_tcs.valuation.target_price, abs=0.01)
 
 
 def test_note_is_readable(refreshed):
