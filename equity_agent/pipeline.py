@@ -60,6 +60,7 @@ class RunResult:
     history_path: Optional[str] = None
     documents: List[dict] = field(default_factory=list)  # primary-source links from the Screener page
     segment_history: object = None  # filings.SegmentHistory from the filings supplied for the company, or None
+    pledge_filings: List[dict] = field(default_factory=list)  # parsed shareholding-pattern XBRL filings
     filing_notes: List[str] = field(default_factory=list)
     draft_inputs: Optional[dict] = None  # draft_inputs.build_draft: never read back by the engine
     draft_path: Optional[str] = None
@@ -105,7 +106,7 @@ def analyse(symbol: str, cache_dir: str | Path = "cache", offline: bool = False,
 
     store = (FilingStore(filings_dir, fin.symbol) if filings_dir is not None
              else FilingStore.in_cache(client.cache_dir, fin.symbol))
-    filings, filing_notes = store.load()
+    filings, pledge_filings, filing_notes = store.load_all()
     seg_hist = segment_history(filings, consolidated=fin.consolidated) if filings else None
     fin.segments_detected = detect_multi_segment(
         seg_hist, float(cfg.get("multi_segment", {}).get("min_segment_share", 0.10)))
@@ -163,11 +164,14 @@ def analyse(symbol: str, cache_dir: str | Path = "cache", offline: bool = False,
     from .draft_inputs import build_draft
 
     has_build = bool(analyst is not None and analyst.revenue_build)
-    draft = None if has_build else build_draft(fin, seg_hist, rb.detected, labels)
+    has_pledge = bool(analyst is not None and analyst.promoter_pledge)
+    draft = build_draft(fin, None if has_build else seg_hist, rb.detected, labels,
+                        pledge_filings=None if has_pledge else pledge_filings)
     return RunResult(fin=fin, drivers=drivers, forecast=forecast, valuation=val, palette=palette, market=md, cfg=cfg,
                      peers=peers, technicals=tech, snapshot=snap, flags=flags, analyst=analyst, warnings=warnings,
                      documents=list(getattr(raw, "documents", []) or []), segment_history=seg_hist,
-                     filing_notes=filing_notes, draft_inputs=draft, monte_carlo=mc, consensus=cons)
+                     pledge_filings=list(pledge_filings), filing_notes=filing_notes, draft_inputs=draft,
+                     monte_carlo=mc, consensus=cons)
 
 
 def write_outputs(res: RunResult, output_dir: str | Path = "output", make_pdf: bool = True) -> RunResult:

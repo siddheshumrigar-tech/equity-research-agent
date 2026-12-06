@@ -102,6 +102,23 @@ def _segments_reported(res) -> dict:
     return block
 
 
+def _pledge_filings(res) -> dict:
+    """Shareholding-pattern XBRL filings supplied for the company, and the latest promoter pledge figure."""
+    from .filings import latest_pledge
+
+    items = [dict(p) for p in (getattr(res, "pledge_filings", None) or [])]
+    items.sort(key=lambda p: (str(p.get("as_of") or ""), str(p.get("file") or "")))
+    return {
+        "available": bool(items),
+        "count": len(items),
+        "latest": latest_pledge(items),
+        "filings": items,
+        "how_to_add": (f"Shareholding-pattern XBRL (.xml) files supplied via --fetch-filing <url_or_path> "
+                       f"into cache/{res.fin.symbol}/filings/ pre-fill promoter_pledge in "
+                       f"{res.fin.symbol}_analyst_inputs.draft.json."),
+    }
+
+
 def _draft(res) -> dict:
     from .draft_inputs import draft_filename
 
@@ -110,10 +127,18 @@ def _draft(res) -> dict:
         why = ("analyst inputs with a revenue build are already supplied" if res.analyst is not None
                and res.analyst.revenue_build else "no sourced segment history (see segments_reported.how_to_add)")
         return {"file": None, "written": False, "reason": f"No draft written: {why}."}
+    has_rb = "revenue_build" in res.draft_inputs
+    has_pp = "promoter_pledge" in res.draft_inputs
+    if has_rb and has_pp:
+        what = ("a revenue build with segment revenue history and promoter_pledge copied from the filings "
+                "and every forecast empty")
+    elif has_rb:
+        what = "a revenue build with segment revenue history copied from the filings and every forecast empty"
+    else:
+        what = "promoter_pledge copied from the shareholding-pattern filing(s)"
     return {"file": name, "written": True,
             "status": res.draft_inputs["_draft"]["status"],
-            "how_to_use": f"{name} holds a revenue build with segment revenue history copied from the filings "
-                          "and every forecast empty. Complete it, delete 'draft' and '_draft', and save it as "
+            "how_to_use": f"{name} holds {what}. Complete it, delete 'draft' and '_draft', and save it as "
                           f"{res.fin.symbol}_analyst_inputs.json. The engine never reads the draft file.",
             "todo": res.draft_inputs["_draft"]["todo"],
             "content": res.draft_inputs}
@@ -212,6 +237,7 @@ def build_research_pack(res) -> dict:
         "revenue_build": _revenue_build(res),
         "documents": research_pack_block(res.documents),
         "segments_reported": _segments_reported(res),
+        "pledge_filings": _pledge_filings(res),
         "analyst_inputs_draft": _draft(res),
     }
     return _round(pack)

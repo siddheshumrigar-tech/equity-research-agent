@@ -118,10 +118,11 @@ def build_parser() -> argparse.ArgumentParser:
                          "<SYMBOL>_analyst_inputs.json (optional) from the output folder")
     ap.add_argument("--narrative", help="Path to narrative.json (default: <output-dir>/<SYMBOL>_narrative.json)")
     ap.add_argument("--analyst-inputs", help="Path to analyst_inputs.json (default: <output-dir>/<SYMBOL>_analyst_inputs.json)")
-    ap.add_argument("--fetch-filing", action="append", default=[], metavar="URL_OR_FILE",
-                    help="Add a results filing (XBRL .xml) to <cache-dir>/<SYMBOL>/filings/: an https URL on the "
-                         "exchange archive hosts is downloaded, a local file is copied. Repeatable. Its segment "
-                         "table pre-fills <SYMBOL>_analyst_inputs.draft.json; it does not change the model")
+    ap.add_argument("--fetch-filing", action="append", default=[], metavar="URL_OR_PATH",
+                    help="Add results or shareholding-pattern XBRL (.xml) filing(s) to <cache-dir>/<SYMBOL>/filings/: "
+                         "an https URL on the exchange archive hosts is downloaded, a local .xml file or directory of "
+                         ".xml files is copied. Repeatable. Pre-fills <SYMBOL>_analyst_inputs.draft.json; never "
+                         "changes the model")
     ap.add_argument("--refresh-if-new-results", action="store_true",
                     help="Results-day refresh: re-run (with fresh data) only when Screener shows a newer quarter "
                          "than the last result for the ticker, and write <SYMBOL>_what_changed.json / .md. "
@@ -167,15 +168,18 @@ def _run_single(args) -> int:
     try:
         if args.fetch_filing:
             from .errors import NetworkError
-            from .filings import FilingStore
+            from .filings import FilingStore, ResultsFiling
 
             store = FilingStore.in_cache(args.cache_dir, symbol)
             for item in args.fetch_filing:
                 if args.offline and str(item).lower().startswith("http"):
                     raise NetworkError(f"--offline: {item} not downloaded; pass a local file instead.")
-                filing = store.add(item)
-                print(f"Filing added: {filing.file} ({'consolidated' if filing.consolidated else 'standalone'}, "
-                      f"{len(filing.periods)} period(s))", file=sys.stderr)
+                for filing in store.add_many(item):
+                    if isinstance(filing, ResultsFiling):
+                        detail = f"{'consolidated' if filing.consolidated else 'standalone'}, {len(filing.periods)} period(s)"
+                    else:
+                        detail = f"shareholding pattern as of {filing.get('as_of')}"
+                    print(f"Filing added: {filing.file} ({detail})", file=sys.stderr)
                 if str(item).lower().startswith("http") and item != args.fetch_filing[-1]:
                     import time
 
