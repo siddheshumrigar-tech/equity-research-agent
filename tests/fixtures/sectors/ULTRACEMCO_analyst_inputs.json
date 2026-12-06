@@ -1,0 +1,208 @@
+{
+  "symbol": "ULTRACEMCO",
+  "prepared_by": "Sector Fixture Modeller (Step 7 real NSE cement fixture)",
+  "as_of": "2026-12-06",
+  "revenue_build": {
+    "template": "cement",
+    "rationale": "Consolidated grey cement and white cement/putty volumes (MnT) and net realisations (Rs/t) plus RMC & construction chemicals from UltraTech FY26 Annual Report and investor presentations; capacity roadmap reflects announced 212.7 MTPA FY27 and 242.5 MTPA FY28 grey cement expansion plus 3.5 MTPA white cement.",
+    "segments": [
+      {
+        "name": "Grey cement",
+        "kpis": {
+          "revenue_cr": {
+            "history": {
+              "FY24": 63434.3,
+              "FY25": 67169.1,
+              "FY26": 78823.7
+            },
+            "source": {
+              "type": "annual_report",
+              "title": "UltraTech Cement Integrated Annual Report FY26",
+              "url": "https://www.bseindia.com/xml-data/corpfiling/AttachHis/1551898a-ebd8-40be-960b-1b16f0a1af60.pdf",
+              "date": "2026-07-20"
+            }
+          },
+          "volume_mt": {
+            "history": {
+              "FY24": 116.5,
+              "FY25": 133.14,
+              "FY26": 151.09
+            },
+            "forecast": {
+              "FY27": 173.5,
+              "FY28": 192.0,
+              "FY29": 209.0,
+              "FY30": 225.0,
+              "FY31": 240.0
+            },
+            "source": {
+              "type": "investor_presentation",
+              "title": "UltraTech Cement Q2 FY27 Investor Presentation",
+              "url": "https://www.bseindia.com/stockinfo/AnnPdfOpen.aspx?Pname=abada049-22e4-4ac0-8c18-1ff1787555a7.pdf",
+              "date": "2026-10-21"
+            }
+          },
+          "realisation_per_tonne": {
+            "history": {
+              "FY24": 5445,
+              "FY25": 5045,
+              "FY26": 5217
+            },
+            "forecast": {
+              "FY27": 5310,
+              "FY28": 5420,
+              "FY29": 5530,
+              "FY30": 5640,
+              "FY31": 5750
+            },
+            "source": {
+              "type": "investor_presentation",
+              "title": "UltraTech Cement Q2 FY27 Investor Presentation",
+              "url": "https://www.bseindia.com/stockinfo/AnnPdfOpen.aspx?Pname=abada049-22e4-4ac0-8c18-1ff1787555a7.pdf",
+              "date": "2026-10-21"
+            }
+          }
+        }
+      },
+      {
+        "name": "White cement and putty",
+        "kpis": {
+          "revenue_cr": {
+            "history": {
+              "FY24": 2550.0,
+              "FY25": 2784.2,
+              "FY26": 3257.2
+            },
+            "source": {
+              "type": "annual_report",
+              "title": "UltraTech Cement Integrated Annual Report FY26",
+              "url": "https://www.bseindia.com/xml-data/corpfiling/AttachHis/1551898a-ebd8-40be-960b-1b16f0a1af60.pdf",
+              "date": "2026-07-20"
+            }
+          },
+          "volume_mt": {
+            "history": {
+              "FY24": 2.5,
+              "FY25": 2.69,
+              "FY26": 3.17
+            },
+            "forecast": {
+              "FY27": 3.45,
+              "FY28": 3.7,
+              "FY29": 3.95,
+              "FY30": 4.2,
+              "FY31": 4.45
+            },
+            "source": {
+              "type": "investor_presentation",
+              "title": "UltraTech Cement Q2 FY27 Investor Presentation",
+              "url": "https://www.bseindia.com/stockinfo/AnnPdfOpen.aspx?Pname=abada049-22e4-4ac0-8c18-1ff1787555a7.pdf",
+              "date": "2026-10-21"
+            }
+          },
+          "realisation_per_tonne": {
+            "history": {
+              "FY24": 10200,
+              "FY25": 10350,
+              "FY26": 10275
+            },
+            "forecast": {
+              "FY27": 10450,
+              "FY28": 10650,
+              "FY29": 10850,
+              "FY30": 11050,
+              "FY31": 11250
+            },
+            "source": {
+              "type": "investor_presentation",
+              "title": "UltraTech Cement Q2 FY27 Investor Presentation",
+              "url": "https://www.bseindia.com/stockinfo/AnnPdfOpen.aspx?Pname=abada049-22e4-4ac0-8c18-1ff1787555a7.pdf",
+              "date": "2026-10-21"
+            }
+          }
+        }
+      },
+      {
+        "name": "Ready-mix concrete and construction chemicals",
+        "kind": "other",
+        "kpis": {
+          "revenue_cr": {
+            "history": {
+              "FY24": 3825.7,
+              "FY25": 4982.7,
+              "FY26": 5303.1
+            },
+            "source": {
+              "type": "annual_report",
+              "title": "UltraTech Cement Integrated Annual Report FY26",
+              "url": "https://www.bseindia.com/xml-data/corpfiling/AttachHis/1551898a-ebd8-40be-960b-1b16f0a1af60.pdf",
+              "date": "2026-07-20"
+            }
+          },
+          "revenue_growth": {
+            "history": {
+              "FY24": 0.22,
+              "FY25": 0.302,
+              "FY26": 0.064
+            },
+            "forecast": {
+              "FY27": 0.18,
+              "FY28": 0.16,
+              "FY29": 0.14,
+              "FY30": 0.12,
+              "FY31": 0.11
+            },
+            "source": {
+              "type": "concall",
+              "title": "UltraTech Cement Q2 FY27 Earnings Call Transcript",
+              "url": "https://www.bseindia.com/stockinfo/AnnPdfOpen.aspx?Pname=3892cb51-dbcd-43ad-955f-fe9fafe54003.pdf",
+              "date": "2026-10-24"
+            }
+          }
+        }
+      }
+    ],
+    "company_kpis": {
+      "capacity_mt": {
+        "history": {
+          "FY24": 149.7,
+          "FY25": 192.3,
+          "FY26": 200.3
+        },
+        "forecast": {
+          "FY27": 216.2,
+          "FY28": 246.0,
+          "FY29": 260.0,
+          "FY30": 274.0,
+          "FY31": 288.0
+        },
+        "source": {
+          "type": "investor_presentation",
+          "title": "UltraTech Cement Q2 FY27 Investor Presentation",
+          "url": "https://www.bseindia.com/stockinfo/AnnPdfOpen.aspx?Pname=abada049-22e4-4ac0-8c18-1ff1787555a7.pdf",
+          "date": "2026-10-21"
+        }
+      },
+      "ebitda_per_tonne": {
+        "history": {
+          "FY24": 1091,
+          "FY25": 924,
+          "FY26": 1102
+        },
+        "forecast": {
+          "FY27": 1065,
+          "FY28": 1105,
+          "FY29": 1150,
+          "FY30": 1190,
+          "FY31": 1235
+        },
+        "source": {
+          "type": "concall",
+          "title": "UltraTech Cement Q2 FY27 Earnings Call Transcript",
+          "url": "https://www.bseindia.com/stockinfo/AnnPdfOpen.aspx?Pname=3892cb51-dbcd-43ad-955f-fe9fafe54003.pdf",
+          "date": "2026-10-24"
+        }
+      }
+    }
+  }
+}
