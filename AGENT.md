@@ -322,6 +322,19 @@ work as usual; for a lender only `net_profit` and `tax_rate` guidance is scored.
   `standalone` basis and its history years are checked against the standalone view's kept years (pre-window
   Screener years outside the trailing 5-year window that fail accounting identities, such as SBIN standalone
   FY17-FY18, are dropped automatically with a warning).
+* `consensus` (optional, comparison only — never changes the base forecast, target or rating): Yahoo Finance
+  analyst consensus (`targetMeanPrice`, `numberOfAnalystOpinions`, current/next fiscal year EPS matched on
+  year-ago EPS) is read automatically from `market.consensus` when present. To supply or override street targets
+  and lender estimates (`net_interest_income`, `profit_attributable`, `eps`), add a sourced `consensus` block in
+  `<SYMBOL>_analyst_inputs.json` using either flat keys (`target_price`, `target_low`, `target_high`,
+  `analyst_count`, `rating`, `as_of`, `fy1_nii_cr`, `fy2_nii_cr`, `fy1_net_profit_cr`, `fy2_net_profit_cr`,
+  `fy1_eps`, `fy2_eps`, `source`) or `estimates: {"FY27": {"nii_cr", "net_profit_cr", "eps"}}`. Each sourced
+  figure overrides market data row by row.
+* **Monte Carlo (`--monte-carlo` / `EQUITY_AGENT_MONTE_CARLO=1`).** Off by default; when enabled, runs 2,000
+  seeded draws around the base lender forecast (`asset_growth`, `nii_ratio`, `other_income_ratio`,
+  `expense_ratio` calibrated from historical SD clamped to `bank.monte_carlo.sd_bounds`, plus `cost_of_equity`),
+  discarding non-positive targets (`valid_trials`) and writing the stored `Monte Carlo` sheet, PDF exhibit, and
+  `monte_carlo` block in `summary.json` and `research_pack.json` without changing the target or rating.
 
 **Flags** (answer every high one in `flag_responses`; thresholds in `config/market.json` under `bank`):
 
@@ -331,6 +344,7 @@ work as usual; for a lender only `net_profit` and `tax_rate` guidance is scored.
 | `METHOD_NOT_MEANINGFUL` | model | high (`residual_income`) / medium (`pb`, `pe`) | A valuation leg is not positive and is excluded from the blend (when no leg is positive or the target <= 0, the run stops with exit 4) |
 | `EXTREME_UPSIDE`, `BEAR_ABOVE_PRICE`, `SCENARIO_ORDER` | model | high | As for other companies |
 | `BANK_GROUP_NO_SOTP` | model | high | A bank group valued on consolidated figures; supply `bank_group` or explain |
+| `CONSENSUS_GAP` | model | medium / high | Model target is >= 20% from street consensus (medium), or >= 35% with >= 5 analysts (high); explain what the model assumes vs the street |
 | `FORECAST_LEVERAGE` | model | medium; high above the absolute ceiling | The forecast needs more leverage than the bound; the message states the net-worth shortfall |
 | `LENDER_CORE_FORECAST` | model | medium | No bank build: provisions are inside the expense ratio, which understates a credit shock |
 | `ANCHOR_VS_RECENT` | model | medium / high | Individual anchor ratios (`nii_ratio`, `other_income_ratio`, `expense_ratio`) or combined pre-tax ROA diverge from the last 3 years |
