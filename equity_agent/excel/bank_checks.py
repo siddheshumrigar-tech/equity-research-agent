@@ -114,6 +114,13 @@ def write_bank_checks(wb, ctx: BankCtx):
     ws.cell(r, 1, "Sensitivity snapshot (valid for the build scenario)")
     _put(ws, r, 4, f"={q(S_SCEN)}!$C${scen['sens_status']}", None, bold=True)
     ws.cell(r, 5, "Scenarios sheet; switching Drivers!C4 makes it stale by design").font = Font(size=9, color=GREY)
+    if ctx.monte_carlo is not None and "mc_status" in ctx.refs:
+        r += 1
+        R["mc"] = r
+        ws.cell(r, 1, "Monte Carlo snapshot (valid for the build scenario and price)")
+        _put(ws, r, 4, f"={ctx.refs['mc_status']}", None, bold=True)
+        ws.cell(r, 5, "Monte Carlo sheet; changing an input or Drivers!C4 makes it stale by design").font = \
+            Font(size=9, color=GREY)
     r += 2
     write_flag_blocks(ws, ctx, r, R, "Returns, asset quality and governance of the lender (ROE below the cost of "
                                      "equity at a premium to book, gross NPA rising, promoter stake, promoter pledge "

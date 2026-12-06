@@ -322,7 +322,8 @@ def core_paths(fin: BankFinancials, drivers: BankDrivers, fc: BankForecast, grou
 def compute_bank_valuation(fin: BankFinancials, drivers: BankDrivers, forecast: BankForecast,
                            md: Optional[MarketData], cfg: Optional[dict] = None, peers=None, group=None,
                            terminal_growth: Optional[float] = None, valuation_date: Optional[date] = None,
-                           compute_extras: bool = True) -> BankValuation:
+                           compute_extras: bool = True, ke_offset: Optional[float] = None,
+                           hold_base_multiples: bool = False, _cached_bands=None) -> BankValuation:
     cfg = with_defaults(cfg)
     bk = cfg["bank"]
     warnings: List[str] = []
@@ -348,44 +349,55 @@ def compute_bank_valuation(fin: BankFinancials, drivers: BankDrivers, forecast: 
 
     # ---- multiples (the same bands in every scenario) ---------------------- #
     pbc = bk["pb"]
-    b_date = book_date(fin, vdate)
-    book_now = current_book(fin, vdate)
-    pb_hist = historical_pb(fin, md, int(pbc["history_years"]))
-    pb_cur = fin.market_cap / book_now if book_now > 0 else None
-    pb_raw = pe_band(pb_hist, pb_cur, float(pbc["reversion"]), float(pbc["outlier_multiple"]))
-    pb_b = pb_raw
-    rel = cfg["relative"]
-    pe_notes: List[str] = []
-    pe_hist = historical_pe(fin, md, max_years=int(rel["pe_history_years"]), notes=pe_notes)
-    warnings += pe_notes
-    pe_cur, pe_cur_src = current_pe(fin)
-    pe_b = pe_band(pe_hist, pe_cur, float(rel["pe_reversion"]), float(rel["pe_outlier_multiple"]))
-    subs_ps, group_detail = 0.0, None
-    if group is not None:
-        subs_ps = group.value_cr / shares
-        sigma = group.value_cr / fin.market_cap  # share of today's market value that is the subsidiaries
-        book_fy0, profit_fy0 = fin.lines["total_equity"][-1], fin.lines["profit_for_pe"][-1]
-        ta = fin.lines["total_assets"]
-        div_at = group.dividends_cr * (1 - drivers.value("tax_rate", "base", 0))
-        ok = sigma < 1 and book_fy0 > group.cost_cr and profit_fy0 > div_at
-        pb_factor = (1 - sigma) * book_fy0 / (book_fy0 - group.cost_cr) if ok else None
-        pe_factor = (1 - sigma) * profit_fy0 / (profit_fy0 - div_at) if ok else None
-        if not ok:
-            warnings.append("Sum of the parts: the subsidiaries' value is not below the market value, or their cost "
-                            "/ dividends exceed standalone book / profit; the P/B and P/E legs are left out.")
-            pb_b = pe_band({}, None)
-            pe_b = pe_band({}, None)
-        else:
-            pb_b, pe_b = scale_band(pb_b, pb_factor), scale_band(pe_b, pe_factor)
-        group_detail = {**group.to_dict(), "subsidiaries_value_per_share": subs_ps,
-                        "share_of_market_value": sigma, "pb_multiple_factor": pb_factor,
-                        "pe_multiple_factor": pe_factor,
-                        "dividend_share_of_average_assets": group.dividends_cr / ((ta[-1] + ta[-2]) / 2)}
-    pb_mults = {"base": pb_b.base, "bull": pb_b.bull, "bear": pb_b.bear}
-    pe_mults = {"base": pe_b.base, "bull": pe_b.bull, "bear": pe_b.bear}
+    if _cached_bands is not None:
+        b_date, book_now, pb_hist, pb_raw, pb_b, pe_hist, pe_cur_src, pe_b, subs_ps, group_detail = _cached_bands
+    else:
+        b_date = book_date(fin, vdate)
+        book_now = current_book(fin, vdate)
+        pb_hist = historical_pb(fin, md, int(pbc["history_years"]))
+        pb_cur = fin.market_cap / book_now if book_now > 0 else None
+        pb_raw = pe_band(pb_hist, pb_cur, float(pbc["reversion"]), float(pbc["outlier_multiple"]))
+        pb_b = pb_raw
+        rel = cfg["relative"]
+        pe_notes: List[str] = []
+        pe_hist = historical_pe(fin, md, max_years=int(rel["pe_history_years"]), notes=pe_notes)
+        warnings += pe_notes
+        pe_cur, pe_cur_src = current_pe(fin)
+        pe_b = pe_band(pe_hist, pe_cur, float(rel["pe_reversion"]), float(rel["pe_outlier_multiple"]))
+        subs_ps, group_detail = 0.0, None
+        if group is not None:
+            subs_ps = group.value_cr / shares
+            sigma = group.value_cr / fin.market_cap  # share of today's market value that is the subsidiaries
+            book_fy0, profit_fy0 = fin.lines["total_equity"][-1], fin.lines["profit_for_pe"][-1]
+            ta = fin.lines["total_assets"]
+            div_at = group.dividends_cr * (1 - drivers.value("tax_rate", "base", 0))
+            ok = sigma < 1 and book_fy0 > group.cost_cr and profit_fy0 > div_at
+            pb_factor = (1 - sigma) * book_fy0 / (book_fy0 - group.cost_cr) if ok else None
+            pe_factor = (1 - sigma) * profit_fy0 / (profit_fy0 - div_at) if ok else None
+            if not ok:
+                warnings.append("Sum of the parts: the subsidiaries' value is not below the market value, or their "
+                                "cost / dividends exceed standalone book / profit; the P/B and P/E legs are left out.")
+                pb_b = pe_band({}, None)
+                pe_b = pe_band({}, None)
+            else:
+                pb_b, pe_b = scale_band(pb_b, pb_factor), scale_band(pe_b, pe_factor)
+            group_detail = {**group.to_dict(), "subsidiaries_value_per_share": subs_ps,
+                            "share_of_market_value": sigma, "pb_multiple_factor": pb_factor,
+                            "pe_multiple_factor": pe_factor,
+                            "dividend_share_of_average_assets": group.dividends_cr / ((ta[-1] + ta[-2]) / 2)}
+    if hold_base_multiples:
+        pb_mults = {"base": pb_b.base, "bull": pb_b.base, "bear": pb_b.base}
+        pe_mults = {"base": pe_b.base, "bull": pe_b.base, "bear": pe_b.base}
+    else:
+        pb_mults = {"base": pb_b.base, "bull": pb_b.bull, "bear": pb_b.bear}
+        pe_mults = {"base": pe_b.base, "bull": pe_b.bull, "bear": pe_b.bear}
 
     def legs(fc: BankForecast, s: str):
-        ke_s, g_s = scenario_ke(ke_base, g, s, cfg)
+        if ke_offset is not None and s == scen:
+            ke_s = max(min_spread(cfg) + 0.005, ke_base + ke_offset)
+            g_s = min(g, ke_s - min_spread(cfg))
+        else:
+            ke_s, g_s = scenario_ke(ke_base, g, s, cfg)
         book, profit, removed = core_paths(fin, drivers, fc, group)
         n = len(profit)
         share = drivers.value("excess_return_share", s)

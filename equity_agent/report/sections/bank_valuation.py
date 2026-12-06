@@ -242,6 +242,51 @@ def scenarios(r: R) -> list:
                       "Model; scenario rules in config/market.json (bank.scenarios)")]
 
 
+def lender_monte_carlo_block(r: R) -> list:
+    mc = getattr(r.res, "monte_carlo", None)
+    if mc is None:
+        return []
+    w, h = HALF_W, 150
+    marks = [("P10", mc.p10), ("P25", mc.p25), ("P75", mc.p75), ("P90", mc.p90)]
+    p = r.charts.histogram("monte_carlo", mc.hist_edges, mc.hist_counts, mc.price, mc.base_target, marks, w, h)
+    rows = [[r.P("12-month target", "thl"), r.P(f"{RS} / share", "th")]]
+    stats = [
+        ("Base case (the target)", mc.base_target),
+        ("Mean of the draws", mc.mean),
+        ("Median (P50)", mc.median),
+        ("10th percentile (P10)", mc.p10),
+        ("25th percentile (P25)", mc.p25),
+        ("75th percentile (P75)", mc.p75),
+        ("90th percentile (P90)", mc.p90),
+    ]
+    for lab, x in stats:
+        rows.append([r.P(lab, "tdl"), r.P(fmt_num(x), "tdb" if lab.startswith("Base") else "td")])
+    rows.append([r.P("Probability", "thl"), r.P("", "th")])
+    rows.append([r.P(f"Target above the share price ({RS}{mc.price:,.0f})", "tdl"),
+                 r.P(fmt_pct(mc.prob_above_price, 0), "tdb")])
+    for lab, prob in mc.prob_rating.items():
+        rows.append([r.P(f"Rating band {lab}" if lab.isupper() and " " not in lab else lab.capitalize(), "tdl"),
+                     r.P(fmt_pct(prob, 0), "td")])
+    t = data_table(r.theme, rows, [w * 0.68, w * 0.32])
+    left = r.ex.make(
+        f"Monte Carlo: distribution of the 12-month target ({mc.draws:,} draws)",
+        r.img(p, w, h),
+        "Model simulation (stored result). Dashed line: share price; solid line: base-case target; "
+        "dotted lines: 10th, 25th, 75th and 90th percentile",
+        width=w,
+    )
+    right = r.ex.make(
+        "Monte Carlo: target percentiles and rating probabilities",
+        t,
+        f"Model simulation, seed {mc.seed} ({mc.valid_trials:,} of {mc.draws:,} draws valued). Asset growth, "
+        "net interest income / average assets, other income / average assets, expense ratio and cost of equity "
+        "sampled around the base case; price-to-book and P/E multiples held at the base case. Not part of the "
+        "target or the rating",
+        width=w,
+    )
+    return [pair(left, right)]
+
+
 def _peer_check(r: R, width: float):
     pc = r.res.valuation.peer_check
     if not pc:
@@ -395,6 +440,7 @@ def valuation(r: R, num: int) -> list:
     if p:
         out.append(r.ex.make(f"Valuation football field ({RS} per share)", r.img(p, CONTENT_W, 40 + 24 * len(rows))))
     out += scenarios(r)
+    out += lender_monte_carlo_block(r)
     out += estimate_changes(r)
     out += flags_block(r)
     return out
