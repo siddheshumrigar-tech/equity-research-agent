@@ -31,12 +31,14 @@ from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
 from .config import ServerConfig
-from .security import (DEFAULT_TOKEN_ID, TOKEN_ID_RE, RateLimiter, SecurityError, check_filing_urls, confine,
-                       normalise_ticker, normalise_token_id, token_workspace)
+from .security import (DEFAULT_TOKEN_ID, TOKEN_ID_RE, RateLimiter, SecurityError, check_batch_tickers,
+                       check_filing_urls, check_fresh_hours, confine, normalise_ticker, normalise_token_id,
+                       token_workspace)
 
 QUEUED, RUNNING, DONE, FAILED = "queued", "running", "done", "failed"
 ACTIVE = (QUEUED, RUNNING)
-DRAFT, RENDER = "draft", "render"
+DRAFT, RENDER, BATCH = "draft", "render", "batch"
+BATCH_TICKER = "_BATCH"
 
 # CLI exit code -> machine-readable error code (the CLI contract; see generate_equity_report.py)
 EXIT_CODES = {
@@ -77,10 +79,13 @@ class Job:
     error: Optional[dict] = None  # {"code", "exit_code", "type", "message"}
     interrupted: bool = False
     has_analyst_inputs: bool = False  # render jobs
-    report_stage: Optional[str] = None  # from summary.json when the job finished: draft | final
+    report_stage: Optional[str] = None  # from summary.json / coverage.json when the job finished: draft | final
     log_tail: str = ""  # end of the CLI's stderr / stdout
     token_id: Optional[str] = None  # which token started the job (a hash label, never the token)
     filing_urls: List[str] = field(default_factory=list)  # draft jobs with --fetch-filing
+    tickers: List[str] = field(default_factory=list)  # batch jobs
+    refresh_if_new_results: bool = False  # batch jobs
+    fresh_hours: float = 24.0  # batch jobs
 
     @property
     def step(self) -> str:
@@ -109,6 +114,11 @@ class Job:
             out["refresh"] = self.refresh
             if self.filing_urls:
                 out["filing_urls"] = list(self.filing_urls)
+        elif self.kind == BATCH:
+            out["tickers"] = list(self.tickers)
+            out["refresh"] = self.refresh
+            out["refresh_if_new_results"] = self.refresh_if_new_results
+            out["fresh_hours"] = self.fresh_hours
         else:
             out["has_analyst_inputs"] = self.has_analyst_inputs
         return out
@@ -284,6 +294,22 @@ class JobManager:
                     return job
         return None
 
+    def active_batch(self, ticker: Optional[str] = None, token_id: str = DEFAULT_TOKEN_ID) -> Optional[Job]:
+        tid = normalise_token_id(token_id)
+        with self._lock:
+            for job in self._jobs.values():
+                if job.token_id == tid and job.kind == BATCH and job.status in ACTIVE:
+                    if ticker is None or ticker in job.tickers:
+                        return job
+        return None
+
+    def latest_batch(self, status: Optional[str] = None, token_id: str = DEFAULT_TOKEN_ID) -> Optional[Job]:
+        tid = normalise_token_id(token_id)
+        with self._lock:
+            found = [j for j in self._jobs.values() if j.token_id == tid and j.kind == BATCH
+                     and (status is None or j.status == status)]
+        return max(found, key=lambda j: j.created_ts) if found else None
+
     def latest(self, ticker: str, kind: Optional[str] = None, status: Optional[str] = None,
                token_id: str = DEFAULT_TOKEN_ID) -> Optional[Job]:
         tid = normalise_token_id(token_id)
@@ -317,6 +343,14 @@ class JobManager:
         tid = normalise_token_id(token_id)
         with self._lock:
             self._check_open()
+            batch_running = self.active_batch(sym, token_id=tid)
+            if batch_running is not None:
+                raise SecurityError(
+                    "job_already_running",
+                    f"A batch job ({batch_running.id}) including {sym} is already {batch_running.status}; "
+                    f"wait for it to finish.",
+                    job=batch_running.public(),
+                )
             running = self.active(sym, token_id=tid)
             if running is not None:
                 return running, f"A {running.kind} job for {sym} is already {running.status}; no new job was started."
@@ -340,6 +374,14 @@ class JobManager:
         tid = normalise_token_id(token_id)
         with self._lock:
             self._check_open()
+            batch_running = self.active_batch(sym, token_id=tid)
+            if batch_running is not None:
+                raise SecurityError(
+                    "job_already_running",
+                    f"A batch job ({batch_running.id}) including {sym} is already {batch_running.status}; "
+                    f"wait for it to finish before starting a render.",
+                    job=batch_running.public(),
+                )
             running = self.active(sym, token_id=tid)
             if running is not None:
                 return running, (f"A {running.kind} job for {sym} is already {running.status}; this render was NOT "
@@ -354,6 +396,47 @@ class JobManager:
                 self._input_path(job, "analyst_inputs").write_text(analyst_inputs_text, encoding="utf-8")
             self._enqueue(job)
             return job, ""
+
+    def start_batch(self, tickers: Iterable[str], refresh: bool = False,
+                    refresh_if_new_results: bool = False, fresh_hours: float = 24.0,
+                    token_id: str = DEFAULT_TOKEN_ID) -> Job:
+        """Queue a coverage-mode batch job (1-50 tickers) for ``token_id``."""
+        syms = check_batch_tickers(tickers)
+        fh = check_fresh_hours(fresh_hours)
+        tid = normalise_token_id(token_id)
+        with self._lock:
+            self._check_open()
+            batch_running = self.active_batch(token_id=tid)
+            if batch_running is not None:
+                raise SecurityError(
+                    "job_already_running",
+                    f"A batch job ({batch_running.id}) is already {batch_running.status}; wait for it to finish.",
+                    job=batch_running.public(),
+                )
+            for sym in syms:
+                running = self.active(sym, token_id=tid)
+                if running is not None:
+                    raise SecurityError(
+                        "job_already_running",
+                        f"A {running.kind} job for {sym} ({running.id}) is already {running.status}; "
+                        f"wait for it to finish before starting a batch containing {sym}.",
+                        job=running.public(),
+                    )
+            self._check_queue(tid)
+            self.limiter.hit(tid)
+            self.workspace(tid).mkdir(parents=True, exist_ok=True)
+            job = Job(
+                id=uuid.uuid4().hex,
+                kind=BATCH,
+                ticker=BATCH_TICKER,
+                tickers=syms,
+                refresh=bool(refresh),
+                refresh_if_new_results=bool(refresh_if_new_results),
+                fresh_hours=fh,
+                token_id=tid,
+            )
+            self._enqueue(job)
+            return job
 
     def _check_open(self) -> None:
         if self._closed:
@@ -385,6 +468,20 @@ class JobManager:
     # ------------------------------------------------------------------ #
     def command(self, job: Job) -> List[str]:
         ws = self.workspace(job.token_id)
+        if job.kind == BATCH:
+            cmd = list(self.cfg.engine_cmd) + [
+                "--tickers", ",".join(job.tickers),
+                "--output-dir", str(ws),
+                "--cache-dir", str(self.cache),
+                "--fresh-hours", str(job.fresh_hours),
+            ]
+            if self.cfg.offline:
+                cmd.append("--offline")
+            if job.refresh:
+                cmd.append("--refresh")
+            if job.refresh_if_new_results:
+                cmd.append("--refresh-if-new-results")
+            return cmd
         cmd = list(self.cfg.engine_cmd) + [f"--ticker={job.ticker}", "--output-dir", str(ws),
                                            "--cache-dir", str(self.cache)]
         if self.cfg.offline:
@@ -461,7 +558,16 @@ class JobManager:
             return None
         return data if isinstance(data, dict) else None
 
+    def _coverage(self, token_id: str = DEFAULT_TOKEN_ID) -> Optional[dict]:
+        try:
+            data = json.loads(confine(self.workspace(token_id), "coverage.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        return data if isinstance(data, dict) else None
+
     def _report_stage(self, job: Job) -> Optional[str]:
+        if job.kind == BATCH:
+            return (self._coverage(token_id=job.token_id) or {}).get("report_stage", "draft")
         return (self._summary(job.ticker, token_id=job.token_id) or {}).get("report_stage")
 
     def _error_from_outputs(self, job: Job, code: int, log: str) -> dict:
@@ -469,6 +575,9 @@ class JobManager:
         if code == TIMED_OUT:
             return {"code": "timeout", "exit_code": None, "type": "Timeout",
                     "message": f"The job ran longer than {self.cfg.job_timeout:.0f} s and was stopped."}
+        if job.kind == BATCH:
+            message = (log or "").strip()[-1500:] or f"The batch exited with code {code}."
+            return {"code": error_code(code), "exit_code": code, "type": "Error", "message": message}
         s = self._summary(job.ticker, token_id=job.token_id) or {}
         if s.get("status") == "error" and s.get("exit_code") == code and s.get("message"):
             kind, message = s.get("error_type") or "Error", str(s["message"])

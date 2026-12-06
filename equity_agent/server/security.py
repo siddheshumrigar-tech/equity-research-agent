@@ -60,6 +60,35 @@ def normalise_ticker(ticker) -> str:
 
 
 check_ticker = normalise_ticker
+MAX_BATCH_TICKERS = 50
+
+
+def check_batch_tickers(tickers) -> List[str]:
+    """Validate ``tickers`` for ``start_batch``: 1-50 NSE symbols, validated and deduplicated preserving order."""
+    if isinstance(tickers, (str, bytes)) or not isinstance(tickers, (list, tuple)):
+        raise SecurityError("invalid_ticker",
+                            f"tickers must be a non-empty list of 1 to {MAX_BATCH_TICKERS} NSE symbols.")
+    if not 1 <= len(tickers) <= MAX_BATCH_TICKERS:
+        raise SecurityError("invalid_ticker",
+                            f"tickers must contain 1 to {MAX_BATCH_TICKERS} symbols (got {len(tickers)}).")
+    seen = set()
+    out: List[str] = []
+    for raw in tickers:
+        sym = check_ticker(raw)
+        if sym not in seen:
+            seen.add(sym)
+            out.append(sym)
+    return out
+
+
+def check_fresh_hours(fresh_hours) -> float:
+    """Validate ``fresh_hours`` for ``start_batch``: finite non-negative number."""
+    if isinstance(fresh_hours, bool) or not isinstance(fresh_hours, (int, float)):
+        raise SecurityError("invalid_argument", "fresh_hours must be a non-negative number.")
+    val = float(fresh_hours)
+    if not math.isfinite(val) or val < 0.0:
+        raise SecurityError("invalid_argument", "fresh_hours must be 0 or more.")
+    return val
 
 MAX_FILING_URLS = 10
 MAX_FILING_URL_LENGTH = 2048

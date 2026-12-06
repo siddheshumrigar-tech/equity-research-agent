@@ -579,21 +579,23 @@ equity-agent-server                        # or: python -m equity_agent.server
 # -> http://127.0.0.1:8765/mcp  (streamable HTTP, stateless, JSON responses)
 ```
 
-### The six tools
+### The eight tools
 
 | Tool | Arguments | Returns |
 |---|---|---|
-| `start_draft` | `ticker`, `refresh` (optional) | A job id, at once. Step 1: data download, model, draft report, research pack |
+| `start_draft` | `ticker`, `refresh` (optional), `filing_urls` (optional) | A job id, at once. Step 1: data download, model, draft report, research pack, plus `<SYMBOL>_analyst_inputs.draft.json` when XBRL results filings are supplied |
 | `start_render` | `ticker`, `narrative`, `analyst_inputs` (optional) | A job id, at once. Step 2: final report from the cached data |
+| `start_batch` | `tickers`, `refresh`, `refresh_if_new_results`, `fresh_hours` (optional) | A job id, at once. Coverage mode (drafts only) across 1-50 symbols |
 | `job_status` | `job_id` | `queued` (with 1-based `queue_position`), `running`, `done` or `failed`, the CLI exit code and a structured error |
 | `get_research_pack` | `ticker` or `job_id` | `research_pack.json` of a finished draft |
 | `validate_inputs` | `ticker`, `narrative` and / or `analyst_inputs` | Every error and the narrative lint, without rendering |
-| `get_summary_and_files` | `ticker` or `job_id`, `include_content` (optional) | `summary.json`, the file list, and file content on request |
+| `get_summary_and_files` | `ticker` or `job_id`, `include_content` (optional) | `summary.json`, the file list (including `analyst_inputs_draft` when present), and file content on request |
+| `get_batch_coverage` | `include_content` (optional) | `coverage.json`, the batch file list (`coverage_json`, `coverage_excel`, `coverage_pdf`), and file content on request |
 
 Every tool returns JSON with `ok`. A refusal is `{"ok": false, "error": {"code": "...", "message": "..."}}` with a
-stable code (`invalid_ticker`, `rate_limited`, `busy`, `queue_full`, `content_too_large`, `invalid_json`,
-`missing_content`, `job_not_found`, `job_not_finished`, `not_found`, `draft_required`). A failed job carries the
-CLI exit code and its name:
+stable code (`invalid_ticker`, `invalid_filing_url`, `invalid_argument`, `job_already_running`, `rate_limited`,
+`busy`, `queue_full`, `content_too_large`, `invalid_json`, `missing_content`, `job_not_found`, `job_not_finished`,
+`not_found`, `draft_required`). A failed job carries the CLI exit code and its name:
 
 | Exit code | `error.code` |
 |---|---|
@@ -605,34 +607,39 @@ CLI exit code and its name:
 | 6 | `inputs_invalid` |
 | none | `timeout` (job ran longer than the limit) or `interrupted` (server restart) |
 
-**Coverage mode is not a server tool yet (future work).** A `start_batch` tool was left out of step 6 on purpose:
-the job manager is built on one job per ticker (its lock, the 24-hour draft reuse, the per-job time limit and the
-file list all key on a single ticker), so a batch job needs its own job kind, a rule for a ticker that is both in
-a running batch and asked for alone, a longer time limit, a cap on the list length and a way to return
-`coverage.json`. Until then a remote host agent calls `start_draft` per ticker (the server queues them and runs
-one at a time), and an operator with a shell runs `equity-agent --watchlist FILE` against the same output
-folder. No security rule was changed.
+**Coverage mode and exchange filings on the server.** `start_batch` runs `--tickers` in the caller token's
+isolated workspace (`1..50` validated symbols, deduplicated preserving order, with optional `refresh`,
+`refresh_if_new_results` and `fresh_hours`); when finished, `get_batch_coverage` returns `coverage.json` and the
+batch files (`coverage_json`, `coverage_excel`, `coverage_pdf`). On `start_draft`, optional `filing_urls` accepts
+up to 10 `https://` `.xml` URLs on the allow-listed NSE/BSE archive hosts, bypasses 24-hour draft reuse so the
+filings are ingested, and exposes `<SYMBOL>_analyst_inputs.draft.json` under key `analyst_inputs_draft`.
 
 ### Job flow
 
-1. `start_draft("TATATECH")` returns `{"job": {"job_id": ..., "status": "queued"}}` at once. A draft makes about one
-   Screener request a second and can run for minutes, longer than most clients wait for a tool call, so it runs in
-   the background.
+1. `start_draft("TATATECH")` (optionally with `filing_urls=[...]`) returns
+   `{"job": {"job_id": ..., "status": "queued"}}` at once. A draft makes about one Screener request a second and
+   can run for minutes, longer than most clients wait for a tool call, so it runs in the background.
 2. Poll `job_status(job_id)` until `done` (or `failed`: read `exit_code` and `error`).
-3. `get_research_pack`, research the company, write the narrative and optional analyst inputs.
+3. `get_research_pack`, research the company, write the narrative and optional analyst inputs (starting from
+   `analyst_inputs_draft` when filings were supplied).
 4. `validate_inputs` in a loop until `valid` is true. It applies the same checks as the render on cached data and
    answers in about a second.
 5. `start_render` with the two contents, poll `job_status`, then `get_summary_and_files`.
+6. For a coverage watchlist, call `start_batch(["TCS", "TATATECH"])`, poll `job_status(job_id)`, then call
+   `get_batch_coverage`.
 
 Job rules:
 
 * **Per-token workspace isolation.** Each bearer token gets its own directory `<output-dir>/<token_id>/` (including
-  its own `history/` and `.jobs/`), while the Screener HTTP cache stays shared. A token can inspect or download
-  only its own jobs and output files; asking for another token's `job_id` returns `job_not_found`.
-* One job per `(token_id, ticker)` at a time. A start for a ticker with a queued or running job for that token
-  returns that job with `started: false` and a `note`; a render asked for while a draft runs is not started.
+  its own `history/`, `coverage.*` and `.jobs/`), while the Screener HTTP cache stays shared. A token can inspect
+  or download only its own jobs and output files; asking for another token's `job_id` returns `job_not_found`.
+* One job per `(token_id, ticker)` at a time, and at most one active batch per token. Starting a batch while
+  another batch or a single-ticker job for any ticker in `tickers` is active for that token — or starting a
+  single-ticker job while an active batch for that token includes that ticker — is rejected with
+  `job_already_running`. A repeated single-ticker start for a busy ticker returns that job with `started: false`
+  and a `note`.
 * A draft finished less than 24 hours ago for the same token (and with its research pack still on disk) is
-  returned instead of a new run, unless `refresh` is true.
+  returned instead of a new run, unless `refresh` is true or `filing_urls` are supplied.
 * One job runs at a time by default; others wait in the queue (`job_status` reports 1-based `queue_position` while
   `queued`). The queue is capped at 5 waiting jobs per token and 10 waiting jobs across the server by default,
   returning `queue_full` (without consuming a job-start rate-limit slot) when full.
@@ -644,15 +651,18 @@ Job rules:
 
 ### Getting the files
 
-`get_summary_and_files` lists each output file with size, SHA-256 and modified time. Two ways to fetch one:
+`get_summary_and_files` and `get_batch_coverage` list each output file with size, SHA-256 and modified time. Two
+ways to fetch one:
 
-* In the tool call: `include_content=["pdf", "excel"]` returns base64 content for files up to
-  `EQUITY_AGENT_SERVER_MAX_FILE_BYTES` (default 8 MB; a report PDF is about 1.3 MB). This needs nothing but MCP.
+* In the tool call: `include_content=["pdf", "excel"]` (or `["coverage_pdf", "coverage_excel"]` on
+  `get_batch_coverage`) returns base64 content for files up to `EQUITY_AGENT_SERVER_MAX_FILE_BYTES` (default 8 MB;
+  a report PDF is about 1.3 MB). This needs nothing but MCP.
 * Over HTTP: `GET /files/<TICKER>/<key>` with the same `Authorization` header (keys: `excel`, `pdf`, `summary`,
-  `research_pack`, `narrative`, `analyst_inputs`, `history`). Better for large files and for handing a link to
-  another program.
+  `research_pack`, `narrative`, `analyst_inputs`, `analyst_inputs_draft`, `history`), or
+  `GET /files/_batch/<key>` for batch outputs (`coverage_json`, `coverage_excel`, `coverage_pdf`). Better for
+  large files and for handing a link to another program.
 
-Both serve only the ticker's known output files; no other path can be named.
+Both serve only the known output files in the authenticated token's workspace; no other path can be named.
 
 ### Security
 
@@ -663,11 +673,13 @@ Both serve only the ticker's known output files; no other path can be named.
 * **HTTPS only.** Give the server a certificate (`--tls-cert`, `--tls-key`) and it serves HTTPS itself. Or put it
   behind a TLS-terminating proxy and say so with `EQUITY_AGENT_SERVER_BEHIND_TLS_PROXY=1`. Without either it
   refuses any address except loopback (`127.0.0.1`, the default), where plain HTTP never leaves the machine.
-* **Files and per-token isolation.** Tools and `GET /files/<TICKER>/<key>` read and write only inside the caller
-  token's `<output-dir>/<token_id>/` workspace (and the engine its shared cache directory). Paths are resolved,
-  symlinks included, and anything outside is refused.
-* **Ticker.** Checked against `[A-Z0-9][A-Z0-9&-_.]{0,19}` after upper-casing and dropping `.NS` / `.BO`; `..` is
-  refused. The ticker becomes part of a file name, a URL and a command line.
+* **Files and per-token isolation.** Tools, `GET /files/<TICKER>/<key>` and `GET /files/_batch/<key>` read and
+  write only inside the caller token's `<output-dir>/<token_id>/` workspace (and the engine its shared cache
+  directory). Paths are resolved, symlinks included, and anything outside is refused.
+* **Ticker and filing URLs.** Tickers are checked against `[A-Z0-9][A-Z0-9&-_.]{0,19}` after upper-casing and
+  dropping `.NS` / `.BO` (`..` refused; `start_batch` caps lists at 50 symbols). `filing_urls` accepts at most 10
+  `https://` URLs ending in `.xml` on the allow-listed NSE/BSE archive hosts — local paths, arbitrary hosts,
+  non-default ports, queries and CLI flags are rejected (`invalid_filing_url`).
 * **Request and content size limits.** Raw HTTP request bodies (both `Content-Length` and chunked streams) are
   capped before JSON parsing at `EQUITY_AGENT_SERVER_MAX_REQUEST_BYTES` (default `2 * max_input_bytes + 65536` =
   1,114,112 bytes), returning HTTP 413 (`request_too_large`). The `narrative` and `analyst_inputs` arguments are

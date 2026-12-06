@@ -5,7 +5,9 @@ constant-time comparison (``security.TokenSet``). Two routes are answered here, 
 
 * ``GET /healthz``                 no token; returns ``{"status": "ok"}`` only (for load balancers and Docker)
 * ``GET /files/<TICKER>/<key>``    token required; one of the ticker's output files (key or file name as listed by
-                                   ``get_summary_and_files``). Nothing outside the output directory can be named.
+                                   ``get_summary_and_files``), or ``/files/_batch/<key>`` for batch coverage files
+                                   (``coverage_json``, ``coverage_excel``, ``coverage_pdf``), confined inside the
+                                   authenticated token's workspace.
 
 The id of the token that made the request is stored in ``scope["equity_agent.token_id"]`` and in the context
 variable ``current_token_id`` for the rate limit.
@@ -18,7 +20,7 @@ import json
 from typing import Optional
 
 from .security import SecurityError, TokenSet, normalise_ticker, token_workspace
-from .service import output_file
+from .service import batch_file, output_file
 
 current_token_id: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("equity_agent_token_id", default=None)
 SCOPE_KEY = "equity_agent.token_id"
@@ -146,18 +148,22 @@ class BearerAuth:
         if scope.get("method") not in ("GET", "HEAD"):
             return await _send_json(send, 405, {"error": "method_not_allowed"}, headers=[(b"allow", b"GET, HEAD")])
         parts = scope["path"][len("/files/"):].split("/")
+        is_batch = len(parts) == 2 and parts[0] == "_batch"
         try:
             if len(parts) != 2 or not parts[1]:
-                raise SecurityError("not_found", "Use /files/<TICKER>/<key>.")
-            sym = normalise_ticker(parts[0])
+                raise SecurityError("not_found", "Use /files/<TICKER>/<key> or /files/_batch/<key>.")
             ws = token_workspace(self.output_dir, tid)
-            found = output_file(ws, sym, parts[1])
+            if is_batch:
+                found = batch_file(ws, parts[1])
+            else:
+                sym = normalise_ticker(parts[0])
+                found = output_file(ws, sym, parts[1])
         except SecurityError as exc:
             status = 404 if exc.code == "not_found" else 400
             return await _send_json(send, status, {"error": exc.code, "message": exc.message})
         if found is None:
-            return await _send_json(send, 404, {"error": "not_found",
-                                                "message": "Not one of this ticker's output files."})
+            msg = "Not one of the batch coverage files." if is_batch else "Not one of this ticker's output files."
+            return await _send_json(send, 404, {"error": "not_found", "message": msg})
         path, name, media = found
         size = path.stat().st_size
         filename = name.rsplit("/", 1)[-1].replace('"', "")
