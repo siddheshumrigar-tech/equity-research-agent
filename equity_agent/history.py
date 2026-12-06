@@ -4,8 +4,8 @@ The report compares its estimates with the last report of an earlier valuation d
 replace that day's record when read, so a correction does not show as a change). ``EQUITY_AGENT_NO_HISTORY``
 switches history off: nothing is read or written (tests set it).
 
-The module also keeps the research run log (``learnings.json``, one entry per successful run), which used to live in
-``memory/memory_manager.py``; the same switch turns it off.
+The module also keeps the research run log (``learnings.json``, one entry per successful run); the same switch turns
+it off.
 """
 from __future__ import annotations
 
@@ -161,7 +161,7 @@ def changes(prev: dict, cur: dict) -> List[dict]:
 
 
 # --------------------------------------------------------------------------- #
-# Research run log (formerly memory/memory_manager.py)
+# Research run log
 # --------------------------------------------------------------------------- #
 # A second, simpler log: one entry per successful CLI run (draft or final) with price, target and rating, the last
 # RUN_LOG_KEEP runs across all symbols, in ``learnings.json``. It never feeds back into a valuation.
@@ -177,9 +177,9 @@ def run_log_dir(output_dir=None) -> Path:
     env = os.environ.get(RUN_LOG_DIR_ENV)
     if env:
         return Path(env)
-    legacy = Path(__file__).resolve().parents[1] / "memory"
-    if (legacy / "memory_manager.py").exists():
-        return legacy
+    repo = Path(__file__).resolve().parents[1]
+    if (repo / ".git").exists() or (repo / "memory").is_dir():
+        return repo / "memory"
     return Path(output_dir or "output") / "history"
 
 

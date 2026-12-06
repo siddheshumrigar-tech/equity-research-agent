@@ -84,7 +84,7 @@ def test_server_package_imports_without_mcp():
 
 
 # --------------------------------------------------------------------------- #
-# run log (formerly memory/memory_manager.py)
+# run log
 # --------------------------------------------------------------------------- #
 class _Res:
     class fin:
@@ -116,14 +116,18 @@ def test_run_log_location(tmp_path, monkeypatch):
     assert history.run_log_dir("ignored") == tmp_path / "logs"
 
 
-def test_memory_manager_still_works(tmp_path):
-    sys.path.insert(0, str(ROOT))
-    from memory.memory_manager import AgentMemoryManager
+def test_legacy_shims_retired_and_run_log_works(tmp_path):
+    assert not (ROOT / "legacy" / "generate_equity_report_v4.py").exists()
+    assert not (ROOT / "memory" / "memory_manager.py").exists()
 
-    mgr = AgentMemoryManager(str(tmp_path))
-    assert isinstance(mgr, history.RunLog) and mgr.memory_file == str(tmp_path / "learnings.json")
-    mgr.log_research_run("tcs", "TCS Ltd", 100, 120, "BUY", "+20.0%")
-    assert json.loads((tmp_path / "learnings.json").read_text())["research_history"][0]["ticker"] == "TCS"
+    log = history.RunLog(tmp_path)
+    assert log.memory_file == str(tmp_path / "learnings.json")
+    log.log_research_run("tcs", "TCS Ltd", 100, 120, "BUY", "+20.0%")
+    with pytest.MonkeyPatch.context() as mp:
+        mp.delenv("EQUITY_AGENT_NO_HISTORY", raising=False)
+        assert history.log_run(_Res, memory_dir=tmp_path) == str(tmp_path / "learnings.json")
+    entries = json.loads((tmp_path / "learnings.json").read_text(encoding="utf-8"))["research_history"]
+    assert len(entries) == 2 and [e["ticker"] for e in entries] == ["TCS", "TCS"]
 
 
 def test_cli_logs_the_run_unless_switched_off(tmp_path, monkeypatch, capsys):
