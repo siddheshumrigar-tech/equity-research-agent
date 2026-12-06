@@ -355,3 +355,29 @@ def test_store_accepts_results_and_shareholding_and_directory(tmp_path):
     empty_dir.mkdir()
     with pytest.raises(DataValidationError, match="no results or shareholding XBRL filings"):
         store.add(empty_dir)
+
+
+def test_nse_cookie_warmup_retries_after_403(tmp_path):
+    sample = (FILINGS / "TCS" / "INDAS_104549_1090527_12042024090154.xml").read_bytes()
+    url = "https://nsearchives.nseindia.com/corporate/xbrl/INDAS_104549_1090527_12042024090154.xml"
+
+    class WarmSession:
+        def __init__(self):
+            self.calls = []
+            self.warmed = False
+
+        def get(self, target, **kw):
+            self.calls.append((target, kw.get("headers", {}).get("Referer")))
+            if target == "https://www.nseindia.com/":
+                self.warmed = True
+                return _Resp(b"ok", 200)
+            if not self.warmed:
+                return _Resp(b"Access Denied", 403)
+            return _Resp(sample, 200)
+
+    sess = WarmSession()
+    store = FilingStore.in_cache(tmp_path, "TCS")
+    filing = store.add_url(url, session=sess)
+    assert filing.symbol == "TCS"
+    assert [u for u, _ in sess.calls] == [url, "https://www.nseindia.com/", url]
+    assert sess.calls[-1][1] == "https://www.nseindia.com/"

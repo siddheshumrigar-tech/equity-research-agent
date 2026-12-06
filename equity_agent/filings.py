@@ -606,3 +606,10 @@ def latest_pledge(pledge_filings: Optional[List[dict]]) -> Optional[dict]:
         out["previous_as_of"] = prev["as_of"]
     out["source"] = src
     return out
+
+
+def discover_filing_urls(documents: List[dict]) -> List[str]:
+    """Re-export of ``documents.discover_filing_urls`` for convenience."""
+    from .documents import discover_filing_urls as _discover
+
+    return _discover(documents)

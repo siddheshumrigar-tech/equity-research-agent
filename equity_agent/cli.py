@@ -123,6 +123,10 @@ def build_parser() -> argparse.ArgumentParser:
                          "an https URL on the exchange archive hosts is downloaded, a local .xml file or directory of "
                          ".xml files is copied. Repeatable. Pre-fills <SYMBOL>_analyst_inputs.draft.json; never "
                          "changes the model")
+    ap.add_argument("--discover-filings", action="store_true",
+                    help="Discover direct XBRL (.xml) filing links on allowed exchange hosts from Screener's documents "
+                         "section and attempt to download them into <cache-dir>/<SYMBOL>/filings/ (failures become "
+                         "warnings instead of aborting the run)")
     ap.add_argument("--refresh-if-new-results", action="store_true",
                     help="Results-day refresh: re-run (with fresh data) only when Screener shows a newer quarter "
                          "than the last result for the ticker, and write <SYMBOL>_what_changed.json / .md. "
@@ -185,7 +189,8 @@ def _run_single(args) -> int:
 
                     time.sleep(1.0)  # one request per second to the archive host
         res = analyse(symbol, cache_dir=args.cache_dir, offline=args.offline, refresh=args.refresh and not args.render,
-                      analyst_inputs_path=ai_path if ai_path.exists() else None, frozen_cache=args.render)
+                      analyst_inputs_path=ai_path if ai_path.exists() else None, frozen_cache=args.render,
+                      discover_filings=bool(args.discover_filings and not args.render))
         if args.render:
             from equity_agent.checks import high_flags
             from equity_agent.narrative import load_narrative
