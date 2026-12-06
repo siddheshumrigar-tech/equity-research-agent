@@ -197,7 +197,8 @@ _LENDER_METHOD_NAMES = {
 
 
 def run_bank_checks(fin, drivers, forecast, val, md, cfg: Optional[dict] = None, peers=None, snapshot=None,
-                    analyst=None, detection=None, valuation_date: Optional[date] = None) -> List[Flag]:
+                    analyst=None, detection=None, valuation_date: Optional[date] = None,
+                    consensus: Optional[dict] = None) -> List[Flag]:
     """Model flags, then the company flags. ``detection``: ``bank.build.GroupDetection``."""
     cfg = with_defaults(cfg)
     c, bc = cfg["checks"], cfg["bank"]["checks"]
@@ -283,6 +284,10 @@ def run_bank_checks(fin, drivers, forecast, val, md, cfg: Optional[dict] = None,
                               "upside, multiples and the rating are at that price.", float(lag)))
     if md is None or md.beta_raw is None:
         flags.append(Flag("BETA_DEFAULT", LOW, "No price history for a regression beta; default beta used.", None))
+    if consensus is not None:
+        from .consensus import lender_gap_flag
+
+        add(lender_gap_flag(consensus, cfg))
     # ---- company family ---------------------------------------------------- #
     q = c["company"]
     for f in (_roe_below_coe(fin, forecast, val, bc), _gross_npa(fin, bc), _promoter_stake(fin, q),

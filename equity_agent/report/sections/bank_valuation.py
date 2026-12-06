@@ -246,28 +246,22 @@ def lender_monte_carlo_block(r: R) -> list:
     mc = getattr(r.res, "monte_carlo", None)
     if mc is None:
         return []
-    w, h = HALF_W, 150
+    w, h = HALF_W, 138
     marks = [("P10", mc.p10), ("P25", mc.p25), ("P75", mc.p75), ("P90", mc.p90)]
     p = r.charts.histogram("monte_carlo", mc.hist_edges, mc.hist_counts, mc.price, mc.base_target, marks, w, h)
-    rows = [[r.P("12-month target", "thl"), r.P(f"{RS} / share", "th")]]
-    stats = [
-        ("Base case (the target)", mc.base_target),
-        ("Mean of the draws", mc.mean),
-        ("Median (P50)", mc.median),
-        ("10th percentile (P10)", mc.p10),
-        ("25th percentile (P25)", mc.p25),
-        ("75th percentile (P75)", mc.p75),
-        ("90th percentile (P90)", mc.p90),
+    rows = [
+        [r.P("12-month target", "thl"), r.P(f"{RS} / share", "th")],
+        [r.P("Base case (the target)", "tdl"), r.P(fmt_num(mc.base_target), "tdb")],
+        [r.P("Mean / median (P50)", "tdl"), r.P(f"{fmt_num(mc.mean)} / {fmt_num(mc.median)}", "td")],
+        [r.P("10th / 90th percentile", "tdl"), r.P(f"{fmt_num(mc.p10)} - {fmt_num(mc.p90)}", "td")],
+        [r.P("25th / 75th percentile", "tdl"), r.P(f"{fmt_num(mc.p25)} - {fmt_num(mc.p75)}", "td")],
+        [r.P(f"Target above the share price ({RS}{mc.price:,.0f})", "tdl"),
+         r.P(fmt_pct(mc.prob_above_price, 0), "tdb")],
     ]
-    for lab, x in stats:
-        rows.append([r.P(lab, "tdl"), r.P(fmt_num(x), "tdb" if lab.startswith("Base") else "td")])
-    rows.append([r.P("Probability", "thl"), r.P("", "th")])
-    rows.append([r.P(f"Target above the share price ({RS}{mc.price:,.0f})", "tdl"),
-                 r.P(fmt_pct(mc.prob_above_price, 0), "tdb")])
     for lab, prob in mc.prob_rating.items():
         rows.append([r.P(f"Rating band {lab}" if lab.isupper() and " " not in lab else lab.capitalize(), "tdl"),
                      r.P(fmt_pct(prob, 0), "td")])
-    t = data_table(r.theme, rows, [w * 0.68, w * 0.32])
+    t = data_table(r.theme, rows, [w * 0.66, w * 0.34])
     left = r.ex.make(
         f"Monte Carlo: distribution of the 12-month target ({mc.draws:,} draws)",
         r.img(p, w, h),
@@ -280,11 +274,55 @@ def lender_monte_carlo_block(r: R) -> list:
         t,
         f"Model simulation, seed {mc.seed} ({mc.valid_trials:,} of {mc.draws:,} draws valued). Asset growth, "
         "net interest income / average assets, other income / average assets, expense ratio and cost of equity "
-        "sampled around the base case; price-to-book and P/E multiples held at the base case. Not part of the "
-        "target or the rating",
+        "sampled around the base case; P/B and P/E multiples held at the base case. Not part of the target or "
+        "the rating",
         width=w,
     )
     return [pair(left, right)]
+
+
+def _cons_val(row: dict, x) -> str:
+    if x is None:
+        return "n/a"
+    return fmt_num(x) if row["unit"] == "Rs Cr" else fmt_num(x, 2 if abs(x) < 1000 else 0)
+
+
+def lender_consensus_block(r: R) -> list:
+    cmp = getattr(r.res, "consensus", None)
+    if not cmp:
+        return []
+    w = CONTENT_W
+    rows = [[r.P("", "thl"), r.P("Model", "th"), r.P("Consensus", "th"), r.P("Model vs consensus", "th"),
+             r.P("Consensus source", "thl"), r.P("Detail", "thl")]]
+    for row in cmp["rows"]:
+        unit = f" ({RS} Cr)" if row["unit"] == "Rs Cr" else f" ({RS})"
+        bold = row["key"] == "target"
+        rows.append([
+            r.P(row["item"] + unit, "tdl"),
+            r.P(_cons_val(row, row["model"]), "tdb" if bold else "td"),
+            r.P(_cons_val(row, row["consensus"]), "tdb" if bold else "td"),
+            r.P(fmt_pct(row["difference"], 1, True), "tdb" if bold else "td"),
+            r.P(row["source"], "tdl"),
+            r.P(row.get("detail", ""), "small"),
+        ])
+    if cmp.get("consensus_upside") is not None:
+        rows.append([
+            r.P("Upside to target at the current price", "tdl"),
+            r.P(fmt_pct(cmp["model_upside"], 1, True), "td"),
+            r.P(fmt_pct(cmp["consensus_upside"], 1, True), "td"),
+            r.P("", "td"),
+            r.P(cmp.get("target_source") or "", "tdl"),
+            r.P(
+                f"Model rating {cmp['model_rating']}"
+                + (f"; consensus recommendation {cmp['recommendation']}" if cmp.get("recommendation") else ""),
+                "small",
+            ),
+        ])
+    t = data_table(r.theme, rows, [w * 0.25, w * 0.11, w * 0.11, w * 0.12, w * 0.12, w * 0.29])
+    src = "; ".join(f"{k}: {v}" for k, v in cmp["sources"].items())
+    note = " ".join([cmp["statement"]] + list(cmp.get("notes", [])))
+    return [r.ex.make("Model vs consensus (comparison only)", [t, Spacer(1, 2), r.P(note, "small")],
+                      f"Model; consensus from {src}")]
 
 
 def _peer_check(r: R, width: float):
@@ -441,6 +479,7 @@ def valuation(r: R, num: int) -> list:
         out.append(r.ex.make(f"Valuation football field ({RS} per share)", r.img(p, CONTENT_W, 40 + 24 * len(rows))))
     out += scenarios(r)
     out += lender_monte_carlo_block(r)
+    out += lender_consensus_block(r)
     out += estimate_changes(r)
     out += flags_block(r)
     return out
