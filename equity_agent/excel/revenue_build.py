@@ -6,8 +6,8 @@ from openpyxl.styles import Font
 
 from openpyxl.utils import get_column_letter
 
-from .base import (F_EPS, F_NUM, F_PCT, F_X, OVERRIDE_FILL, S_DRV, S_IS, S_RB, YEAR_COL0, Ctx, _fill, _period_header,
-                   _put, _section, _title, q)
+from .base import (F_EPS, F_NUM, F_PCT, F_X, GREY, OVERRIDE_FILL, S_DRV, S_IS, S_RB, YEAR_COL0, Ctx, _fill, _head_row,
+                   _label, _period_header, _put, _section, _title, q)
 from .layout import rb_provided
 from .quarterly import q_anchored, q_cell
 
@@ -20,6 +20,9 @@ def write_revenue_build(wb, ctx: Ctx):
     ws = wb.create_sheet(S_RB)
     pal, fin, n = ctx.palette, ctx.fin, ctx.n_act
     rb = ctx.drivers.revenue_build
+    seg_hist = (getattr(getattr(ctx, "res", None), "segment_history", None)
+                or getattr(ctx, "segment_history", None)
+                or getattr(ctx.fin, "segment_history", None))
     if not rb_provided(ctx):
         detected = REGISTRY[rb.detected if rb is not None else "generic"]
         _title(ws, f"{fin.name} - Revenue build", f"{FALLBACK_WARNING}: revenue growth follows the Drivers path.", pal)
@@ -33,6 +36,11 @@ def write_revenue_build(wb, ctx: Ctx):
         lines.append("Supply analyst_inputs.revenue_build to replace the top-down path (see the research pack).")
         for j, text in enumerate(lines, 4):
             ws.cell(j, 1, text)
+        if seg_hist:
+            if not any("₹ Cr" in text for text in lines):
+                ws["A3"] = "₹ Cr (unless stated)"
+                ws["A3"].font = Font(size=9, italic=True, color=GREY)
+            _write_reported_segment_history(ws, ctx, seg_hist, set_col_widths=True)
         ws.sheet_view.showGridLines = False
         return
     tpl, R, c = rb.tpl, ctx.rows[S_RB], ctx.col
@@ -225,4 +233,102 @@ def write_revenue_build(wb, ctx: Ctx):
             label("k_" + chk.key, chk.label, note=chk.text)
             for i in fc_cols:
                 put("k_" + chk.key, i, "=" + chk.excel(chk_cells(i), chk_cells(i - 1)), fmt_of(chk))
+    if seg_hist:
+        _write_reported_segment_history(ws, ctx, seg_hist, set_col_widths=False)
     ws.freeze_panes = "B5"
+
+
+def _write_reported_segment_history(ws, ctx: Ctx, seg_hist, set_col_widths: bool = False):
+    """Reference table of filed XBRL segment revenue, segment result, and gap to Screener revenue per fiscal year."""
+    years = sorted(seg_hist.years)
+    if not years:
+        return
+    pal, fin = ctx.palette, ctx.fin
+    col_of = {y: i for i, y in enumerate(fin.years)}
+    sales_by_year = dict(zip(fin.years, fin.lines["sales"]))
+    if set_col_widths:
+        for j in range(len(years)):
+            ws.column_dimensions[get_column_letter(2 + j)].width = 14
+
+    r = ws.max_row + 2
+    _section(ws, r, "Reported Segment History (Exchange Filings, ₹ Cr)", pal, len(years))
+    r += 1
+    _head_row(ws, r, ["Segment / Line (₹ Cr)"] + [f"FY{y % 100:02d}" for y in years], pal)
+
+    # 1. Segment revenue block + reconciliation to Screener reported revenue
+    r += 1
+    ws.cell(r, 1, "Segment revenue (as filed, ₹ Cr)").font = Font(bold=True, color=pal.dark)
+    seg_names = seg_hist.names
+    rev_start = r + 1
+    for name in seg_names:
+        r += 1
+        _label(ws, r, 1, f"  {name}")
+        for j, y in enumerate(years):
+            val = seg_hist.value(name, y, "revenue_cr")
+            if val is not None:
+                _put(ws, r, 2 + j, val, F_NUM)
+    rev_end = r
+
+    r += 1
+    r_tot = r
+    ws.cell(r_tot, 1, "Gross segment revenue (₹ Cr)").font = Font(bold=True)
+    for j, y in enumerate(years):
+        col = get_column_letter(2 + j)
+        if seg_names:
+            _put(ws, r_tot, 2 + j, f"=SUM({col}{rev_start}:{col}{rev_end})", F_NUM, bold=True)
+        elif seg_hist.years[y].segment_revenue_total_cr is not None:
+            _put(ws, r_tot, 2 + j, seg_hist.years[y].segment_revenue_total_cr, F_NUM, bold=True)
+
+    if any(seg_hist.years[y].inter_segment_revenue_cr is not None for y in years):
+        r += 1
+        ws.cell(r, 1, "Less: inter-segment revenue (₹ Cr)")
+        for j, y in enumerate(years):
+            inter = seg_hist.years[y].inter_segment_revenue_cr
+            if inter is not None:
+                _put(ws, r, 2 + j, inter, F_NUM)
+
+    r += 1
+    r_scr = r
+    ws.cell(r_scr, 1, "Screener reported revenue (₹ Cr)")
+    for j, y in enumerate(years):
+        if y in col_of and S_IS in ctx.rows:
+            _put(ws, r_scr, 2 + j, f"={ctx.ref(S_IS, 'sales', col_of[y])}", F_NUM)
+        elif y in sales_by_year:
+            _put(ws, r_scr, 2 + j, float(sales_by_year[y]), F_NUM)
+
+    r += 1
+    r_gap = r
+    c_gap_lbl = ws.cell(r_gap, 1, "Gap to Screener revenue (%)")
+    c_gap_lbl.font = Font(bold=True)
+    c_gap_lbl.comment = Comment("(Screener reported revenue - gross segment revenue) / Screener reported revenue",
+                                "equity-research-agent")
+    for j, y in enumerate(years):
+        if y in sales_by_year and sales_by_year[y]:
+            col = get_column_letter(2 + j)
+            _put(ws, r_gap, 2 + j, f"=({col}{r_scr}-{col}{r_tot})/{col}{r_scr}", F_PCT, bold=True)
+
+    # 2. Segment result (profit before tax and finance costs)
+    has_results = any(seg_hist.value(name, y, "result_cr") is not None for name in seg_names for y in years)
+    if has_results:
+        r += 1
+        ws.cell(r, 1, "Segment result (profit before tax & finance costs, ₹ Cr)").font = Font(bold=True, color=pal.dark)
+        res_start = r + 1
+        for name in seg_names:
+            r += 1
+            _label(ws, r, 1, f"  {name}")
+            for j, y in enumerate(years):
+                val = seg_hist.value(name, y, "result_cr")
+                if val is not None:
+                    _put(ws, r, 2 + j, val, F_NUM)
+        res_end = r
+        r += 1
+        ws.cell(r, 1, "Total segment result (₹ Cr)").font = Font(bold=True)
+        for j, _y in enumerate(years):
+            col = get_column_letter(2 + j)
+            _put(ws, r, 2 + j, f"=SUM({col}{res_start}:{col}{res_end})", F_NUM, bold=True)
+
+    # 3. Filing references footer
+    src_bits = [f"FY{y % 100:02d}: {seg_hist.sources[y].file}" for y in years if y in seg_hist.sources]
+    if src_bits:
+        r += 1
+        ws.cell(r, 1, "Filings: " + "; ".join(src_bits)).font = Font(size=9, color=GREY)

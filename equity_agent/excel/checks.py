@@ -1,15 +1,16 @@
 """Checks sheet: integrity checks, master status, model flags and company flags."""
 from __future__ import annotations
 
-from typing import Dict
+from typing import Dict, List
 
 from openpyxl.formatting.rule import FormulaRule
-from openpyxl.styles import Font
+from openpyxl.styles import Alignment, Font
 
 from ..checks import CATEGORY_TITLES, COMPANY, company_flags, flag_title, model_flags
 
-from .base import (BLACK, F_NUM, F_PCT, F_RS, GREY, S_BS, S_CF, S_CHK, S_DCF, S_DRV, S_PPE, S_RB, S_SCEN, S_VAL, Ctx,
-                   _fill, _head_row, _put, _title, mark_input, q)
+from .analyst_inputs import write_company_documents
+from .base import (BLACK, F_NUM, F_PCT, F_RS, GREY, S_AI, S_BS, S_CF, S_CHK, S_DCF, S_DRV, S_PPE, S_RB, S_SCEN, S_VAL,
+                   Ctx, _fill, _head_row, _put, _title, mark_input, q)
 from .dcf import DCF_ROWS
 from .layout import rb_provided
 from .quarterly import q_anchored, q_cell
@@ -106,6 +107,19 @@ def write_checks(wb, ctx: Ctx):
     r = write_flag_blocks(
         ws, ctx, r, R, "Earnings quality and governance of the company (cash conversion, receivable days, promoter "
                        "stake, other income, promoter pledge when supplied); not part of MODEL CHECKS")
+    if rb_provided(ctx):
+        from ..revenue_build import reconciliation_lints
+
+        rb = ctx.drivers.revenue_build
+        recon_lints = list(reconciliation_lints(rb))
+        for msg in rb.lint:
+            if msg.startswith(("Revenue build history:", "Revenue build currency check:",
+                               "Revenue build level check:")) and msg not in recon_lints:
+                recon_lints.append(msg)
+        if recon_lints:
+            r = _write_reconciliation_lints(ws, ctx, r, R, recon_lints)
+    if getattr(ctx, "consensus", None) and S_AI in wb.sheetnames:
+        write_company_documents(wb[S_AI], ctx)
     ctx.rows[S_CHK] = R
     ctx.refs["model_checks"] = f"{q(S_CHK)}!$D${R['master']}"
     ctx.refs["flag_status"] = f"{q(S_CHK)}!$D${R['flags']}"
@@ -186,3 +200,33 @@ def write_flag_blocks(ws, ctx: Ctx, r: int, R: Dict[str, int], company_note: str
             ws.cell(r, 1, "None.").font = Font(size=9, color=GREY)
         r += 2
     return r
+
+
+def _write_reconciliation_lints(ws, ctx: Ctx, r: int, R: Dict[str, int], lints: List[str]) -> int:
+    """Advisory Step-5 revenue-build reconciliation lints below the flag blocks (never alters MODEL CHECKS)."""
+    pal = ctx.palette
+    R["rb_recon_lints"] = r
+    ws.cell(r, 1, "REVENUE BUILD RECONCILIATION LINTS (advisory)").font = Font(bold=True)
+    ws.cell(r, 4, f"{len(lints)} advisory").font = Font(bold=True, color=GREY)
+    ws.cell(r, 5, "Historical KPI growth vs segment revenue growth and currency / level checks; advisory only, "
+                  "not part of MODEL CHECKS").font = Font(size=9, color=GREY)
+    r += 1
+    _head_row(ws, r, ["Lint", "Severity", "Code", "Status", "Message"], pal)
+    for msg in lints:
+        r += 1
+        if "KPIs differs from reported segment revenue growth" in msg:
+            title, code = "Historical KPI growth vs segment revenue growth", "RB_HISTORY_KPI_GAP"
+        elif "currency check:" in msg:
+            title, code = "US$ revenue x USD/INR vs rupee revenue", "RB_FX_REVENUE_GAP"
+        elif "level check:" in msg:
+            title, code = "Segment volume x realisation vs revenue", "RB_LEVEL_REVENUE_GAP"
+        else:
+            title, code = "Historical KPI roll-forward reconciliation", "RB_HISTORY_ROLL_GAP"
+        ws.cell(r, 1, title)
+        ws.cell(r, 2, "ADVISORY")
+        ws.cell(r, 3, code).font = Font(size=8, color=GREY)
+        ws.cell(r, 4, "advisory").font = Font(color=GREY)
+        c = ws.cell(r, 5, msg)
+        c.font = Font(size=9)
+        c.alignment = Alignment(wrap_text=True)
+    return r + 2

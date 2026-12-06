@@ -267,3 +267,83 @@ def test_working_capital_glide_in_excel(recalc_tata, res_tata, wb_tata):
             res_tata.forecast.lines["receivables"][j], abs=0.01)
         assert recalc_tata[("WORKING CAPITAL", f"{col}{rows['Operating net working capital']}")] == pytest.approx(
             res_tata.forecast.lines["nwc"][j], abs=0.01)
+
+
+def test_wacc_and_drivers_show_gsec_quote_date_and_erp_source(wb_tata, res_tata):
+    from equity_agent.excel.wacc import WACC_ROWS
+    from equity_agent.excel_writer import YEAR_COL0, build_workbook
+
+    assert WACC_ROWS["rf"] == 5 and WACC_ROWS["erp"] == 7 and WACC_ROWS["g"] == 21
+    wacc_ws = wb_tata["CAPM & WACC"]
+    rf_note = str(wacc_ws["D5"].value or "")
+    erp_note = str(wacc_ws["D7"].value or "")
+    assert "2026-11-11" in rf_note and "10Y G-sec yield" in rf_note
+    assert "Damodaran" in erp_note and "Jan 2026" in erp_note
+
+    drv_ws = wb_tata["Drivers"]
+    rf_row = next(r for r in range(1, drv_ws.max_row + 1) if drv_ws.cell(r, 1).value == "Risk-free rate (INR)")
+    basis_col = YEAR_COL0 + len(res_tata.forecast.years)
+    assert "2026-11-11" in str(drv_ws.cell(rf_row, basis_col).value or "")
+
+    # Custom risk_free_rate_date and sources dict also flow through without moving any row
+    custom_cfg = {**res_tata.cfg, "risk_free_rate_date": "2026-12-03"}
+    wb2 = build_workbook(res_tata.fin, res_tata.drivers, res_tata.forecast, res_tata.valuation, res_tata.palette,
+                         custom_cfg, res_tata.market, peers=res_tata.peers, flags=res_tata.flags,
+                         snapshot=res_tata.snapshot)
+    assert "2026-12-03" in str(wb2["CAPM & WACC"]["D5"].value or "")
+    assert "2026-12-03" in str(wb2["Drivers"].cell(rf_row, basis_col).value or "")
+
+
+def test_reported_segment_history_on_revenue_build_with_filings():
+    from pathlib import Path
+    import test_workbook_hygiene as hygiene
+    from equity_agent.excel_writer import build_workbook
+    from equity_agent.pipeline import analyse
+
+    root = Path(__file__).resolve().parents[1]
+    screener = root / "tests" / "fixtures" / "screener"
+    filings = root / "tests" / "fixtures" / "filings"
+    agent = root / "tests" / "fixtures" / "agent"
+
+    # Without filings: default fixture Revenue Build has no Reported Segment History block
+    plain = analyse("TCS", cache_dir=screener, offline=True)
+    wb_plain = build_workbook(plain.fin, plain.drivers, plain.forecast, plain.valuation, plain.palette, plain.cfg,
+                              plain.market, peers=plain.peers, flags=plain.flags, snapshot=plain.snapshot)
+    assert "Reported Segment History (Exchange Filings, ₹ Cr)" not in _labels(wb_plain["Revenue Build"])
+
+    # With XBRL filings (both fallback mode and active revenue_build mode): block appears with revenue, result & gap
+    for ai_path in (None, agent / "TCS_analyst_inputs.json"):
+        res = analyse("TCS", cache_dir=screener, offline=True, filings_dir=filings / "TCS",
+                      analyst_inputs_path=ai_path)
+        wb = build_workbook(res.fin, res.drivers, res.forecast, res.valuation, res.palette, res.cfg, res.market,
+                            peers=res.peers, analyst=res.analyst, flags=res.flags, snapshot=res.snapshot)
+        ws = wb["Revenue Build"]
+        labels = _labels(ws)
+        r_sec = labels["Reported Segment History (Exchange Filings, ₹ Cr)"]
+        assert [ws.cell(r_sec + 1, c).value for c in range(1, 5)] == ["Segment / Line (₹ Cr)", "FY24", "FY25", "FY26"]
+        assert "Gross segment revenue (₹ Cr)" in labels
+        assert "Gap to Screener revenue (%)" in labels
+        assert "Total segment result (₹ Cr)" in labels
+        r_bfsi = next(r for r in range(r_sec, ws.max_row + 1)
+                      if str(ws.cell(r, 1).value or "").strip().startswith("Banking, Financial Services"))
+        assert ws.cell(r_bfsi, 4).value == 103363.0  # FY26 filed BFSI revenue
+        for check in ("test_no_iferror_zero", "test_protection_and_one_input_style", "test_print_setup",
+                      "test_units_in_headers", "test_number_formats_avoid_negative_zero", "test_named_ranges"):
+            getattr(hygiene, check)(wb)
+
+
+def test_analyst_inputs_primary_source_documents_block(wb_tata, built_tcs):
+    ws = wb_tata["Analyst Inputs"]
+    labels = _labels(ws)
+    assert "Primary Source Documents (Screener)" in labels
+    r_head = labels["Primary Source Documents (Screener)"] + 1
+    assert [ws.cell(r_head, c).value for c in range(1, 6)] == ["Type", "Period / Date", "Title", "Host / Download",
+                                                               "URL"]
+    # TCS has 96 documents -> capped at 25 rows plus optional summary note
+    ws_tcs = openpyxl.load_workbook(built_tcs.xlsx_path)["Analyst Inputs"]
+    r_tcs_head = _labels(ws_tcs)["Primary Source Documents (Screener)"] + 1
+    doc_rows = [r for r in range(r_tcs_head + 1, ws_tcs.max_row + 1)
+                if str(ws_tcs.cell(r, 5).value or "").startswith("http")]
+    assert len(doc_rows) == 25
+    types_shown = {ws_tcs.cell(r, 1).value for r in doc_rows}
+    assert {"Annual report", "Earnings call transcript", "Investor presentation", "Credit rating"} <= types_shown

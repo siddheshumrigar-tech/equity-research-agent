@@ -136,6 +136,8 @@ def analyse(symbol: str, cache_dir: str | Path = "cache", offline: bool = False,
                     time.sleep(0.5)
     filings, pledge_filings, filing_notes = store.load_all()
     seg_hist = segment_history(filings, consolidated=fin.consolidated) if filings else None
+    fin.segment_history = seg_hist
+    fin.documents = list(getattr(raw, "documents", []) or [])
     fin.segments_detected = detect_multi_segment(
         seg_hist, float(cfg.get("multi_segment", {}).get("min_segment_share", 0.10)))
     analyst = load_analyst_inputs(analyst_inputs_path, fin.symbol) if analyst_inputs_path else None
