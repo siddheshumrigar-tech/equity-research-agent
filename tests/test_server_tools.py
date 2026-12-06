@@ -344,9 +344,53 @@ def test_summary_errors(svc, draft):
 
 def test_output_file_list_ignores_other_files(tmp_path):
     (tmp_path / "TCS_summary.json").write_text("{}")
+    (tmp_path / "TCS_analyst_inputs.draft.json").write_text('{"draft": true}')
     (tmp_path / "TCS_notes.txt").write_text("x")
     (tmp_path / "TCSX_summary.json").write_text("{}")
-    assert [f["name"] for f in output_files(tmp_path, "TCS")] == ["TCS_summary.json"]
+    assert [f["name"] for f in output_files(tmp_path, "TCS")] == [
+        "TCS_summary.json",
+        "TCS_analyst_inputs.draft.json",
+    ]
+
+
+def test_draft_with_filings_exposes_analyst_inputs_draft_and_validates_filing_urls(tmp_path):
+    import shutil
+
+    # 1. Invalid filing_urls rejected cleanly by start_draft
+    service = _service(tmp_path / "out_bad")
+    try:
+        for bad in (["file:///etc/passwd.xml"], ["https://evil.example/a.xml"], ["--render"], "not-a-list"):
+            r = service.start_draft("TATATECH", filing_urls=bad)
+            assert not r["ok"] and r["error"]["code"] == "invalid_filing_url"
+    finally:
+        service.jobs.shutdown()
+
+    # 2. Real draft with filings in cache writes <SYM>_analyst_inputs.draft.json and exposes it via summary_and_files
+    cache = tmp_path / "cache"
+    shutil.copytree(FIXTURES, cache)
+    shutil.copytree(ROOT / "tests" / "fixtures" / "filings" / "TATATECH", cache / "TATATECH" / "filings")
+    cfg = ServerConfig(tokens=(TOKEN,), output_dir=tmp_path / "out", cache_dir=cache,
+                       offline=True, rate_limit=100).validate()
+    svc_filings = ToolService(cfg)
+    try:
+        started = svc_filings.start_draft("TATATECH")
+        assert started["ok"] and started["started"]
+        done = svc_filings.jobs.wait(started["job"]["job_id"], 300)
+        assert done.status == "done", done.log_tail
+        res = svc_filings.get_summary_and_files("TATATECH", include_content=["analyst_inputs_draft"])
+        assert res["ok"]
+        files = {f["key"]: f for f in res["files"]}
+        assert "analyst_inputs_draft" in files
+        assert files["analyst_inputs_draft"]["name"] == "TATATECH_analyst_inputs.draft.json"
+        assert files["analyst_inputs_draft"]["download_path"] == "/files/TATATECH/analyst_inputs_draft"
+        assert res["summary"]["files"]["analyst_inputs_draft"] == "TATATECH_analyst_inputs.draft.json"
+        content = res["contents"][0]
+        assert content["ok"] and content["key"] == "analyst_inputs_draft"
+        draft_obj = json.loads(base64.b64decode(content["content_base64"]))
+        assert draft_obj["draft"] is True and draft_obj["symbol"] == "TATATECH"
+        assert len(draft_obj["revenue_build"]["segments"]) == 2
+    finally:
+        svc_filings.jobs.shutdown()
 
 
 def test_running_job_is_not_served(tmp_path):

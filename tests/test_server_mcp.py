@@ -110,7 +110,8 @@ def test_six_tools_are_listed(server):
     assert set(tools) == TOOLS
     for tool in tools.values():
         assert tool.description and "ctx" not in tool.inputSchema.get("properties", {})
-    assert set(tools["start_draft"].inputSchema["properties"]) == {"ticker", "refresh"}
+    assert set(tools["start_draft"].inputSchema["properties"]) == {"ticker", "refresh", "filing_urls"}
+    assert tools["start_draft"].inputSchema["required"] == ["ticker"]
     assert set(tools["start_render"].inputSchema["properties"]) == {"ticker", "narrative", "analyst_inputs"}
     assert tools["start_render"].inputSchema["required"] == ["ticker", "narrative"]
     for tool_name in ("start_render", "validate_inputs"):
@@ -154,6 +155,8 @@ def test_two_step_report_through_tool_calls_only(server):
         out["result"] = await _call(session, "get_summary_and_files", job_id=render["job"]["job_id"],
                                     include_content=["pdf"])
         out["bad_ticker"] = await _call(session, "start_draft", ticker="../../etc/passwd")
+        out["bad_filing"] = await _call(session, "start_draft", ticker="TATATECH",
+                                        filing_urls=["file:///etc/passwd.xml"])
         out["bank"] = await poll(session, (await _call(session, "start_draft", ticker=INSURER))["job"]["job_id"])
         return out, started["job"]["job_id"]
 
@@ -170,6 +173,7 @@ def test_two_step_report_through_tool_calls_only(server):
     assert pdf.startswith(b"%PDF") and len(pdf) == {f["key"]: f for f in result["files"]}["pdf"]["bytes"]
     assert out["bad_ticker"] == {"ok": False, "error": out["bad_ticker"]["error"]}
     assert out["bad_ticker"]["error"]["code"] == "invalid_ticker"
+    assert out["bad_filing"]["ok"] is False and out["bad_filing"]["error"]["code"] == "invalid_filing_url"
     assert out["bank"]["status"] == "failed" and out["bank"]["exit_code"] == 3
     # the same file over the authenticated download route
     status, body = _http(f"{base}/files/TATATECH/pdf", TOKEN)

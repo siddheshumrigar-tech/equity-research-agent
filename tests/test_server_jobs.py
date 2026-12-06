@@ -133,6 +133,27 @@ def test_fresh_draft_is_reused_unless_refresh(gated):
     assert fourth.id != third.id and note == ""
 
 
+def test_start_draft_with_filing_urls_passes_flags_and_bypasses_fresh_reuse(gated):
+    mgr, gate = gated
+    gate.release.set()
+    first, _ = mgr.start_draft("TCS")
+    mgr.wait(first.id, 10)
+    url1 = "https://nsearchives.nseindia.com/corporate/xbrl/INDAS_1.xml"
+    url2 = "https://www.bseindia.com/xml-data/corpfiling/AttachLive/INDAS_2.xml"
+    with_filings, note = mgr.start_draft("TCS", filing_urls=[url1, url2, url1])
+    assert with_filings.id != first.id and note == ""
+    assert with_filings.filing_urls == [url1, url2]
+    assert with_filings.public()["filing_urls"] == [url1, url2]
+    mgr.wait(with_filings.id, 10)
+    assert gate.commands[-1][-4:] == ["--fetch-filing", url1, "--fetch-filing", url2]
+    before_hits = len(mgr.limiter._events.get("default", ()))
+    for bad in (["/etc/passwd.xml"], ["http://nsearchives.nseindia.com/a.xml"], ["--render"]):
+        with pytest.raises(SecurityError) as exc:
+            mgr.start_draft("TCS", filing_urls=bad)
+        assert exc.value.code == "invalid_filing_url"
+    assert len(mgr.limiter._events.get("default", ())) == before_hits
+
+
 def test_failed_draft_is_not_reused(gated):
     mgr, gate = gated
     gate.release.set()
