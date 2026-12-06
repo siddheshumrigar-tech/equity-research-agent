@@ -1,0 +1,167 @@
+{
+  "symbol": "NATIONALUM",
+  "prepared_by": "Sector Fixture Modeller (Step 7 real NSE metals fixture)",
+  "as_of": "2026-12-06",
+  "revenue_build": {
+    "template": "metals",
+    "rationale": "Ind AS 108 operating segments (Aluminium metal and external Chemicals/Calcined Alumina) from NALCO FY26 Annual Report, driven by physical sales volumes (million tonnes), a sourced LME Aluminium and FOB Australia Alumina commodity price deck (Rs/t), and segment realisation factors (MJP/billet premium and tender premium).",
+    "segments": [
+      {
+        "name": "Aluminium metal",
+        "kpis": {
+          "revenue_cr": {
+            "history": {
+              "FY24": 9556.5,
+              "FY25": 11113.2,
+              "FY26": 12924.6
+            },
+            "source": {
+              "type": "annual_report",
+              "title": "NALCO Annual Report FY26 (Note 37 Segment Information & MD&A)",
+              "url": "https://www.bseindia.com/xml-data/corpfiling/AttachHis/3fcd63bd-65fc-40a3-85b1-d9ab0633fe59.pdf",
+              "date": "2026-08-25"
+            }
+          },
+          "volume_mt": {
+            "history": {
+              "FY24": 0.4701,
+              "FY25": 0.4607,
+              "FY26": 0.4743
+            },
+            "forecast": {
+              "FY27": 0.48,
+              "FY28": 0.485,
+              "FY29": 0.495,
+              "FY30": 0.51,
+              "FY31": 0.525
+            },
+            "source": {
+              "type": "investor_presentation",
+              "title": "NALCO Q2 FY27 Investor Presentation, Nov 2026",
+              "url": "https://www.bseindia.com/stockinfo/AnnPdfOpen.aspx?Pname=124310bd-7cf0-45ab-911e-d3bd7b3f83bc.pdf",
+              "date": "2026-11-05"
+            }
+          },
+          "price_deck": {
+            "history": {
+              "FY24": 182300,
+              "FY25": 213700,
+              "FY26": 242100
+            },
+            "forecast": {
+              "FY27": 275000,
+              "FY28": 265000,
+              "FY29": 260000,
+              "FY30": 265000,
+              "FY31": 270000
+            },
+            "source": {
+              "type": "industry_report",
+              "title": "LME Cash Aluminium & FOB Australia Alumina Commodity Price Deck (INR/t)",
+              "document": "World Bank Commodity Markets Outlook / LME Aluminium & Platts Alumina deck converted at RBI/consensus USD/INR (FY24-FY31)",
+              "date": "2026-11-01"
+            }
+          },
+          "realisation_factor": {
+            "history": {
+              "FY24": 1.1151,
+              "FY25": 1.1288,
+              "FY26": 1.1256
+            },
+            "forecast": {
+              "FY27": 1.125,
+              "FY28": 1.125,
+              "FY29": 1.125,
+              "FY30": 1.125,
+              "FY31": 1.125
+            },
+            "source": {
+              "type": "concall",
+              "title": "NALCO Q2 FY27 Earnings Call Transcript",
+              "url": "https://www.bseindia.com/stockinfo/AnnPdfOpen.aspx?Pname=3277b68d-9847-42a7-893d-e3918610bae0.pdf",
+              "date": "2026-11-09"
+            }
+          }
+        }
+      },
+      {
+        "name": "Chemicals (Alumina)",
+        "kpis": {
+          "revenue_cr": {
+            "history": {
+              "FY24": 3584.9,
+              "FY25": 5653.1,
+              "FY26": 4885.2
+            },
+            "source": {
+              "type": "annual_report",
+              "title": "NALCO Annual Report FY26 (Note 37 Segment Information & MD&A)",
+              "url": "https://www.bseindia.com/xml-data/corpfiling/AttachHis/3fcd63bd-65fc-40a3-85b1-d9ab0633fe59.pdf",
+              "date": "2026-08-25"
+            }
+          },
+          "volume_mt": {
+            "history": {
+              "FY24": 1.1682,
+              "FY25": 1.1061,
+              "FY26": 1.4461
+            },
+            "forecast": {
+              "FY27": 1.65,
+              "FY28": 1.95,
+              "FY29": 2.15,
+              "FY30": 2.25,
+              "FY31": 2.3
+            },
+            "source": {
+              "type": "investor_presentation",
+              "title": "NALCO Q2 FY27 Investor Presentation, Nov 2026",
+              "url": "https://www.bseindia.com/stockinfo/AnnPdfOpen.aspx?Pname=124310bd-7cf0-45ab-911e-d3bd7b3f83bc.pdf",
+              "date": "2026-11-05"
+            }
+          },
+          "price_deck": {
+            "history": {
+              "FY24": 29650,
+              "FY25": 50340,
+              "FY26": 32900
+            },
+            "forecast": {
+              "FY27": 31500,
+              "FY28": 33000,
+              "FY29": 34000,
+              "FY30": 34500,
+              "FY31": 35000
+            },
+            "source": {
+              "type": "industry_report",
+              "title": "LME Cash Aluminium & FOB Australia Alumina Commodity Price Deck (INR/t)",
+              "document": "World Bank Commodity Markets Outlook / LME Aluminium & Platts Alumina deck converted at RBI/consensus USD/INR (FY24-FY31)",
+              "date": "2026-11-01"
+            }
+          },
+          "realisation_factor": {
+            "history": {
+              "FY24": 1.035,
+              "FY25": 1.0153,
+              "FY26": 1.0268
+            },
+            "forecast": {
+              "FY27": 1.025,
+              "FY28": 1.025,
+              "FY29": 1.025,
+              "FY30": 1.025,
+              "FY31": 1.025
+            },
+            "source": {
+              "type": "concall",
+              "title": "NALCO Q2 FY27 Earnings Call Transcript",
+              "url": "https://www.bseindia.com/stockinfo/AnnPdfOpen.aspx?Pname=3277b68d-9847-42a7-893d-e3918610bae0.pdf",
+              "date": "2026-11-09"
+            }
+          }
+        }
+      }
+    ]
+  }
+}

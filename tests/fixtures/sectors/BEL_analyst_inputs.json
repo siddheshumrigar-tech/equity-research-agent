@@ -1,0 +1,192 @@
+{
+  "symbol": "BEL",
+  "prepared_by": "Sector Fixture Modeller (Step 7 real NSE capital goods & defence fixture)",
+  "as_of": "2026-12-06",
+  "revenue_build": {
+    "template": "capital_goods",
+    "rationale": "Order-book roll-forward across Defence Electronics & Systems and Non-Defence & Export Systems from BEL FY26 Annual Report (closing order book Rs 73,882 Cr as on 1 April 2026, including US$ 495m export order book) plus standalone service/other operating income.",
+    "segments": [
+      {
+        "name": "Defence electronics and systems",
+        "kpis": {
+          "revenue_cr": {
+            "history": {
+              "FY24": 17850.0,
+              "FY25": 20950.0,
+              "FY26": 24380.0
+            },
+            "source": {
+              "type": "annual_report",
+              "title": "Bharat Electronics Integrated Annual Report FY26",
+              "url": "https://www.bseindia.com/xml-data/corpfiling/AttachHis/fe7510ea-01e4-4f93-99bd-b41007aebe1d.pdf",
+              "date": "2026-08-05"
+            }
+          },
+          "order_book_cr": {
+            "history": {
+              "FY24": 69100.0,
+              "FY25": 65235.0,
+              "FY26": 67233.0
+            },
+            "source": {
+              "type": "annual_report",
+              "title": "Bharat Electronics Integrated Annual Report FY26",
+              "url": "https://www.bseindia.com/xml-data/corpfiling/AttachHis/fe7510ea-01e4-4f93-99bd-b41007aebe1d.pdf",
+              "date": "2026-08-05"
+            }
+          },
+          "order_inflow_cr": {
+            "history": {
+              "FY24": 32450.0,
+              "FY25": 17085.0,
+              "FY26": 26378.0
+            },
+            "forecast": {
+              "FY27": 48000.0,
+              "FY28": 44000.0,
+              "FY29": 48000.0,
+              "FY30": 52000.0,
+              "FY31": 56000.0
+            },
+            "source": {
+              "type": "concall",
+              "title": "BEL Q2 FY27 Earnings Call Transcript, Nov 2026",
+              "url": "https://www.bseindia.com/stockinfo/AnnPdfOpen.aspx?Pname=ae1ae7ce-d870-47a4-900c-c087a6e84e65.pdf",
+              "date": "2026-11-06"
+            }
+          },
+          "execution_rate": {
+            "history": {
+              "FY24": 0.32,
+              "FY25": 0.3032,
+              "FY26": 0.3737
+            },
+            "forecast": {
+              "FY27": 0.452,
+              "FY28": 0.435,
+              "FY29": 0.455,
+              "FY30": 0.46,
+              "FY31": 0.46
+            },
+            "source": {
+              "type": "concall",
+              "title": "BEL Q2 FY27 Earnings Call Transcript, Nov 2026",
+              "url": "https://www.bseindia.com/stockinfo/AnnPdfOpen.aspx?Pname=ae1ae7ce-d870-47a4-900c-c087a6e84e65.pdf",
+              "date": "2026-11-06"
+            }
+          }
+        }
+      },
+      {
+        "name": "Non-defence systems and exports",
+        "kpis": {
+          "revenue_cr": {
+            "history": {
+              "FY24": 1720.0,
+              "FY25": 2020.0,
+              "FY26": 2340.0
+            },
+            "source": {
+              "type": "annual_report",
+              "title": "Bharat Electronics Integrated Annual Report FY26",
+              "url": "https://www.bseindia.com/xml-data/corpfiling/AttachHis/fe7510ea-01e4-4f93-99bd-b41007aebe1d.pdf",
+              "date": "2026-08-05"
+            }
+          },
+          "order_book_cr": {
+            "history": {
+              "FY24": 6834.0,
+              "FY25": 6415.0,
+              "FY26": 6649.0
+            },
+            "source": {
+              "type": "annual_report",
+              "title": "Bharat Electronics Integrated Annual Report FY26",
+              "url": "https://www.bseindia.com/xml-data/corpfiling/AttachHis/fe7510ea-01e4-4f93-99bd-b41007aebe1d.pdf",
+              "date": "2026-08-05"
+            }
+          },
+          "order_inflow_cr": {
+            "history": {
+              "FY24": 3062.0,
+              "FY25": 1601.0,
+              "FY26": 2574.0
+            },
+            "forecast": {
+              "FY27": 4500.0,
+              "FY28": 4200.0,
+              "FY29": 4600.0,
+              "FY30": 5000.0,
+              "FY31": 5400.0
+            },
+            "source": {
+              "type": "exchange_filing",
+              "title": "BEL FY26 Provisional Turnover and Order Book Update",
+              "url": "https://www.bseindia.com/stockinfo/AnnPdfOpen.aspx?Pname=058857a1-31d6-4c77-b9c7-ceac39e3388c.pdf",
+              "date": "2026-11-13"
+            }
+          },
+          "execution_rate": {
+            "history": {
+              "FY24": 0.31,
+              "FY25": 0.2956,
+              "FY26": 0.3648
+            },
+            "forecast": {
+              "FY27": 0.44,
+              "FY28": 0.425,
+              "FY29": 0.425,
+              "FY30": 0.425,
+              "FY31": 0.425
+            },
+            "source": {
+              "type": "concall",
+              "title": "BEL Q2 FY27 Earnings Call Transcript, Nov 2026",
+              "url": "https://www.bseindia.com/stockinfo/AnnPdfOpen.aspx?Pname=ae1ae7ce-d870-47a4-900c-c087a6e84e65.pdf",
+              "date": "2026-11-06"
+            }
+          }
+        }
+      },
+      {
+        "name": "Services and other operating revenue",
+        "kind": "other",
+        "kpis": {
+          "revenue_cr": {
+            "history": {
+              "FY24": 698.0,
+              "FY25": 799.0,
+              "FY26": 890.0
+            },
+            "source": {
+              "type": "annual_report",
+              "title": "Bharat Electronics Integrated Annual Report FY26",
+              "url": "https://www.bseindia.com/xml-data/corpfiling/AttachHis/fe7510ea-01e4-4f93-99bd-b41007aebe1d.pdf",
+              "date": "2026-08-05"
+            }
+          },
+          "revenue_growth": {
+            "history": {
+              "FY24": 0.14,
+              "FY25": 0.145,
+              "FY26": 0.114
+            },
+            "forecast": {
+              "FY27": 0.15,
+              "FY28": 0.14,
+              "FY29": 0.13,
+              "FY30": 0.12,
+              "FY31": 0.12
+            },
+            "source": {
+              "type": "concall",
+              "title": "BEL Q2 FY27 Earnings Call Transcript, Nov 2026",
+              "url": "https://www.bseindia.com/stockinfo/AnnPdfOpen.aspx?Pname=ae1ae7ce-d870-47a4-900c-c087a6e84e65.pdf",
+              "date": "2026-11-06"
+            }
+          }
+        }
+      }
+    ]
+  }
+}
