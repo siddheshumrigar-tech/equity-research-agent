@@ -120,7 +120,8 @@ def write_residual_income(wb, ctx: BankCtx):
                 _put(ws, R["g_book"], 2 + j, f"={ctx.cell(S_BS, 'total_equity', i - 1)}", F_NUM)
                 _put(ws, R["g_profit"], 2 + j, f"={ctx.cell(S_IS, 'profit_attributable', i)}", F_NUM)
                 _put(ws, R["g_removed"], 2 + j,
-                     f"={B('g_ratio')}*{ctx.cell(S_BS, 'avg_assets', i)}*(1-{ctx.dy('tax_rate', i)})",
+                     f"=MIN({B('g_ratio')}*{ctx.cell(S_BS, 'avg_assets', i)},"
+                     f"MAX(0,{ctx.cell(S_IS, 'other_income_normal', i)}))*(1-{ctx.dy('tax_rate', i)})",
                      F_NUM)
                 book = f"={cell('g_book', j)}-{B('g_cost')}"
                 profit = f"={cell('g_profit', j)}-{cell('g_removed', j)}"
@@ -184,7 +185,8 @@ def write_residual_income(wb, ctx: BankCtx):
         _put(ws, R["g_ratio"], 2, f"={q(S_VAL)}!$C${V['grp_ratio']}", '0.0000%')
         ws.cell(R["g_book"], 1, "Opening net worth, reported basis")
         ws.cell(R["g_profit"], 1, "Attributable profit, reported basis")
-        _label(ws, R["g_removed"], 1, "Subsidiary dividends after tax removed = ratio x average assets x (1 - tax rate)")
+        _label(ws, R["g_removed"], 1, "Subsidiary dividends after tax removed = MIN(ratio x average assets, forecast other income) x "
+                                         "(1 - tax rate)")
     ctx.refs.update({"ri_now": f"{q(S_RI)}!$B${R['v_now']}", "ri_12m": f"{q(S_RI)}!$B${R['v_12m']}"})
     ws.freeze_panes = "B6"
     ws.sheet_view.showGridLines = False

@@ -198,6 +198,29 @@ def test_bank_build_and_sum_of_the_parts_recalculate(case, scenario):
         assert any(str(x).startswith("Bank group:") for x in items) and any(str(x).startswith("Bank build:") for x in items)
 
 
+# ---- real sourced sum of the parts (review M3): SBIN in base, bull and bear --- #
+@pytest.mark.parametrize("scenario", ["base", "bull", "bear"])
+def test_real_sbin_sum_of_the_parts_recalculates_in_every_scenario(scenario):
+    """Drivers!C4 = 1 / 2 / 3: the workbook of the real SBI group recalculates to the Python scenario, including
+    the 12-month subsidiary roll-forward (L1), the current-denominator factors (L2) and the capped dividend removal
+    (L3)."""
+    n, worst = _parity("SBIN_REAL_SOTP", scenario)
+    assert n >= 650 and worst < 1e-9
+    res = case_result("SBIN_REAL_SOTP")
+    _, cmap = case_workbook("SBIN_REAL_SOTP")
+    vals = case_values("SBIN_REAL_SOTP", scenario)
+    V, S = cmap["rows"][S_VAL], cmap["rows"][S_SCEN]
+    v = scenario_valuation(res, scenario)
+    assert vals[("VALUATION SUMMARY", f"C{V['target']}")] == pytest.approx(v.target_price, abs=0.01)
+    assert vals[("VALUATION SUMMARY", f"C{V['grp_ps']}")] == pytest.approx(v.subsidiaries_value, abs=0.01)
+    assert vals[("VALUATION SUMMARY", f"C{V['grp_ps_today']}")] == pytest.approx(
+        v.group["subsidiaries_value_per_share_today"], abs=0.01)
+    for col, s in (("B", "bull"), ("C", "base"), ("D", "bear")):
+        assert vals[("SCENARIOS", f"{col}{S['target']}")] == pytest.approx(res.valuation.scenarios[s].target, abs=0.01)
+    assert vals[("SCENARIOS", f"E{S['target']}")] == pytest.approx(res.valuation.scenarios[scenario].target, abs=0.01)
+    assert vals[("CHECKS", f"D{cmap['rows'][S_CHK]['master']}")] == "OK"
+
+
 # ---- structure --------------------------------------------------------------- #
 @pytest.mark.parametrize("case", ["HDFCBANK", "LICHSGFIN", "HDFC_GROUP_BUILD"])
 def test_sheets_and_what_is_a_formula(case):

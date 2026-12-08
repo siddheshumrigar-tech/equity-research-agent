@@ -24,7 +24,7 @@ from ..market_data import MarketData, MarketSnapshot, apply_snapshot, build_snap
 from ..screener_client import ScreenerClient
 from ..technicals import Technicals, compute_technicals
 from .build import (INFO_KPIS, MODEL_KPIS, BankBuild, GroupDetection, GroupSOTP, LenderInputs, apply_bank_build,
-                    detect_group, load_lender_inputs, make_build, make_group, parse_lender_inputs,
+                    detect_group, load_lender_inputs, make_build, make_group, parse_lender_inputs, resolve_listed_values,
                     validate_bank_group)
 from .checks import gross_npa_series, leverage_bound, run_bank_checks
 from .data import KIND_LABELS, Classification, LenderRaw, fetch_lender
@@ -123,6 +123,8 @@ def analyse_lender(symbol: str, cache_dir: str | Path = "cache", offline: bool =
         grp_errs = validate_bank_group(raw_ai["bank_group"])
         if grp_errs:
             raise InputValidationError("analyst_inputs.json failed validation:\n  - " + "\n  - ".join(grp_errs))
+        # listed subsidiaries given by NSE symbol: their market cap from Screener (cache, or live when online)
+        raw_ai = {**raw_ai, "bank_group": resolve_listed_values(raw_ai["bank_group"], client)}
         alone = lr.view(False)
         if alone is None:
             raise InputValidationError(f"analyst_inputs.json bank_group: Screener has no standalone figures for "
@@ -541,6 +543,8 @@ LENDER_INPUTS_SCHEMA = {
         "holding_company_discount": {"value": 0.20, "source": SOURCE_EXAMPLE},
         "subsidiaries": [{"name": "Listed subsidiary", "stake": 0.50, "listed": True, "value_cr": 0,
                           "source": SOURCE_EXAMPLE},
+                         {"name": "Listed subsidiary, market cap fetched", "stake": 0.50, "listed": True,
+                          "symbol": "NSESYMBOL", "source": SOURCE_EXAMPLE},
                          {"name": "Unlisted subsidiary", "stake": 1.0, "listed": False, "value_cr": 0,
                           "method": "e.g. 2.0x FY26 book value", "source": SOURCE_EXAMPLE}]},
     "terminal": {"growth": 0.05, "rationale": "...", "source": SOURCE_EXAMPLE},
@@ -575,7 +579,9 @@ LENDER_INPUT_RULES = {
                   "profit, and each subsidiary is added at stake x value_cr x (1 - holding-company discount). "
                   "value_cr is the value of 100% of the subsidiary's equity: its market capitalisation on the "
                   "valuation date when listed (state the date in the source), a sourced estimate with 'method' when "
-                  "unlisted. Every figure needs a source.",
+                  "unlisted. A listed subsidiary may give its NSE 'symbol' (e.g. 'HDFCLIFE') and omit value_cr: "
+                  "the market cap is then read from its Screener page (offline it must be cached, else exit 5). "
+                  "Every figure needs a source.",
     "consensus": "Optional comparison-only block (changes no model number). Accepts target_price (or target), "
                  "target_low, target_high, analyst_count (or analysts), rating, as_of, flat forecast figures "
                  "(fy1_nii_cr, fy2_nii_cr, fy1_net_profit_cr, fy2_net_profit_cr, fy1_eps, fy2_eps) or "
