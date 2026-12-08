@@ -266,8 +266,26 @@ def test_research_pack_reports_segments_and_detection():
 
 
 # --------------------------------------------------------------------------- #
-# shareholding pattern: promoter pledge (parser only; not wired into the draft yet)
+# shareholding pattern: promoter pledge wired into store & latest_pledge
 # --------------------------------------------------------------------------- #
+def _shp_bytes_for(symbol: str, as_of: str, pledged: int | None, promoter: int = 100000) -> bytes:
+    text = (FILINGS / "shareholding" / "SHP_1763386_04122026051332_WEB.xml").read_text(encoding="utf-8")
+    text = text.replace(">SIMPLEXINF<", f">{symbol}<")
+    text = text.replace("2026-11-30", as_of)
+    text = text.replace(">30200267<", f">{promoter}<")
+    if pledged is None:
+        text = text.replace(
+            "<in-bse-shp:WhetherAnySharesHeldByPromotersAreEncumberedUnderPledged contextRef=\"MainI\">true",
+            "<in-bse-shp:WhetherAnySharesHeldByPromotersAreEncumberedUnderPledged contextRef=\"MainI\">false",
+        )
+        import re as _re
+
+        text = _re.sub(r"<in-bse-shp:NumberOfSharesEncumbered[^>]*>[^<]*</[^>]+>", "", text)
+    else:
+        text = text.replace(">9421636<", f">{pledged}<")
+    return text.encode("utf-8")
+
+
 def test_pledge_from_shareholding_pattern():
     from equity_agent.filings import parse_shareholding_xbrl
 
@@ -276,6 +294,7 @@ def test_pledge_from_shareholding_pattern():
     assert pledged["symbol"] == "SIMPLEXINF" and pledged["as_of"] == "2026-11-30" and pledged["any_pledge"] is True
     assert (pledged["pledged_shares"], pledged["promoter_shares"]) == (9421636.0, 30200267.0)
     assert pledged["pledged_share"] == pytest.approx(0.312, abs=5e-4)  # the filing's own figure: 31.2%
+    assert pledged.kind == "shareholding" and pledged.symbol == "SIMPLEXINF"
     clean = parse_shareholding_xbrl((shp / "SHP_1763113_03122026040247_WEB.xml").read_bytes())
     assert clean["symbol"] == "ALLCARGO" and clean["any_pledge"] is False and clean["as_of"] == "2026-09-30"
     assert clean["pledged_share"] == 0.0 and clean["promoter_shares"] == 603369203.0
@@ -287,3 +306,78 @@ def test_pledge_from_shareholding_pattern():
     assert parse_shareholding_xbrl(no_count)["pledged_share"] is None
     with pytest.raises(DataValidationError, match="not a shareholding-pattern filing"):
         parse_shareholding_xbrl((FILINGS / "TCS" / "INDAS_104549_1090527_12042024090154.xml").read_bytes())
+
+
+def test_store_accepts_results_and_shareholding_and_directory(tmp_path):
+    from equity_agent.analyst_inputs import pledge_errors
+    from equity_agent.filings import latest_pledge
+
+    staging = tmp_path / "incoming"
+    staging.mkdir()
+    for p in (FILINGS / "TCS").glob("*.xml"):
+        shutil.copy(p, staging / p.name)
+    (staging / "SHP_TCS_Q1.xml").write_bytes(_shp_bytes_for("TCS", "2026-06-30", 8000, 100000))
+    (staging / "SHP_TCS_Q2.xml").write_bytes(_shp_bytes_for("TCS", "2026-09-30", 12000, 100000))
+    # unrelated symbol and junk XML in the incoming directory are skipped during directory ingest
+    shutil.copy(FILINGS / "shareholding" / "SHP_1763386_04122026051332_WEB.xml", staging / "other_shp.xml")
+    (staging / "broken.xml").write_text("<html>not xml", encoding="utf-8")
+
+    store = FilingStore.in_cache(tmp_path / "cache", "TCS")
+    added = store.add(staging)
+    assert len(added) == 5
+    index = json.loads((store.dir / "index.json").read_text(encoding="utf-8"))
+    assert index["SHP_TCS_Q2.xml"]["kind"] == "shareholding"
+    assert index["INDAS_104549_1090527_12042024090154.xml"]["kind"] == "results"
+
+    # load() stays backward-compatible and does not complain about valid shareholding files
+    results_only, notes = store.load()
+    assert len(results_only) == 3 and notes == []
+    pledges_only, p_notes = store.load_pledge()
+    assert len(pledges_only) == 2 and p_notes == []
+    all_res, all_shp, all_notes = store.load_all()
+    assert len(all_res) == 3 and len(all_shp) == 2 and all_notes == []
+
+    lp = latest_pledge(all_shp)
+    assert lp["pledged_share"] == pytest.approx(0.12)
+    assert lp["as_of"] == "2026-09-30"
+    assert lp["previous_share"] == pytest.approx(0.08)
+    assert lp["previous_as_of"] == "2026-06-30"
+    assert lp["source"]["type"] == "exchange_filing" and lp["source"]["document"] == "SHP_TCS_Q2.xml"
+    assert pledge_errors(lp) == []
+
+    # single shareholding filing -> no previous_share
+    single = latest_pledge([all_shp[0]])
+    assert "previous_share" not in single and "previous_as_of" not in single and pledge_errors(single) == []
+    assert latest_pledge([]) is None
+
+    # directory with no filings for the requested symbol raises DataValidationError
+    empty_dir = tmp_path / "empty_dir"
+    empty_dir.mkdir()
+    with pytest.raises(DataValidationError, match="no results or shareholding XBRL filings"):
+        store.add(empty_dir)
+
+
+def test_nse_cookie_warmup_retries_after_403(tmp_path):
+    sample = (FILINGS / "TCS" / "INDAS_104549_1090527_12042024090154.xml").read_bytes()
+    url = "https://nsearchives.nseindia.com/corporate/xbrl/INDAS_104549_1090527_12042024090154.xml"
+
+    class WarmSession:
+        def __init__(self):
+            self.calls = []
+            self.warmed = False
+
+        def get(self, target, **kw):
+            self.calls.append((target, kw.get("headers", {}).get("Referer")))
+            if target == "https://www.nseindia.com/":
+                self.warmed = True
+                return _Resp(b"ok", 200)
+            if not self.warmed:
+                return _Resp(b"Access Denied", 403)
+            return _Resp(sample, 200)
+
+    sess = WarmSession()
+    store = FilingStore.in_cache(tmp_path, "TCS")
+    filing = store.add_url(url, session=sess)
+    assert filing.symbol == "TCS"
+    assert [u for u, _ in sess.calls] == [url, "https://www.nseindia.com/", url]
+    assert sess.calls[-1][1] == "https://www.nseindia.com/"

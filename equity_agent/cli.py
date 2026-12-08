@@ -107,6 +107,9 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--refresh", action="store_true",
                     help="Ignore the cache and download fresh data (coverage mode: also re-run tickers whose "
                          "result is still fresh)")
+    ap.add_argument("--refresh-market", action="store_true",
+                    help="Refresh the 10-year G-sec yield and derived INR risk-free rate in config/market.json "
+                         "(CCIL, then RBI) before running; cannot be combined with --offline")
     ap.add_argument("--offline", action="store_true", help="Use cached data only (no network)")
     ap.add_argument("--monte-carlo", action="store_true",
                     help="Add the Monte Carlo distribution of the target (stored snapshot; same as "
@@ -118,10 +121,15 @@ def build_parser() -> argparse.ArgumentParser:
                          "<SYMBOL>_analyst_inputs.json (optional) from the output folder")
     ap.add_argument("--narrative", help="Path to narrative.json (default: <output-dir>/<SYMBOL>_narrative.json)")
     ap.add_argument("--analyst-inputs", help="Path to analyst_inputs.json (default: <output-dir>/<SYMBOL>_analyst_inputs.json)")
-    ap.add_argument("--fetch-filing", action="append", default=[], metavar="URL_OR_FILE",
-                    help="Add a results filing (XBRL .xml) to <cache-dir>/<SYMBOL>/filings/: an https URL on the "
-                         "exchange archive hosts is downloaded, a local file is copied. Repeatable. Its segment "
-                         "table pre-fills <SYMBOL>_analyst_inputs.draft.json; it does not change the model")
+    ap.add_argument("--fetch-filing", action="append", default=[], metavar="URL_OR_PATH",
+                    help="Add results or shareholding-pattern XBRL (.xml) filing(s) to <cache-dir>/<SYMBOL>/filings/: "
+                         "an https URL on the exchange archive hosts is downloaded, a local .xml file or directory of "
+                         ".xml files is copied. Repeatable. Pre-fills <SYMBOL>_analyst_inputs.draft.json; never "
+                         "changes the model")
+    ap.add_argument("--discover-filings", action="store_true",
+                    help="Discover direct XBRL (.xml) filing links on allowed exchange hosts from Screener's documents "
+                         "section and attempt to download them into <cache-dir>/<SYMBOL>/filings/ (failures become "
+                         "warnings instead of aborting the run)")
     ap.add_argument("--refresh-if-new-results", action="store_true",
                     help="Results-day refresh: re-run (with fresh data) only when Screener shows a newer quarter "
                          "than the last result for the ticker, and write <SYMBOL>_what_changed.json / .md. "
@@ -129,6 +137,29 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--fresh-hours", type=float, default=24.0, metavar="H",
                     help="Coverage mode: a re-run skips tickers with a result younger than this (default 24)")
     return ap
+
+
+def _refresh_market(args) -> "int | None":
+    """Update ``config/market.json`` in place when ``--refresh-market`` is given; return exit code on error."""
+    from . import config as config_mod, market_refresh
+    from .errors import NetworkError
+
+    try:
+        if args.offline:
+            raise NetworkError("--offline cannot be combined with --refresh-market: refreshing G-sec yields requires "
+                               "network access.")
+        prop = market_refresh.refresh(config_mod.CONFIG_PATH, write=True)
+    except EquityAgentError as exc:
+        if args.ticker is not None:
+            out = Path(args.output_dir)
+            out.mkdir(parents=True, exist_ok=True)
+            _write_error(out, _symbol(args.ticker), exc.__class__.__name__, str(exc), exc.exit_code)
+        print(f"ERROR ({exc.__class__.__name__}): {exc}", file=sys.stderr)
+        return exc.exit_code
+    state = "updated" if prop.changed else "unchanged"
+    print(f"Market inputs {state} ({prop.quote.as_of}: 10Y G-sec {prop.new['gsec_10y_yield']:.2%}, "
+          f"Rf {prop.new['risk_free_rate']:.2%})", file=sys.stderr)
+    return None
 
 
 def main(argv=None) -> int:
@@ -142,10 +173,18 @@ def main(argv=None) -> int:
             if value:
                 ap.error(f"{flag} works with --ticker only: coverage mode (--tickers / --watchlist) produces "
                          f"drafts; render each final report with --ticker <SYMBOL> --render.")
+        if args.refresh_market:
+            err = _refresh_market(args)
+            if err is not None:
+                return err
         return _run_coverage(ap, args)
+    if args.refresh_if_new_results and args.render:
+        ap.error("--refresh-if-new-results re-runs a draft with fresh data; it cannot be combined with --render.")
+    if args.refresh_market:
+        err = _refresh_market(args)
+        if err is not None:
+            return err
     if args.refresh_if_new_results:
-        if args.render:
-            ap.error("--refresh-if-new-results re-runs a draft with fresh data; it cannot be combined with --render.")
         return _run_if_new_results(args)
     return _run_single(args)
 
@@ -167,21 +206,25 @@ def _run_single(args) -> int:
     try:
         if args.fetch_filing:
             from .errors import NetworkError
-            from .filings import FilingStore
+            from .filings import FilingStore, ResultsFiling
 
             store = FilingStore.in_cache(args.cache_dir, symbol)
             for item in args.fetch_filing:
                 if args.offline and str(item).lower().startswith("http"):
                     raise NetworkError(f"--offline: {item} not downloaded; pass a local file instead.")
-                filing = store.add(item)
-                print(f"Filing added: {filing.file} ({'consolidated' if filing.consolidated else 'standalone'}, "
-                      f"{len(filing.periods)} period(s))", file=sys.stderr)
+                for filing in store.add_many(item):
+                    if isinstance(filing, ResultsFiling):
+                        detail = f"{'consolidated' if filing.consolidated else 'standalone'}, {len(filing.periods)} period(s)"
+                    else:
+                        detail = f"shareholding pattern as of {filing.get('as_of')}"
+                    print(f"Filing added: {filing.file} ({detail})", file=sys.stderr)
                 if str(item).lower().startswith("http") and item != args.fetch_filing[-1]:
                     import time
 
                     time.sleep(1.0)  # one request per second to the archive host
         res = analyse(symbol, cache_dir=args.cache_dir, offline=args.offline, refresh=args.refresh and not args.render,
-                      analyst_inputs_path=ai_path if ai_path.exists() else None, frozen_cache=args.render)
+                      analyst_inputs_path=ai_path if ai_path.exists() else None, frozen_cache=args.render,
+                      discover_filings=bool(args.discover_filings and not args.render))
         if args.render:
             from equity_agent.checks import high_flags
             from equity_agent.narrative import load_narrative

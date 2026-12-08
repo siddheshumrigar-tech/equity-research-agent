@@ -64,6 +64,7 @@ from .model_engine import Forecast, run_forecast
 from .ratios import enterprise_value
 
 _MONTH = {m: i for i, m in enumerate(["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"], 1)}
+MONTH_NUM = _MONTH
 WACC_STEPS = [-0.01, -0.005, 0.0, 0.005, 0.01]
 G_STEPS = [-0.01, -0.005, 0.0, 0.005, 0.01]
 GROWTH_STEPS = [-0.02, -0.01, 0.0, 0.01, 0.02]

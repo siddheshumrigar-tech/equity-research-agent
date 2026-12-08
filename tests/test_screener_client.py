@@ -109,7 +109,12 @@ def test_bank_layout_detection(raw_tata):
     (["Finance", "Holding Company"], "a financial holding company"),
     (["Finance", "Investment Company"], "an investment company"),
     (["Finance", "Non Banking Financial Company (NBFC)"], None),
+    (["Capital Markets", "Exchange and Data Platform"], None),
     (["Capital Markets", "Asset Management Company"], None),
+    (["Capital Markets", "Stockbroking & Allied"], None),
+    (["Financial Services", "Financial Services", "Capital Markets", "Exchange and Data Platform"], None),
+    (["Financial Services", "Financial Services", "Capital Markets", "Asset Management Company"], None),
+    (["Financial Services", "Financial Services", "Capital Markets", "Stockbroking & Allied"], None),
     (["IT - Software", "Computers - Software & Consulting"], None),
     (["Information Technology", "Information Technology", "IT - Software", "Computers - Software & Consulting"], None),
     ([], None),
@@ -168,3 +173,41 @@ def test_peer_snapshot_drops_unsupported_financials(monkeypatch, fixtures_dir, p
     c = _client_with_path(monkeypatch, fixtures_dir, path, path)
     monkeypatch.setattr(peers, "parse_company_page", sc.parse_company_page)  # peers imported the name; use the patched one
     assert (peers.fetch_peer_snapshot(c, "TCS", True) is not None) == kept
+
+
+@pytest.mark.parametrize("path, expected_sector, expected_industry", [
+    # Exact live Screener classification paths verified for BSE/MCX, HDFCAMC and ANGELONE
+    (["Capital Markets", "Exchange and Data Platform"], "Capital Markets", "Exchange and Data Platform"),
+    (["Capital Markets", "Asset Management Company"], "Capital Markets", "Asset Management Company"),
+    (["Capital Markets", "Stockbroking & Allied"], "Capital Markets", "Stockbroking & Allied"),
+    (["Financial Services", "Financial Services", "Capital Markets", "Stockbroking & Allied"],
+     "Financial Services", "Stockbroking & Allied"),
+])
+def test_non_lender_capital_markets_financials_run_through_industrial_model(
+    monkeypatch, fixtures_dir, path, expected_sector, expected_industry
+):
+    """Exchanges, asset managers and brokers report in Screener's industrial layout under 'Capital Markets':
+    they are accepted by ScreenerClient, kept as peers, and modelled by the industrial pipeline (exit 0),
+    whereas if any of those paths appeared on a bank-layout page, bank.data.kind_from_path rejects it (exit 3)."""
+    from equity_agent import peers, screener_client as sc
+    from equity_agent.bank.data import kind_from_path
+    from equity_agent.financials import build_financials
+    from equity_agent.pipeline import analyse
+
+    c = _client_with_path(monkeypatch, fixtures_dir, path, path)
+    monkeypatch.setattr(peers, "parse_company_page", sc.parse_company_page)
+
+    raw = c.fetch_company("TCS")
+    assert raw.sector_path == path and not is_bank_layout(raw.tables)
+    fin = build_financials(raw)
+    assert (fin.sector, fin.industry) == (expected_sector, expected_industry)
+    assert peers.fetch_peer_snapshot(c, "TCS", True) is not None
+
+    res = analyse("TCS", cache_dir=fixtures_dir, offline=True, client=c)
+    assert not getattr(res, "is_lender", False)
+    assert (res.fin.sector, res.fin.industry) == (expected_sector, expected_industry)
+    assert res.valuation.target_price > 0
+
+    with pytest.raises(BankNotSupported) as exc:
+        kind_from_path(path)
+    assert exc.value.exit_code == 3 and "neither a bank nor a lending NBFC" in str(exc.value)

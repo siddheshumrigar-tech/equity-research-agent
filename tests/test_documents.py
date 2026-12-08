@@ -82,3 +82,103 @@ def test_raw_company_and_research_pack_carry_the_documents(raw_tcs, res_tcs):
     assert block["count"] == 96 and block["by_type"]["annual_report"] == 15
     assert block["items"][0]["type"] == "announcement" and "how_to_use" in block
     assert any("documents" in line for line in pack["how_to_use"])
+
+
+def test_discover_filing_urls_filters_to_allowed_xbrl():
+    from equity_agent.documents import discover_filing_urls
+
+    u1 = "https://nsearchives.nseindia.com/corporate/xbrl/INTEGRATED_FILING_INDAS_1663345_04052026060334_WEB.xml"
+    u2 = "https://www.bseindia.com/XBRLFILES/SHP_1763386_04122026051332_WEB.xml"
+    docs = [
+        {"type": "announcement", "title": "Q4 results", "url": u1},
+        {"type": "announcement", "title": "Duplicate", "url": u1},
+        {"type": "announcement", "title": "PDF notice", "url": "https://www.bseindia.com/AttachHis/a.pdf",
+         "summary": f"XBRL filed at {u2} and https://evil.example.com/bad.xml"},
+        {"type": "annual_report", "title": "AR 2026", "url": "https://www.bseindia.com/AttachHis/ar.pdf"},
+        {"type": "announcement", "title": "Insecure", "url": "http://nsearchives.nseindia.com/corporate/xbrl/a.xml"},
+        {"type": "announcement", "title": "Wrong host", "url": "https://www.tcs.com/corporate/xbrl/a.xml"},
+    ]
+    assert discover_filing_urls(docs) == [u1, u2]
+
+
+def test_cli_discover_filings_ingests_valid_and_warns_on_403(tmp_path, monkeypatch):
+    import shutil
+    from pathlib import Path
+    import generate_equity_report
+    from equity_agent.errors import NetworkError
+    from equity_agent.filings import FilingStore
+
+    root = Path(__file__).resolve().parents[1]
+    screener = root / "tests" / "fixtures" / "screener"
+    filings = root / "tests" / "fixtures" / "filings"
+    cache, out = tmp_path / "cache", tmp_path / "out"
+    shutil.copytree(screener / "TATATECH", cache / "TATATECH")
+
+    good_url = "https://nsearchives.nseindia.com/corporate/xbrl/INTEGRATED_FILING_INDAS_1663345_04052026060334_WEB.xml"
+    bad_url = "https://www.bseindia.com/XBRLFILES/blocked.xml"
+    wrong_sym_url = "https://nsearchives.nseindia.com/corporate/xbrl/INDAS_104634_1106038_22042024074704.xml"
+
+    # Inject candidate XBRL links into the cached Screener HTML's documents section
+    page_path = cache / "TATATECH" / "consolidated" / "page.html"
+    html = page_path.read_text(encoding="utf-8")
+    injected = (
+        f'<div class="documents"><h3>Announcements</h3><ul>'
+        f'<li><a href="{good_url}">Q4 XBRL</a></li>'
+        f'<li><a href="{bad_url}">Blocked XBRL</a></li>'
+        f'<li><a href="{wrong_sym_url}">Wrong symbol XBRL</a></li>'
+        f'</ul></div>'
+    )
+    marker = '<section id="documents" class="card card-large">'
+    assert marker in html
+    html = html.replace(marker, marker + injected, 1)
+    page_path.write_text(html, encoding="utf-8")
+
+    good_bytes = (filings / "TATATECH" / "INTEGRATED_FILING_INDAS_1663345_04052026060334_WEB.xml").read_bytes()
+    wrong_bytes = (filings / "RELIANCE" / "INDAS_104634_1106038_22042024074704.xml").read_bytes()
+
+    orig_save = FilingStore._save
+
+    def fake_add_url(self, url, session=None, timeout=30.0):
+        if url == bad_url:
+            raise NetworkError(f"HTTP 403 for {url}")
+        if url == wrong_sym_url:
+            return orig_save(self, "wrong.xml", wrong_bytes, url)
+        return orig_save(self, "INTEGRATED_FILING_INDAS_1663345_04052026060334_WEB.xml", good_bytes, url)
+
+    monkeypatch.setattr(FilingStore, "add_url", fake_add_url)
+    monkeypatch.setattr("equity_agent.pipeline.time", type("T", (), {"sleep": staticmethod(lambda _s: None)}),
+                        raising=False)
+    import time as time_mod
+
+    monkeypatch.setattr(time_mod, "sleep", lambda _s: None)
+    from equity_agent import market_data as md_mod
+
+    orig_fetch_md = md_mod.fetch_market_data
+    monkeypatch.setattr("equity_agent.pipeline.fetch_market_data",
+                        lambda sym, cfg, **kw: orig_fetch_md(sym, cfg, **{**kw, "cache_dir": screener, "offline": True}))
+    from equity_agent.screener_client import ScreenerClient
+
+    orig_sc_init = ScreenerClient.__init__
+
+    def sc_init(self, cache_dir="cache", offline=False, refresh=False, ttl_seconds=None):
+        orig_sc_init(self, cache_dir=cache_dir, offline=True, refresh=False, ttl_seconds=None)
+        # Copy peer cache from fixture dir on demand
+        for sym_dir in screener.iterdir():
+            dst = Path(cache_dir) / sym_dir.name
+            if sym_dir.is_dir() and not dst.exists():
+                shutil.copytree(sym_dir, dst)
+
+    monkeypatch.setattr(ScreenerClient, "__init__", sc_init)
+
+    code = generate_equity_report.main([
+        "--ticker", "TATATECH", "--no-pdf", "--discover-filings",
+        "--cache-dir", str(cache), "--output-dir", str(out),
+    ])
+    assert code == 0
+    import json
+
+    summary = json.loads((out / "TATATECH_summary.json").read_text(encoding="utf-8"))
+    assert any("HTTP 403" in w for w in summary["warnings"])
+    assert any("RELIANCE" in w for w in summary["warnings"])
+    assert summary["files"]["analyst_inputs_draft"] is not None
+    assert (out / "TATATECH_analyst_inputs.draft.json").exists()

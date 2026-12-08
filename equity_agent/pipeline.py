@@ -60,6 +60,7 @@ class RunResult:
     history_path: Optional[str] = None
     documents: List[dict] = field(default_factory=list)  # primary-source links from the Screener page
     segment_history: object = None  # filings.SegmentHistory from the filings supplied for the company, or None
+    pledge_filings: List[dict] = field(default_factory=list)  # parsed shareholding-pattern XBRL filings
     filing_notes: List[str] = field(default_factory=list)
     draft_inputs: Optional[dict] = None  # draft_inputs.build_draft: never read back by the engine
     draft_path: Optional[str] = None
@@ -75,7 +76,7 @@ class RunResult:
 def analyse(symbol: str, cache_dir: str | Path = "cache", offline: bool = False, refresh: bool = False,
             cfg: Optional[dict] = None, client: Optional[ScreenerClient] = None,
             analyst_inputs_path: Optional[str | Path] = None, frozen_cache: bool = False,
-            filings_dir: Optional[str | Path] = None) -> RunResult:
+            filings_dir: Optional[str | Path] = None, discover_filings: bool = False) -> RunResult:
     """``frozen_cache`` reuses cached responses regardless of age (used by --render so numbers do not move
     between the draft and the final report); missing items are still downloaded.
 
@@ -101,12 +102,42 @@ def analyse(symbol: str, cache_dir: str | Path = "cache", offline: bool = False,
         return analyse_lender(symbol, cache_dir=cache_dir, offline=offline, refresh=refresh, cfg=cfg, client=client,
                               analyst_inputs_path=analyst_inputs_path, frozen_cache=frozen_cache)
     fin = build_financials(raw)
+    from .documents import discover_filing_urls
+    from .errors import DataValidationError
     from .filings import FilingStore, detect_multi_segment, segment_history
 
     store = (FilingStore(filings_dir, fin.symbol) if filings_dir is not None
              else FilingStore.in_cache(client.cache_dir, fin.symbol))
-    filings, filing_notes = store.load()
+    discover_warn: List[str] = []
+    if discover_filings:
+        candidate_urls = discover_filing_urls(list(getattr(raw, "documents", []) or []))
+        stored_urls = {
+            meta.get("url")
+            for name, meta in store._index().items()
+            if isinstance(meta, dict) and meta.get("url") and (store.dir / name).is_file()
+        }
+        pending_urls = [u for u in candidate_urls if u not in stored_urls]
+        if pending_urls and offline:
+            discover_warn.append(
+                f"Filing discovery skipped in offline mode ({len(pending_urls)} XBRL link(s) found)."
+            )
+        elif pending_urls:
+            import requests
+
+            disc_session = requests.Session()
+            for idx_u, url in enumerate(pending_urls):
+                try:
+                    store.add_url(url, session=disc_session)
+                except (NetworkError, DataValidationError) as exc:
+                    discover_warn.append(f"Filing discovery skipped {url}: {exc}")
+                if idx_u + 1 < len(pending_urls):
+                    import time
+
+                    time.sleep(0.5)
+    filings, pledge_filings, filing_notes = store.load_all()
     seg_hist = segment_history(filings, consolidated=fin.consolidated) if filings else None
+    fin.segment_history = seg_hist
+    fin.documents = list(getattr(raw, "documents", []) or [])
     fin.segments_detected = detect_multi_segment(
         seg_hist, float(cfg.get("multi_segment", {}).get("min_segment_share", 0.10)))
     analyst = load_analyst_inputs(analyst_inputs_path, fin.symbol) if analyst_inputs_path else None
@@ -158,16 +189,19 @@ def analyse(symbol: str, cache_dir: str | Path = "cache", offline: bool = False,
     mc = monte_carlo_mod.for_run(fin, drivers, val, cfg, analyst=analyst)
     palette = get_brand(fin.symbol, fin.logo_url, fin.website, client)
     warnings = (list(fin.warnings) + list(rb.warnings) + list(drivers.notes) + list(md.warnings) + list(snap.warnings) + list(val.warnings)
-                + peer_warn
+                + peer_warn + discover_warn
                 + (list(peers.warnings) if peers else []))
     from .draft_inputs import build_draft
 
     has_build = bool(analyst is not None and analyst.revenue_build)
-    draft = None if has_build else build_draft(fin, seg_hist, rb.detected, labels)
+    has_pledge = bool(analyst is not None and analyst.promoter_pledge)
+    draft = build_draft(fin, None if has_build else seg_hist, rb.detected, labels,
+                        pledge_filings=None if has_pledge else pledge_filings)
     return RunResult(fin=fin, drivers=drivers, forecast=forecast, valuation=val, palette=palette, market=md, cfg=cfg,
                      peers=peers, technicals=tech, snapshot=snap, flags=flags, analyst=analyst, warnings=warnings,
                      documents=list(getattr(raw, "documents", []) or []), segment_history=seg_hist,
-                     filing_notes=filing_notes, draft_inputs=draft, monte_carlo=mc, consensus=cons)
+                     pledge_filings=list(pledge_filings), filing_notes=filing_notes, draft_inputs=draft,
+                     monte_carlo=mc, consensus=cons)
 
 
 def write_outputs(res: RunResult, output_dir: str | Path = "output", make_pdf: bool = True) -> RunResult:

@@ -16,10 +16,11 @@ whether the base year is inside the tolerance the build requires (``revenue_buil
 """
 from __future__ import annotations
 
+import copy
 from datetime import date
 from typing import List, Optional
 
-from .filings import SegmentHistory
+from .filings import SegmentHistory, latest_pledge
 from .revenue_build import BASE_YEAR_TOLERANCE, MIN_HISTORY, OTHER, REGISTRY, UNIT_TEXT
 
 DRAFT_SUFFIX = "_analyst_inputs.draft.json"
@@ -80,18 +81,48 @@ def reconciliation(fin, hist: SegmentHistory) -> List[dict]:
 
 
 def build_draft(fin, hist: Optional[SegmentHistory], detected_template: str, forecast_labels: List[str],
-                today: Optional[str] = None) -> Optional[dict]:
-    """The draft analyst inputs, or None when no sourced segment history could be pre-filled.
+                today: Optional[str] = None, pledge_filings: Optional[list] = None,
+                pledge_draft: Optional[dict] = None) -> Optional[dict]:
+    """The draft analyst inputs, or None when neither sourced segment history nor shareholding pledge could be pre-filled.
 
     ``detected_template`` is the template the model detected for the company; a company on the generic template
     is offered the multi-segment template (segment revenue growth and EBITDA margin), the only one that needs no
-    sector KPIs."""
-    if not hist or not hist.years:
-        return None
-    years = [y for y in fin.years if y in hist.years]
-    if not years:
+    sector KPIs. ``pledge_filings`` / ``pledge_draft`` pre-fills ``promoter_pledge`` from shareholding-pattern XBRL."""
+    years = [y for y in fin.years if hist and hist.years and y in hist.years]
+    has_segments = bool(hist and hist.years and years)
+    pledge = copy.deepcopy(pledge_draft) if pledge_draft is not None else (
+        latest_pledge(pledge_filings) if pledge_filings else None)
+    if not has_segments and pledge is None:
         return None
     base = fin.years[-1]
+    if not has_segments:
+        todo = [
+            f"Check promoter_pledge ({pledge['pledged_share']:.1%} of promoter holding as of {pledge['as_of']}, "
+            "from the shareholding-pattern XBRL filing).",
+            f"Optional: add revenue_build ({REGISTRY[detected_template].label} template) or driver_overrides "
+            "with primary sources.",
+            f"When complete: delete \"draft\" and \"_draft\", set prepared_by and as_of, save as "
+            f"{fin.symbol}_analyst_inputs.json and run --render. The engine does not read this draft.",
+        ]
+        return {
+            "symbol": fin.symbol,
+            "draft": True,
+            "prepared_by": "equity-research-agent (pre-filled from exchange filings; not confirmed)",
+            "as_of": today or date.today().isoformat(),
+            "_draft": {
+                "status": "DRAFT. Not read by the engine and rejected by validation until the draft markers are "
+                          "removed. Promoter pledge is copied from the shareholding-pattern filing named in its source.",
+                "template": detected_template,
+                "base_year": _fy(base),
+                "history_years": [],
+                "history_complete": False,
+                "base_year_reconciles": None,
+                "reconciliation": [],
+                "promoter_pledge_prefilled": True,
+                "todo": todo,
+            },
+            "promoter_pledge": pledge,
+        }
     tpl_key = detected_template if REGISTRY[detected_template].builds else "multi_segment"
     tpl = REGISTRY[tpl_key]
     latest = hist.years[years[-1]]
@@ -156,6 +187,9 @@ def build_draft(fin, hist: Optional[SegmentHistory], detected_template: str, for
         todo.append(f"The model detected the {REGISTRY[detected_template].label.lower()} template (no segment "
                     "KPIs); this draft uses the multi-segment template (segment revenue growth and EBITDA "
                     "margin). Keep \"template\": \"multi_segment\" or delete revenue_build.")
+    if pledge is not None:
+        todo.append(f"Check promoter_pledge ({pledge['pledged_share']:.1%} of promoter holding as of "
+                    f"{pledge['as_of']}, from the shareholding-pattern XBRL filing).")
     todo.append(f"When complete: delete \"draft\" and \"_draft\", set prepared_by and as_of, save as "
                 f"{fin.symbol}_analyst_inputs.json and run --render. The engine does not read this draft.")
 
@@ -181,6 +215,9 @@ def build_draft(fin, hist: Optional[SegmentHistory], detected_template: str, for
             "segments": segments,
         },
     }
+    if pledge is not None:
+        draft["promoter_pledge"] = pledge
+        draft["_draft"]["promoter_pledge_prefilled"] = True
     if tpl.company_kpis:
         draft["revenue_build"]["company_kpis"] = {spec.key: empty(spec) for spec in tpl.company_kpis}
     if tpl.allows_other:

@@ -13,14 +13,15 @@ context of its own, and ``SegmentRevenue``, ``SegmentProfitLossBeforeTaxAndFinan
 
 What can and cannot be fetched by a script is recorded in ``docs/upgrade/step5-source-spike.md``: the XBRL files
 on the NSE archive host download without cookies once the URL is known, but the exchange listing APIs that give
-the URL refuse scripted requests. So this module never searches for filings. It
+the URL refuse scripted requests. So this module never searches for listing APIs. It
 
-* parses a file (``parse_results_xbrl``),
+* parses a results file (``parse_results_xbrl``) or a shareholding-pattern file (``parse_shareholding_xbrl``),
 * keeps the files a user or host agent supplies in ``<cache>/<SYMBOL>/filings/`` (``FilingStore``; a URL on an
-  allowed host is downloaded, a local file is copied), and
-* turns the annual periods into a segment history by fiscal year (``segment_history``).
+  allowed host is downloaded, a local file or directory is copied), and
+* turns the annual periods into a segment history by fiscal year (``segment_history``) and the shareholding
+  patterns into a pre-filled ``promoter_pledge`` block (``latest_pledge``).
 
-Nothing here changes the model: the history feeds the research pack and the draft analyst inputs
+Nothing here changes the model: the history and pledge feed the research pack and the draft analyst inputs
 (``draft_inputs.py``), which the engine never reads.
 """
 from __future__ import annotations
@@ -32,7 +33,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple, Union
 from urllib.parse import urlparse
 
 from .errors import DataValidationError, NetworkError
@@ -41,7 +42,7 @@ CRORE = 1e7
 # Hosts the spike found to serve filing files to a plain scripted GET (no cookies). nseindia.in is the mirror the
 # NSE site redirects to from outside India; the listing API returns its links.
 ALLOWED_HOSTS = ("nsearchives.nseindia.com", "archives.nseindia.com", "nsearchives.nseindia.in",
-                 "www.bseindia.com")
+                 "archives.nseindia.in", "www.bseindia.com")
 MAX_BYTES = 12 * 1024 * 1024  # standalone filings with long notes reach several MB; anything larger is not a result
 USER_AGENT = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
               "Chrome/124.0 Safari/537.36 equity-research-agent/5.0")
@@ -108,6 +109,7 @@ class ResultsFiling:
     file: str = ""  # file name in the store
     url: Optional[str] = None  # where it was downloaded from
     fetched_at: Optional[str] = None
+    kind: str = "results"
 
     @property
     def annual(self) -> Optional[SegmentPeriod]:
@@ -240,12 +242,47 @@ def parse_results_xbrl(data, file: str = "", url: Optional[str] = None) -> Resul
     return out
 
 
+class ShareholdingFiling(dict):
+    """Parsed shareholding-pattern XBRL filing (dict-compatible, with attribute access matching ``ResultsFiling``)."""
+
+    kind = "shareholding"
+    fetched_at: Optional[str] = None
+
+    def __getattr__(self, name: str):
+        if name in self:
+            return self[name]
+        raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
+
+    @property
+    def reference(self) -> dict:
+        return {"file": self.get("file") or "", "url": self.get("url"), "as_of": self.get("as_of")}
+
+
+StoredFiling = Union[ResultsFiling, ShareholdingFiling]
+
+
+def parse_filing_xbrl(data, file: str = "", url: Optional[str] = None) -> StoredFiling:
+    """Parse either a financial-results XBRL instance or a shareholding-pattern XBRL instance."""
+    try:
+        return parse_results_xbrl(data, file=file, url=url)
+    except DataValidationError as res_exc:
+        msg = str(res_exc)
+        if "not well-formed XML" in msg or "not an XBRL instance" in msg:
+            raise
+        try:
+            return parse_shareholding_xbrl(data, file=file, url=url)
+        except DataValidationError:
+            raise DataValidationError(
+                f"{file or 'filing'} is neither a financial-results nor a shareholding-pattern XBRL filing."
+            ) from res_exc
+
+
 # --------------------------------------------------------------------------- #
 # the store: <cache>/<SYMBOL>/filings/
 # --------------------------------------------------------------------------- #
 class FilingStore:
-    """Filing files supplied for one company. Reading is offline; ``add_url`` is the only network call and runs
-    only when the CLI is given ``--fetch-filing``."""
+    """Filing files supplied for one company (results XBRL and shareholding-pattern XBRL). Reading is offline;
+    ``add_url`` is the only network call and runs only when ``--fetch-filing`` or ``--discover-filings`` is given."""
 
     INDEX = "index.json"
 
@@ -267,67 +304,98 @@ class FilingStore:
             return {}
         return data if isinstance(data, dict) else {}
 
-    def _save(self, name: str, data: bytes, url: Optional[str]) -> ResultsFiling:
-        filing = parse_results_xbrl(data, file=name, url=url)  # refuse anything that is not a results filing
+    def _save(self, name: str, data: bytes, url: Optional[str]) -> StoredFiling:
+        filing = parse_filing_xbrl(data, file=name, url=url)
         if filing.symbol and filing.symbol != self.symbol:
             raise DataValidationError(f"{name} is a filing of {filing.symbol}, not {self.symbol}.")
         self.dir.mkdir(parents=True, exist_ok=True)
         (self.dir / name).write_bytes(data)
         index = self._index()
-        index[name] = {"url": url, "fetched_at": time.strftime("%Y-%m-%d %H:%M")}
+        index[name] = {"kind": filing.kind, "url": url, "fetched_at": time.strftime("%Y-%m-%d %H:%M")}
         (self.dir / self.INDEX).write_text(json.dumps(index, indent=1), encoding="utf-8")
         filing.fetched_at = index[name]["fetched_at"]
         return filing
 
-    def add_file(self, path: str | Path, url: Optional[str] = None) -> ResultsFiling:
+    def add_file(self, path: str | Path, url: Optional[str] = None) -> StoredFiling:
         """Copy a downloaded XBRL file into the store (a file already in the store keeps its recorded URL)."""
         p = Path(path)
         return self._save(p.name, p.read_bytes(), url or self._index().get(p.name, {}).get("url"))
 
-    def add_url(self, url: str, session=None, timeout: float = 30.0) -> ResultsFiling:
-        """Download one XBRL file from an allowed host (a single polite GET) and store it."""
+    def add_url(self, url: str, session=None, timeout: float = 30.0) -> StoredFiling:
+        """Download one XBRL file from an allowed host (with an optional polite NSE cookie warm-up on 401/403)."""
         parsed = urlparse(url)
         if parsed.scheme != "https" or parsed.hostname not in ALLOWED_HOSTS:
             raise DataValidationError(f"--fetch-filing takes an https URL on {', '.join(ALLOWED_HOSTS)}; got {url}.")
         name = re.sub(r"[^A-Za-z0-9._-]", "_", Path(parsed.path).name)
         if not name.lower().endswith(".xml"):
-            raise DataValidationError(f"--fetch-filing takes the XBRL (.xml) file of a results filing; got {url}.")
+            raise DataValidationError(f"--fetch-filing takes an XBRL (.xml) filing; got {url}.")
         if session is None:
             import requests
 
             session = requests.Session()
+        headers = {"User-Agent": USER_AGENT, "Accept": "*/*", "Accept-Language": "en-IN,en;q=0.9"}
         try:
-            resp = session.get(url, timeout=timeout, headers={"User-Agent": USER_AGENT, "Accept": "*/*",
-                                                              "Accept-Language": "en-IN,en;q=0.9"})
+            resp = session.get(url, timeout=timeout, headers=headers)
         except Exception as exc:  # requests.RequestException and friends
             raise NetworkError(f"Could not download {url}: {exc}") from exc
+        if resp.status_code in (401, 403) and (parsed.hostname or "").endswith(("nseindia.com", "nseindia.in")):
+            warm = "https://www.nseindia.in/" if (parsed.hostname or "").endswith(".in") else "https://www.nseindia.com/"
+            try:
+                session.get(warm, timeout=timeout, headers=headers)
+                resp = session.get(url, timeout=timeout, headers={**headers, "Referer": warm})
+            except Exception:
+                pass
         if resp.status_code != 200:
             raise NetworkError(f"HTTP {resp.status_code} for {url} (the exchange hosts refuse some scripted "
                                "requests; download the file in a browser and pass its path instead).")
         if len(resp.content) > MAX_BYTES:
-            raise DataValidationError(f"{url} is {len(resp.content) / 1e6:.1f} MB; a results filing is smaller.")
+            raise DataValidationError(f"{url} is {len(resp.content) / 1e6:.1f} MB; an XBRL filing is smaller.")
         return self._save(name, resp.content, url)
 
-    def add(self, item: str, session=None) -> ResultsFiling:
-        """A URL is downloaded; anything else is taken as a local file path."""
+    def add_dir(self, directory: str | Path) -> List[StoredFiling]:
+        """Ingest every ``*.xml`` file in ``directory`` that parses as a results or shareholding filing for ``self.symbol``."""
+        d = Path(directory)
+        if not d.is_dir():
+            raise DataValidationError(f"--fetch-filing: {directory} is not an existing directory.")
+        added: List[StoredFiling] = []
+        for xml_path in sorted(d.glob("*.xml")):
+            try:
+                added.append(self.add_file(xml_path))
+            except DataValidationError:
+                continue
+        if not added:
+            raise DataValidationError(f"--fetch-filing: no results or shareholding XBRL filings for {self.symbol} "
+                                      f"found in {directory}.")
+        return added
+
+    def add(self, item: str | Path, session=None) -> Union[StoredFiling, List[StoredFiling]]:
+        """A URL is downloaded; a local directory ingests matching ``*.xml`` files; a local file is copied."""
         if re.match(r"^https?://", str(item), re.I):
             return self.add_url(str(item), session=session)
         p = Path(item)
+        if p.is_dir():
+            return self.add_dir(p)
         if not p.is_file():
             raise DataValidationError(f"--fetch-filing: {item} is neither a URL nor an existing file.")
         return self.add_file(p)
 
-    def load(self) -> Tuple[List[ResultsFiling], List[str]]:
-        """Every stored filing that parses and belongs to the symbol, plus notes on the ones left out."""
-        filings: List[ResultsFiling] = []
+    def add_many(self, item: str | Path, session=None) -> List[StoredFiling]:
+        """Like ``add``, always returning a list of added filings (single file/URL -> 1-element list, dir -> all)."""
+        out = self.add(item, session=session)
+        return out if isinstance(out, list) else [out]
+
+    def load_all(self) -> Tuple[List[ResultsFiling], List[ShareholdingFiling], List[str]]:
+        """Stored results filings, stored shareholding filings, and notes on files left out."""
+        results: List[ResultsFiling] = []
+        pledges: List[ShareholdingFiling] = []
         notes: List[str] = []
         if not self.dir.is_dir():
-            return filings, notes
+            return results, pledges, notes
         index = self._index()
         for p in sorted(self.dir.glob("*.xml")):
             meta = index.get(p.name) or {}
             try:
-                f = parse_results_xbrl(p.read_bytes(), file=p.name, url=meta.get("url"))
+                f = parse_filing_xbrl(p.read_bytes(), file=p.name, url=meta.get("url"))
             except DataValidationError as exc:
                 notes.append(f"Filing {p.name} left out: {exc}")
                 continue
@@ -335,8 +403,21 @@ class FilingStore:
                 notes.append(f"Filing {p.name} left out: it belongs to {f.symbol}.")
                 continue
             f.fetched_at = meta.get("fetched_at")
-            filings.append(f)
-        return filings, notes
+            if isinstance(f, ResultsFiling):
+                results.append(f)
+            else:
+                pledges.append(f)
+        return results, pledges, notes
+
+    def load(self) -> Tuple[List[ResultsFiling], List[str]]:
+        """Every stored results filing that parses and belongs to the symbol, plus notes on the ones left out."""
+        results, _pledges, notes = self.load_all()
+        return results, notes
+
+    def load_pledge(self) -> Tuple[List[ShareholdingFiling], List[str]]:
+        """Every stored shareholding-pattern filing that parses and belongs to the symbol, plus notes."""
+        _results, pledges, notes = self.load_all()
+        return pledges, notes
 
 
 # --------------------------------------------------------------------------- #
@@ -435,21 +516,21 @@ def detect_multi_segment(hist: Optional[SegmentHistory], min_share: float = 0.10
 _SHP_PROMOTER = "ShareholdingOfPromoterAndPromoterGroup_ContextI"
 
 
-def parse_shareholding_xbrl(data, file: str = "", url: Optional[str] = None) -> dict:
+def parse_shareholding_xbrl(data, file: str = "", url: Optional[str] = None) -> ShareholdingFiling:
     """Promoter holding and pledge from a shareholding-pattern XBRL file (``in-bse-shp`` taxonomy).
 
     Returns ``symbol``, ``as_of`` (the date of the pattern), ``promoter_shares``, ``pledged_shares`` and
     ``pledged_share`` = pledged promoter shares / promoter shares, the definition ``analyst_inputs.promoter_pledge``
     uses. A filer that answers "no" to the pledge question files no count: the pledge is then 0. When the answer
-    is "yes" but the count is missing, ``pledged_share`` is None (never assumed).
-
-    Not wired into the store or the draft yet (see docs/upgrade/step5-source-spike.md, section f)."""
+    is "yes" but the count is missing, ``pledged_share`` is None (never assumed)."""
     if isinstance(data, str):
         data = data.encode("utf-8")
     try:
         root = ET.fromstring(data)
     except ET.ParseError as exc:
         raise DataValidationError(f"{file or 'filing'} is not well-formed XML: {exc}") from exc
+    if _local(root.tag) != "xbrl":
+        raise DataValidationError(f"{file or 'filing'} is not an XBRL instance (root element {_local(root.tag)}).")
     facts: Dict[Tuple[str, str], str] = {}
     for el in root:
         ref = el.get("contextRef")
@@ -473,6 +554,62 @@ def parse_shareholding_xbrl(data, file: str = "", url: Optional[str] = None) -> 
     pledged = number("NumberOfSharesEncumberedUnderPledged") if any_pledge else 0.0
     share = (round(pledged / promoter, 6) if pledged is not None and promoter else
              0.0 if not any_pledge else None)
-    return {"symbol": next((v.upper() for (name, _), v in facts.items() if name == "Symbol" and v), None),
-            "as_of": as_of, "any_pledge": any_pledge, "promoter_shares": promoter, "pledged_shares": pledged,
-            "pledged_share": share, "file": file, "url": url}
+    return ShareholdingFiling({
+        "symbol": next((v.upper() for (name, _), v in facts.items() if name == "Symbol" and v), None),
+        "as_of": as_of,
+        "any_pledge": any_pledge,
+        "promoter_shares": promoter,
+        "pledged_shares": pledged,
+        "pledged_share": share,
+        "file": file,
+        "url": url,
+    })
+
+
+def latest_pledge(pledge_filings: Optional[List[dict]]) -> Optional[dict]:
+    """Build a sourced ``analyst_inputs.promoter_pledge`` block from stored shareholding-pattern filings.
+
+    Picks the latest shareholding filing by period-end ``as_of`` date (with a non-null ``pledged_share``), plus
+    ``previous_share`` and ``previous_as_of`` from the immediately preceding period when >= 2 periods exist."""
+    if not pledge_filings:
+        return None
+    by_date: Dict[str, dict] = {}
+    for pf in sorted(pledge_filings, key=lambda x: (str(x.get("as_of") or ""), str(x.get("file") or ""))):
+        as_of = str(pf.get("as_of") or "").strip()
+        share = pf.get("pledged_share")
+        if not re.match(r"^\d{4}-\d{2}-\d{2}$", as_of) or share is None:
+            continue
+        by_date[as_of] = pf
+    if not by_date:
+        return None
+    dates = sorted(by_date)
+    latest = by_date[dates[-1]]
+    prev = by_date[dates[-2]] if len(dates) >= 2 else None
+    span = f"{prev['as_of']} and {latest['as_of']}" if prev is not None else latest["as_of"]
+    used = [prev, latest] if prev is not None else [latest]
+    src: dict = {
+        "type": "exchange_filing",
+        "title": f"Shareholding pattern filed with the exchange (XBRL), as of {span}",
+        "date": latest["as_of"],
+        "filings": {u["as_of"]: {"file": u.get("file") or "", "url": u.get("url")} for u in used},
+    }
+    if latest.get("url"):
+        src["url"] = latest["url"]
+    else:
+        src["document"] = latest.get("file") or "shareholding_pattern.xml"
+    out: dict = {
+        "pledged_share": float(latest["pledged_share"]),
+        "as_of": latest["as_of"],
+    }
+    if prev is not None:
+        out["previous_share"] = float(prev["pledged_share"])
+        out["previous_as_of"] = prev["as_of"]
+    out["source"] = src
+    return out
+
+
+def discover_filing_urls(documents: List[dict]) -> List[str]:
+    """Re-export of ``documents.discover_filing_urls`` for convenience."""
+    from .documents import discover_filing_urls as _discover
+
+    return _discover(documents)

@@ -5,9 +5,9 @@ spread. This module fetches the yield, shows old against new and, only with ``wr
 ``gsec_10y_yield``, ``gsec_10y_source``, ``risk_free_rate`` (= yield - ``india_default_spread``),
 ``risk_free_source`` and ``as_of``. Nothing else in the file is touched and its layout is kept.
 
-It is never called by a report run: a report must give the same numbers from the same cache, and a yield that
-moved between the draft and the final render would break that. Run it with ``scripts/refresh_market_inputs.py``.
-The staleness flag (``checks.stale_days``) stays as the reminder.
+It never runs unless asked (``--refresh-market`` on the CLI, or ``scripts/refresh_market_inputs.py``): a normal
+report run must give the same numbers from the same cache, and a yield that moved between the draft and the final
+render would break that. The staleness flags (``STALE_MARKET_INPUTS`` and ``DAMODARAN_STALE``) stay as reminders.
 
 Sources, in order (``docs/upgrade/step5-source-spike.md``):
 

@@ -34,6 +34,7 @@ FLAG_TITLES = {
     "REVERSE_DCF_UNREACHABLE": "No growth rate reaches the price",
     "DRIVER_CLAMPED": "Driver clamped to its allowed range",
     "STALE_MARKET_INPUTS": "Market inputs out of date",
+    "DAMODARAN_STALE": "Damodaran risk-premium table due for check",
     "YTD_GROWTH_GAP": "Year-to-date growth differs from the forecast",
     "FY1E_BELOW_TTM": "First forecast year below trailing revenue",
     "IMPLIED_REMAINING_DECLINE": "Forecast implies a decline in the remaining quarters",
@@ -230,6 +231,11 @@ def run_checks(fin, drivers, val, md, cfg: Optional[dict] = None, valuation_date
         flags.append(Flag("BETA_DEFAULT", LOW, "No price history for a regression beta; default beta used.", None))
     if val.peer_ev_ebitda is None:
         flags.append(Flag("PEERS_MISSING", LOW, "No peer EV/EBITDA available; target uses the other methods.", None))
+    from .market_refresh import damodaran_note
+
+    note = damodaran_note(cfg, today=vdate)
+    if note:
+        flags.append(Flag("DAMODARAN_STALE", LOW, note, None))
     return flags + company_checks(fin, cfg, analyst=analyst)
 
 

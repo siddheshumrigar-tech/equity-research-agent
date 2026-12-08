@@ -167,6 +167,38 @@ def documents_summary(docs: List[dict]) -> Dict[str, int]:
     return out
 
 
+_EMBEDDED_XML_URL = re.compile(r"https://[^\s\"'<>()]+?\.xml\b", re.I)
+
+
+def discover_filing_urls(documents: List[dict]) -> List[str]:
+    """Direct ``https://`` XBRL (``.xml``) URLs on ``filings.ALLOWED_HOSTS`` found in parsed Screener ``documents``."""
+    from pathlib import Path
+    from .filings import ALLOWED_HOSTS
+
+    urls: List[str] = []
+    seen = set()
+    for doc in documents or []:
+        if not isinstance(doc, dict):
+            continue
+        candidates = []
+        if doc.get("url"):
+            candidates.append(str(doc["url"]).strip())
+        for key in ("summary", "title"):
+            text = str(doc.get(key) or "")
+            if ".xml" in text.lower():
+                candidates.extend(_EMBEDDED_XML_URL.findall(text))
+        for raw_url in candidates:
+            parsed = urlparse(raw_url)
+            if parsed.scheme != "https" or parsed.hostname not in ALLOWED_HOSTS:
+                continue
+            if not Path(parsed.path).name.lower().endswith(".xml"):
+                continue
+            if raw_url not in seen:
+                seen.add(raw_url)
+                urls.append(raw_url)
+    return urls
+
+
 def research_pack_block(docs: List[dict]) -> dict:
     """The ``documents`` entry of the research pack."""
     return {

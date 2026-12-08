@@ -123,3 +123,54 @@ def test_flag_rows_show_the_response_status(res_tata):
         rows = [rr for rr in range(1, ws.max_row + 1) if ws.cell(rr, 3).value in hi]
         assert rows and all(ws.cell(rr, 4).value == status for rr in rows)
         assert all(ws.cell(rr, 1).value == flag_title(ws.cell(rr, 3).value) for rr in rows)
+
+
+def test_checks_sheet_renders_revenue_build_reconciliation_lints_advisory(tmp_path):
+    import copy
+    import json
+    from equity_agent.pipeline import analyse
+
+    root = Path(__file__).resolve().parents[1]
+    screener = root / "tests" / "fixtures" / "screener"
+    agent = root / "tests" / "fixtures" / "agent"
+
+    clean_res = analyse("TCS", cache_dir=screener, offline=True, analyst_inputs_path=agent / "TCS_analyst_inputs.json")
+    clean_wb = build_workbook(clean_res.fin, clean_res.drivers, clean_res.forecast, clean_res.valuation,
+                              clean_res.palette, clean_res.cfg, clean_res.market, peers=clean_res.peers,
+                              analyst=clean_res.analyst, flags=clean_res.flags, snapshot=clean_res.snapshot)
+    clean_chk = clean_wb[S_CHK]
+    clean_master_row = _labels(clean_chk)["MODEL CHECKS"]
+    assert "REVENUE BUILD RECONCILIATION LINTS (advisory)" not in _labels(clean_chk)
+
+    # Perturb FY26 USD revenue on segment 0 by +10%: triggers BOTH KPI-growth-vs-revenue and USDxFX-vs-INR lints
+    bad_data = copy.deepcopy(json.loads((agent / "TCS_analyst_inputs.json").read_text(encoding="utf-8")))
+    usd_hist = bad_data["revenue_build"]["segments"][0]["kpis"]["usd_revenue_mn"]["history"]
+    usd_hist["FY26"] = round(usd_hist["FY26"] * 1.10)
+    bad_path = tmp_path / "TCS_analyst_inputs.json"
+    bad_path.write_text(json.dumps(bad_data), encoding="utf-8")
+
+    lint_res = analyse("TCS", cache_dir=screener, offline=True, analyst_inputs_path=bad_path)
+    lint_xlsx = tmp_path / "tcs_lint.xlsx"
+    from equity_agent.excel_writer import write_model
+
+    write_model(lint_xlsx, lint_res.fin, lint_res.drivers, lint_res.forecast, lint_res.valuation, lint_res.palette,
+                lint_res.cfg, lint_res.market, peers=lint_res.peers, analyst=lint_res.analyst, flags=lint_res.flags,
+                snapshot=lint_res.snapshot, cache_values=False)
+    wb = openpyxl.load_workbook(lint_xlsx)
+    ws = wb[S_CHK]
+    labels = _labels(ws)
+    from equity_agent.checks import CATEGORY_TITLES, COMPANY
+
+    assert labels["MODEL CHECKS"] == clean_master_row  # MODEL CHECKS row index never shifts
+    r_adv = labels["REVENUE BUILD RECONCILIATION LINTS (advisory)"]
+    assert r_adv > labels[f"{CATEGORY_TITLES[COMPANY]} (at build)"]
+    codes = {ws.cell(r, 3).value for r in range(r_adv + 2, ws.max_row + 1) if ws.cell(r, 3).value}
+    assert {"RB_HISTORY_KPI_GAP", "RB_FX_REVENUE_GAP"} <= codes
+
+    import test_workbook_hygiene as hygiene
+
+    hygiene.test_protection_and_one_input_style(wb)
+    hygiene.test_number_formats_avoid_negative_zero(wb)
+    if recalc.available():
+        vals = recalc.recalc(lint_xlsx)
+        assert vals[(S_CHK.upper(), f"D{clean_master_row}")] == "OK"

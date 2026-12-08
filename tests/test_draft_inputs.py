@@ -206,3 +206,54 @@ def test_cli_offline_refuses_to_download(tmp_path):
         ["--ticker", "TATATECH", "--offline", "--no-pdf", "--cache-dir", str(SCREENER), "--output-dir", str(tmp_path),
          "--fetch-filing", "https://nsearchives.nseindia.com/corporate/xbrl/x.xml"])
     assert code == 5 and not (SCREENER / "TATATECH" / "filings").exists()
+
+
+def _shp_xml_for(symbol: str, as_of: str, pledged: int, promoter: int = 100000) -> bytes:
+    text = (FILINGS / "shareholding" / "SHP_1763386_04122026051332_WEB.xml").read_text(encoding="utf-8")
+    text = text.replace(">SIMPLEXINF<", f">{symbol}<").replace("2026-11-30", as_of)
+    text = text.replace(">30200267<", f">{promoter}<").replace(">9421636<", f">{pledged}<")
+    return text.encode("utf-8")
+
+
+def test_draft_with_both_segments_and_pledge_and_pledge_only_single_segment(tmp_path):
+    import generate_equity_report
+
+    # 1. Single-segment company (ASIANPAINT): shareholding filings alone write a valid pledge-only draft
+    ap_dir = tmp_path / "asian_filings"
+    shutil.copytree(FILINGS / "ASIANPAINT", ap_dir)
+    (ap_dir / "SHP_AP_JUN.xml").write_bytes(_shp_xml_for("ASIANPAINT", "2026-06-30", 5000, 100000))
+    (ap_dir / "SHP_AP_SEP.xml").write_bytes(_shp_xml_for("ASIANPAINT", "2026-09-30", 7500, 100000))
+
+    res_ap = analyse("ASIANPAINT", cache_dir=SCREENER, offline=True, filings_dir=ap_dir)
+    d_ap = res_ap.draft_inputs
+    assert d_ap is not None and d_ap["draft"] is True and "revenue_build" not in d_ap
+    assert d_ap["promoter_pledge"]["pledged_share"] == pytest.approx(0.075)
+    assert d_ap["promoter_pledge"]["previous_share"] == pytest.approx(0.05)
+    assert d_ap["promoter_pledge"]["previous_as_of"] == "2026-06-30"
+    assert d_ap["_draft"]["promoter_pledge_prefilled"] is True
+    assert d_ap["_draft"]["todo"][-1].startswith("When complete: delete")
+    # stripping draft markers produces an immediately valid analyst_inputs.json
+    confirmed = {k: v for k, v in d_ap.items() if k not in ("draft", "_draft")}
+    assert validate_analyst_inputs(confirmed, "ASIANPAINT") == []
+
+    pack_ap = build_research_pack(res_ap)
+    assert pack_ap["pledge_filings"]["available"] is True and pack_ap["pledge_filings"]["count"] == 2
+    assert pack_ap["pledge_filings"]["latest"]["pledged_share"] == pytest.approx(0.075)
+    assert pack_ap["analyst_inputs_draft"]["written"] is True
+
+    # 2. Multi-segment company (TATATECH) via CLI --fetch-filing <DIR>: writes both revenue_build and promoter_pledge
+    incoming = tmp_path / "tata_incoming"
+    shutil.copytree(FILINGS / "TATATECH", incoming)
+    (incoming / "SHP_TATA_SEP.xml").write_bytes(_shp_xml_for("TATATECH", "2026-09-30", 11000, 100000))
+    cache, out = tmp_path / "cache", tmp_path / "out"
+    shutil.copytree(SCREENER / "TATATECH", cache / "TATATECH")
+    code = generate_equity_report.main([
+        "--ticker", "TATATECH", "--offline", "--no-pdf",
+        "--cache-dir", str(cache), "--output-dir", str(out),
+        "--fetch-filing", str(incoming),
+    ])
+    assert code == 0
+    draft_tata = json.loads((out / "TATATECH_analyst_inputs.draft.json").read_text(encoding="utf-8"))
+    assert "revenue_build" in draft_tata and "promoter_pledge" in draft_tata
+    assert draft_tata["promoter_pledge"]["pledged_share"] == pytest.approx(0.11)
+    assert draft_tata["_draft"]["todo"][-1].startswith("When complete: delete")

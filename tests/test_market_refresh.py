@@ -166,14 +166,122 @@ def test_script_dry_run_and_write(tmp_path, monkeypatch, capsys):
     assert script.main(["--config", str(path)]) == 5
 
 
-def test_a_report_run_never_refreshes(monkeypatch, res_tata):
-    """The refresh is not wired into the pipeline or the CLI: nothing there imports it, and the repository config
-    is still the hand-typed one the fixtures were built on."""
+def test_a_report_run_never_refreshes_unless_asked(tmp_path, monkeypatch, fixtures_dir, res_tata):
+    """pipeline.py never imports market_refresh; a normal CLI run without --refresh-market never calls refresh,
+    and the repository config stays at its committed values."""
     import equity_agent.cli as cli
     import equity_agent.pipeline as pipeline
 
-    for module in (cli, pipeline):
-        assert "market_refresh" not in Path(module.__file__).read_text(encoding="utf-8")
+    assert "market_refresh" not in Path(pipeline.__file__).read_text(encoding="utf-8")
+    monkeypatch.setattr(mr, "refresh", lambda *a, **k: (_ for _ in ()).throw(AssertionError("unexpected refresh")))
+    assert cli.main(["--ticker", "ASIANPAINT", "--offline", "--cache-dir", str(fixtures_dir),
+                     "--output-dir", str(tmp_path), "--no-pdf"]) == 0
     cfg = json.loads(CONFIG.read_text(encoding="utf-8"))
     assert (cfg["as_of"], cfg["gsec_10y_yield"], cfg["risk_free_rate"]) == ("2026-11-11", 0.0722, 0.0535)
     assert res_tata.cfg["risk_free_rate"] == 0.0535
+
+
+def test_damodaran_stale_flag_fires_and_does_not_fire(res_tata):
+    """DAMODARAN_STALE is a LOW model flag when the Damodaran table is > 200 days old or undated."""
+    from equity_agent.checks import FLAG_TITLES, LOW, MODEL, flag_title, run_checks
+
+    assert FLAG_TITLES["DAMODARAN_STALE"] == "Damodaran risk-premium table due for check"
+    assert flag_title("DAMODARAN_STALE") == "Damodaran risk-premium table due for check"
+
+    jul_cfg = {
+        **res_tata.cfg,
+        "equity_risk_premium_source": "Damodaran country risk table (Jul 2026): total ERP for India 7.08%",
+        "india_default_spread_source": "Damodaran country risk table (Jul 2026): India default spread 1.87%",
+    }
+    # Jul 2026 vs Nov/Dec 2026 (~133-156 days <= 200): does NOT fire
+    for vdate in (date(2026, 11, 11), date(2026, 12, 4)):
+        flags = run_checks(res_tata.fin, res_tata.drivers, res_tata.valuation, res_tata.market, jul_cfg,
+                           valuation_date=vdate)
+        assert "DAMODARAN_STALE" not in {f.code for f in flags}
+
+    # Jul 2026 vs Feb 2027 (215 days > 200): DOES fire as a LOW model flag
+    flags_late = run_checks(res_tata.fin, res_tata.drivers, res_tata.valuation, res_tata.market, jul_cfg,
+                            valuation_date=date(2027, 2, 1))
+    fl = next(f for f in flags_late if f.code == "DAMODARAN_STALE")
+    assert fl.severity == LOW and fl.category == MODEL and fl.metric is None
+    assert "Jul 2026 table, 215 days old" in fl.message
+    assert fl.to_dict()["title"] == "Damodaran risk-premium table due for check"
+
+    # Jan 2026 vs Mar 2026 (59 days <= 200): does NOT fire; vs Dec 2026 (337 days > 200): DOES fire
+    assert "DAMODARAN_STALE" not in {
+        f.code for f in run_checks(res_tata.fin, res_tata.drivers, res_tata.valuation, res_tata.market, res_tata.cfg,
+                                   valuation_date=date(2026, 3, 1))
+    }
+    assert "DAMODARAN_STALE" in {
+        f.code for f in run_checks(res_tata.fin, res_tata.drivers, res_tata.valuation, res_tata.market, res_tata.cfg,
+                                   valuation_date=date(2026, 12, 4))
+    }
+
+    # Missing table date in config sources: DOES fire
+    undated_cfg = {**res_tata.cfg, "equity_risk_premium_source": "manual", "india_default_spread_source": "manual"}
+    flags_undated = run_checks(res_tata.fin, res_tata.drivers, res_tata.valuation, res_tata.market, undated_cfg,
+                               valuation_date=date(2026, 8, 1))
+    fl_u = next(f for f in flags_undated if f.code == "DAMODARAN_STALE")
+    assert fl_u.severity == LOW and "name no table date" in fl_u.message
+
+
+def test_cli_refresh_market_updates_config_copy_and_rejects_offline(tmp_path, monkeypatch, fixtures_dir, capsys):
+    """--refresh-market writes the fetched G-sec quote to CONFIG_PATH before running; --offline exits 5 cleanly."""
+    import os
+    import shutil
+    import time
+
+    import equity_agent.cli as cli
+    import equity_agent.config as config_mod
+
+    cfg_copy = tmp_path / "market.json"
+    original = CONFIG.read_text(encoding="utf-8")
+    cfg_copy.write_text(original, encoding="utf-8")
+    monkeypatch.setattr(config_mod, "CONFIG_PATH", cfg_copy)
+
+    out_off = tmp_path / "out_offline"
+    # 1) --offline + --refresh-market fails cleanly with exit 5 without touching market.json or calling HTTP
+    monkeypatch.setattr(mr, "_http_get", lambda url, timeout=30.0: (_ for _ in ()).throw(AssertionError("HTTP called")))
+    code_off = cli.main(["--ticker", "ASIANPAINT", "--offline", "--refresh-market",
+                         "--cache-dir", str(fixtures_dir), "--output-dir", str(out_off), "--no-pdf"])
+    assert code_off == 5
+    err_text = capsys.readouterr().err
+    assert "--offline" in err_text and "--refresh-market" in err_text
+    assert cfg_copy.read_text(encoding="utf-8") == original
+    err_summary = json.loads((out_off / "ASIANPAINT_summary.json").read_text(encoding="utf-8"))
+    assert err_summary["status"] == "error" and err_summary["exit_code"] == 5
+
+    # Coverage mode with --offline + --refresh-market also fails cleanly with exit 5 without touching market.json
+    code_batch_off = cli.main(["--tickers", "ASIANPAINT", "--offline", "--refresh-market",
+                               "--cache-dir", str(fixtures_dir), "--output-dir", str(tmp_path / "out_cov_off"),
+                               "--no-pdf"])
+    assert code_batch_off == 5
+    capsys.readouterr()
+    assert cfg_copy.read_text(encoding="utf-8") == original
+
+    # 2) Online --refresh-market writes the mocked CCIL quote to cfg_copy and runs the ticker with the new Rf
+    fresh_cache = tmp_path / "cache"
+    shutil.copytree(fixtures_dir, fresh_cache)
+    now = time.time()
+    for p in fresh_cache.rglob("*"):
+        if p.is_file():
+            os.utime(p, (now, now))
+
+    monkeypatch.setattr(mr, "_http_get", lambda url, timeout=30.0: _ccil())
+    monkeypatch.setattr(mr, "date", type("D", (date,), {"today": classmethod(lambda cls: TODAY)}))
+    out_ok = tmp_path / "out_ok"
+    code_ok = cli.main(["--ticker", "ASIANPAINT", "--refresh-market", "--cache-dir", str(fresh_cache),
+                        "--output-dir", str(out_ok), "--no-pdf"])
+    assert code_ok == 0
+    err_ok = capsys.readouterr().err
+    assert "Market inputs updated (2026-12-03: 10Y G-sec 7.30%, Rf 5.43%)" in err_ok
+    updated = json.loads(cfg_copy.read_text(encoding="utf-8"))
+    assert (updated["as_of"], updated["gsec_10y_yield"], updated["risk_free_rate"]) == ("2026-12-03", 0.073, 0.0543)
+    # Repository config/market.json was never touched
+    assert CONFIG.read_text(encoding="utf-8") == original
+    summary = json.loads((out_ok / "ASIANPAINT_summary.json").read_text(encoding="utf-8"))
+    assert summary["status"] == "ok"
+    # Ke = new Rf (0.0543) + beta * ERP (0.0708), strictly higher than with the 0.0535 Rf
+    assert summary["valuation"]["cost_of_equity"] == pytest.approx(
+        0.0543 + summary["valuation"]["beta"] * updated["equity_risk_premium"], abs=1e-4
+    )
