@@ -2,7 +2,7 @@
 
 Exported from the planning document on 4 December 2026. The tracker next to this file ([TRACKER.md](TRACKER.md)) records progress.
 
-**Status, 8 December 2026:** All eight roadmap steps (1, 2, 2b, 3, 4, 5, 6, 7) are **100% complete**. Core PRs #3–#10 are merged on `main`, and eight conflict-free pull requests (#11–#18) complete every remaining task, open issue, review finding (`PR4_REVIEW` and `PR9_REVIEW`), real NSE sector fixture, live-formula `Scenarios` sheet, and live Screener/CCIL verification. Merge #11–#16 in any order, then #17 (after #11) and #18 (after #12).
+**Status, 8 December 2026:** All eight roadmap steps (1, 2, 2b, 3, 4, 5, 6, 7) are **100% complete**. Core PRs #3–#10 are merged on `main`, and eight conflict-free pull requests (#11–#16, #19, #20) complete every remaining task, open issue, review finding (`PR4_REVIEW` and `PR9_REVIEW`), real NSE sector fixture, live-formula `Scenarios` sheet, and live Screener/CCIL verification. Merge #11–#16 in any order, then #19 (after #11) and #20 (after #12).
 
 
 ## Summary and build order
