@@ -4,14 +4,14 @@ Status of the steps in [ROADMAP.md](ROADMAP.md). Update this file in the branch 
 
 | Step | What | Status | Branch | Notes |
 |---|---|---|---|---|
-| 1 | Foundation: CI, required recalculation engine, pinned dependencies, insurer rejection | Done | `chore/foundation-ci` (pull request 3) | |
-| 2 | Hermes tool server and packaging | Done | `feat/hermes-server` | See below |
-| 2b | Quality flags and guidance record | Done | `feat/quality-flags` (stacked on `feat/hermes-server`) | See below |
-| 3 | Split the Excel writer into per-sheet modules | Done | `refactor/excel-split` (stacked on `feat/quality-flags`) | See below |
-| 4 | Bank and NBFC coverage | Done | `feat/banks` (stacked on `feat/coverage-mode`) | Lenders run by default (draft and final, PDF, Excel, summary, pack, history); `EQUITY_AGENT_BANKS=0` is an off switch. Insurers and holding / investment companies still exit 3. See "Step 4, report and release" and `bank-model.md` |
-| 5 | Automated research inputs | Part 1 done; filing discovery outstanding | `feat/research-inputs` (stacked on `refactor/excel-split`) | See below and `step5-source-spike.md` |
-| 6 | Coverage mode, data resilience and guidance scoring | Done except the server batch tool | `feat/coverage-mode` (stacked on `feat/research-inputs`) | See below |
-| 7 | Valuation depth | Done except a live Scenarios sheet | `feat/valuation-depth` (stacked on `feat/banks`) | See below |
+| 1 | Foundation: CI, required recalculation engine, pinned dependencies, insurer rejection | Done | `chore/foundation-ci` (PR #3, merged); non-lender Capital Markets verified in PR #14 | Exchanges (`BSE`, `MCX`), AMCs (`HDFCAMC`) and brokers (`ANGELONE`) verified live on Screener (standard industrial layout, exit 0) |
+| 2 | Hermes tool server and packaging | Done | `feat/hermes-server` (PR #4, merged) + `fix/hermes-server` (PR #11) + `chore/retire-legacy-shims` (PR #13) + `feat/server-batch-v2` (PR #19) | All 14 PR 4 review findings resolved (`HIGH-1`, `M1`–`M7`, `L1`–`L6`), real HTTPS TLS & reverse-proxy tests added, `v4` and `memory_manager.py` deleted |
+| 2b | Quality flags and guidance record | Done | `feat/quality-flags` (PR #5, merged) + `feat/step5-inputs-complete` (PR #14) | End-to-end CLI draft/render test for HIGH `company` flag (`PROMOTER_PLEDGE`) added |
+| 3 | Split the Excel writer into per-sheet modules | Done | `refactor/excel-split` (PR #6, merged) + `feat/step5-inputs-complete` (PR #14) | Byte-identical split; `MONTH_NUM` exported publicly |
+| 4 | Bank and NBFC coverage | Done | `feat/banks` (PR #9, merged) + `fix/banks` (PR #12) + `feat/bank-valuation-depth-v2` (PR #20) | All 10 PR 9 review findings resolved (`H1`–`H2`, `M1`–`M3`, `L1`–`L5`), live-formula lender `Dashboard`, listed-subsidiary `symbol` market-cap fetch, real sourced `HDFCBANK` & `SBIN` SOTP + `bank_build`, live Screener lender runs verified |
+| 5 | Automated research inputs | Done | `feat/research-inputs` (PR #7, merged) + `feat/step5-inputs-complete` (PR #14) + `feat/server-batch-v2` (PR #19) | Shareholding pledge wired into `FilingStore` & draft inputs, `--discover-filings`, `DAMODARAN_STALE` flag, `--refresh-market` (verified live on CCIL/RBI), Step 5 Excel follow-ups, server `filing_urls` & `analyst_inputs_draft` |
+| 6 | Coverage mode, data resilience and guidance scoring | Done | `feat/coverage-mode` (PR #8, merged) + `feat/step6-coverage-complete` (PR #15) + `feat/server-batch-v2` (PR #19) | Per-company PDF guidance scorecard & prior-report track record (industrial & lender), lender layout canary, `start_batch` & `get_batch_coverage` server tools, live multi-type watchlist batch verified |
+| 7 | Valuation depth | Done | `feat/valuation-depth` (PR #10, merged) + `feat/step7-sector-fixtures` (PR #16) + `feat/bank-valuation-depth-v2` (PR #20) | Real NSE sector fixtures (`SUNPHARMA`, `ULTRACEMCO`, `BEL`, `NATIONALUM`) with Excel parity, **live-formula `Scenarios` sheet** (Bull/Base/Bear all live formulas), and lender Monte Carlo & Street consensus |
 
 ## Step 2: what was built
 
@@ -455,8 +455,32 @@ sections are separate modules and three shared helpers gained optional behaviour
 * Leaving a method out is discontinuous: a slightly negative DCF can lift the target (flagged high).
 * The live yfinance consensus fetch was tested with saved samples only.
 
-## Whole stack
+## Completion Pass (6–8 December 2026): PRs #11–#16, #19, #20
 
-* Final combined run on Python 3.11 with the `formulas` engine: 1180 passed, 3 skipped.
-* Not possible through the push mechanism, to do by hand at merge: delete `legacy/generate_equity_report_v4.py`
-  and `memory/memory_manager.py`; restore the executable bit on `generate_equity_report.py`.
+Following the merge of PRs #3–#10 into `main` (`1dd18ad`), eight conflict-free pull requests complete every remaining roadmap task, open issue, live verification, and code-review finding from `PR4_REVIEW` and `PR9_REVIEW`:
+
+* **PR #11 (`fix/hermes-server` -> `main`) — All 14 PR 4 review findings resolved**:
+  * `HIGH-1`: Per-token workspace isolation (`<output>/<token_id>/`, `.jobs/`, `history/`) and strict job/file ownership checks across all tools and `/files/...`.
+  * `M1`–`M7`: Pre-parse HTTP 413 body cap (`max_request_bytes`), `validate_inputs` rate limit (`120/hr`) + non-blocking `busy` guard, per-token (`5`) and global (`10`) queue caps with 1-based `queue_position`, `1 MB` default inline base64 cap (`max_file_bytes`) with `GET /files/...` recommended first, typed `Union[Dict[str, Any], str]` JSON schemas, non-root `app` Docker user + expanded `.dockerignore`, and automated real HTTPS TLS (`ssl_certfile`/`ssl_keyfile` + `ClientSession`) and `behind_tls_proxy` + `allowed_hosts` tests.
+  * `L1`–`L6`: Configurable `proxy_ips` (default `127.0.0.1`), non-loopback empty-`allowed_hosts` startup warning, token character-variety check (`>= 8` distinct characters), sanitized error messages keeping `stderr` tracebacks/paths server-side, `isError=True` on failed MCP tool results while preserving JSON payloads, and non-blocking `asyncio.to_thread` file downloads.
+* **PR #12 (`fix/banks` -> `main`) — All 10 PR 9 review findings + Bank Dashboard + Listed Subsidiary Fetch**:
+  * `H1`: Structural regime-shift anchor detection (`SBIN` `FY23..FY26`, `HDFCBANK` `FY24..FY26`) and per-ratio `ANCHOR_VS_RECENT` check.
+  * `H2` & `L5`: Truncates pre-window Screener years failing validation with a warning (`SBIN` standalone drops `FY15..FY18`, keeps `FY19..FY26`) and validates `analyst_inputs.json` against the modelled view.
+  * `M1` & `M2`: Attributable-profit (`Profit for EPS`) group detection at `1.5%` threshold and non-positive lender leg/target guard (`METHOD_NOT_MEANINGFUL`, exit code `4`).
+  * `M3`, `L1`–`L4` & Step 4 listed-subsidiary fetch: 12-month subsidiary roll-forward (`L1`), current-book / TTM-profit scaling factors + FY1 tax-rate alignment (`L2`), forecast other-income cap on subsidiary dividend removal (`L3`), `BankNotSupported` (exit 3) when classification is empty without Deposits (`L4`), optional `"symbol"` market-cap fetch on listed `bank_group` subsidiaries, real sourced FY26 `HDFCBANK` SOTP (`₹830.93 REDUCE`), `HDFCBANK` SOTP + `bank_build` (`₹877.73 REDUCE`), and `SBIN` SOTP (`₹1,119.81 REDUCE`, verified across Base/Bull/Bear in Excel), live-formula lender `Dashboard` sheet, and live Screener lender runs (`BAJFINANCE` and `HDFCBANK` SOTP, exit 0).
+* **PR #13 (`chore/retire-legacy-shims` -> `main`) — Step 2 packaging cleanup & tracker update**:
+  * Deletes `legacy/generate_equity_report_v4.py` and `memory/memory_manager.py`, cleans up `equity_agent/history.py` and `tests/test_packaging.py`, fixes the `tests/test_results_day.py` valuation-date drift assertion, and updates `ROADMAP.md` / `TRACKER.md`.
+* **PR #14 (`feat/step5-inputs-complete` -> `main`) — Step 1/2b/3/5 completion**:
+  * Wires shareholding-pattern pledge XBRL into `FilingStore` and `draft_inputs` (including pledge-only drafts and `pledge_filings` in `research_pack.json`), adds `--discover-filings` from Screener documents + NSE cookie warm-up, adds `DAMODARAN_STALE` flag and `--refresh-market` CLI option (verified live against CCIL `7.29%` on `6.94% GS 2036` and RBI WSS), completes all Step 5 Excel follow-ups (`CAPM & WACC` dates, `Checks` recon lints, `Revenue Build` filed segment history, `Analyst Inputs` documents), adds end-to-end HIGH `company` flag CLI test (`PROMOTER_PLEDGE`), verifies live Screener handling of non-lender Capital Markets companies (`BSE`, `MCX`, `HDFCAMC`, `ANGELONE` — standard industrial layout, exit 0), and exports `MONTH_NUM` publicly.
+* **PR #15 (`feat/step6-coverage-complete` -> `main`) — Step 6 PDF & canary completion**:
+  * Renders scored management guidance (`Met` / `Beaten` / `Missed` / `Not scored`) and prior-report revision/track-record tables in per-company industrial and lender PDFs, extends `layout_check.py` and `scripts/canary.py` to lender layouts (verified live on `TCS`, `RELIANCE`, `HDFCBANK`, `BAJFINANCE`), and verified live multi-type watchlist batch (`TCS`, `HDFCBANK`, `BAJFINANCE`, `HDFCLIFE` -> 3 ok, 1 rejected exit 3, `coverage.json`/`.xlsx`/`.pdf` generated, exit 0).
+* **PR #16 (`feat/step7-sector-fixtures` -> `main`) — Step 7 real sector fixtures & live `Scenarios` sheet**:
+  * Captures real NSE fixtures (`SUNPHARMA` pharma, `ULTRACEMCO` cement, `BEL` capital_goods, `NATIONALUM` metals) with sourced base-year-reconciled sector builds and full Excel parity, and replaces the stored grey Bull/Base/Bear snapshot on the industrial `Scenarios` sheet (`equity_agent/excel/scenarios.py`) with **100% live Excel formulas** across top-down, sector-template (including `metals` ±10% deck stress), and linked-SOTP models.
+* **PR #19 (`feat/server-batch-v2` -> `fix/hermes-server`) — Step 5 & 6 server tools**:
+  * Adds `start_batch` and `get_batch_coverage` MCP tools + `GET /files/_batch/<key>`, validated `filing_urls` on `start_draft`, and `analyst_inputs_draft` in server outputs (merge after PR #11).
+* **PR #20 (`feat/bank-valuation-depth-v2` -> `fix/banks`) — Step 7 lender valuation depth**:
+  * Adds lender Monte Carlo simulation (`--monte-carlo`, `Monte Carlo` sheet, PDF exhibit) and Street consensus comparison (`CONSENSUS_GAP`, sourced `consensus` + yfinance fallback, Excel & PDF exhibits) for banks and NBFCs (merge after PR #12).
+
+### Remaining platform / external constraints
+* Direct unauthenticated search queries to BSE/NSE APIs still return HTTP 403; `--discover-filings` extracts direct `.xml` links listed on Screener's company page, while arbitrary exchange filing URLs can be supplied via `--fetch-filing` or `start_draft(filing_urls=[...])`.
+* GitHub's file-push API writes mode `644` on `generate_equity_report.py`; console scripts (`equity-agent`, `equity-agent-server`, `python -m equity_agent.cli`) provide executable entrypoints everywhere.
