@@ -273,7 +273,55 @@ def test_exit_code_becomes_structured_error(gated, code, name):
     job, _ = mgr.start_draft("TCS")
     done = mgr.wait(job.id, 10)
     assert done.status == FAILED and done.exit_code == code
-    assert done.error["code"] == name and done.error["exit_code"] == code and done.error["message"] == "log line"
+    assert done.error["code"] == name and done.error["exit_code"] == code
+    assert done.error["message"] == f"Engine exited with code {code}."
+    assert done.log_tail == "log line" and "log_tail" not in done.public()
+
+
+def test_failed_job_never_leaks_stderr_tracebacks_or_server_paths(tmp_path):
+    secret_trace = (
+        "Traceback (most recent call last):\n"
+        '  File "/app/equity_agent/internal/secret_module.py", line 42, in boom\n'
+        "    open('/var/secrets/private_token.txt')\n"
+        "FileNotFoundError: [Errno 2] No such file or directory: '/var/secrets/private_token.txt'\n"
+    )
+
+    def trace_runner(job, cmd, env, manager):
+        if job.ticker == "TCS":
+            return 1, secret_trace
+        if job.ticker == "RELIANCE":
+            ws = manager.workspace(job.token_id)
+            ws.mkdir(parents=True, exist_ok=True)
+            (ws / "RELIANCE_summary.json").write_text(json.dumps({
+                "status": "error",
+                "exit_code": 1,
+                "error_type": "FileNotFoundError",
+                "message": f"[Errno 2] No such file: '{ws / 'secret_internal.json'}' or '/etc/shadow'",
+            }))
+            return 1, secret_trace
+        raise OSError("/srv/secret/worker_crash.py: permission denied")
+
+    mgr = JobManager(_cfg(tmp_path / "out"), runner=trace_runner)
+    try:
+        j1, _ = mgr.start_draft("TCS")
+        d1 = mgr.wait(j1.id, 10)
+        assert d1.status == FAILED and d1.error["message"] == "Engine exited with code 1."
+        assert "secret_module" in d1.log_tail  # preserved server-side on Job
+        pub1 = json.dumps(d1.public())
+        assert "Traceback" not in pub1 and "/app/" not in pub1 and "/var/secrets" not in pub1
+
+        j2, _ = mgr.start_draft("RELIANCE")
+        d2 = mgr.wait(j2.id, 10)
+        assert d2.status == FAILED
+        pub2 = json.dumps(d2.public())
+        assert str(tmp_path) not in pub2 and "/etc/shadow" not in pub2 and "Traceback" not in pub2
+
+        j3, _ = mgr.start_draft("MARUTI")
+        d3 = mgr.wait(j3.id, 10)
+        assert d3.status == FAILED and d3.error["message"] == "Engine exited with code 1."
+        assert "/srv/secret" in d3.log_tail and "/srv/secret" not in json.dumps(d3.public())
+    finally:
+        mgr.shutdown()
 
 
 def test_timeout_is_reported(gated):

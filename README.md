@@ -592,7 +592,8 @@ equity-agent-server                        # or: python -m equity_agent.server
 | `get_summary_and_files` | `ticker` or `job_id`, `include_content` (optional) | `summary.json`, the file list (including `analyst_inputs_draft` when present), and file content on request |
 | `get_batch_coverage` | `include_content` (optional) | `coverage.json`, the batch file list (`coverage_json`, `coverage_excel`, `coverage_pdf`), and file content on request |
 
-Every tool returns JSON with `ok`. A refusal is `{"ok": false, "error": {"code": "...", "message": "..."}}` with a
+Every tool returns JSON with `ok`. A refusal (`ok: false`) is also marked `isError: true` in the MCP tool result
+while still carrying `{"ok": false, "error": {"code": "...", "message": "..."}}` in `content[0].text`, with a
 stable code (`invalid_ticker`, `invalid_filing_url`, `invalid_argument`, `job_already_running`, `rate_limited`,
 `busy`, `queue_full`, `content_too_large`, `invalid_json`, `missing_content`, `job_not_found`, `job_not_finished`,
 `not_found`, `draft_required`). A failed job carries the CLI exit code and its name:
@@ -654,25 +655,33 @@ Job rules:
 `get_summary_and_files` and `get_batch_coverage` list each output file with size, SHA-256 and modified time. Two
 ways to fetch one:
 
-* In the tool call: `include_content=["pdf", "excel"]` (or `["coverage_pdf", "coverage_excel"]` on
-  `get_batch_coverage`) returns base64 content for files up to `EQUITY_AGENT_SERVER_MAX_FILE_BYTES` (default 8 MB;
-  a report PDF is about 1.3 MB). This needs nothing but MCP.
-* Over HTTP: `GET /files/<TICKER>/<key>` with the same `Authorization` header (keys: `excel`, `pdf`, `summary`,
-  `research_pack`, `narrative`, `analyst_inputs`, `analyst_inputs_draft`, `history`), or
-  `GET /files/_batch/<key>` for batch outputs (`coverage_json`, `coverage_excel`, `coverage_pdf`). Better for
-  large files and for handing a link to another program.
+* Over HTTP (recommended first, especially for binary outputs such as `pdf` and `excel`): `GET /files/<TICKER>/<key>`
+  with the same `Authorization` header (keys: `excel`, `pdf`, `summary`, `research_pack`, `narrative`,
+  `analyst_inputs`, `analyst_inputs_draft`, `history`), or `GET /files/_batch/<key>` for batch outputs
+  (`coverage_json`, `coverage_excel`, `coverage_pdf`). Streams the file without inflating the model's context window.
+* In the tool call: `include_content=[keys]` (or `["coverage_pdf", "coverage_excel"]` on `get_batch_coverage`)
+  returns inline base64 content for small files up to `EQUITY_AGENT_SERVER_MAX_FILE_BYTES` (default 1 MB / `1048576`
+  bytes; a full report PDF is typically ~1.2-1.3 MB, so fetch `pdf` and `excel` via `GET /files/...`, or raise
+  `EQUITY_AGENT_SERVER_MAX_FILE_BYTES` if an MCP-only path is required).
 
 Both serve only the known output files in the authenticated token's workspace; no other path can be named.
 
 ### Security
 
-* **Bearer token.** `EQUITY_AGENT_SERVER_TOKEN` is required (at least 16 characters; several tokens separated by
-  commas, one per client). The server does not start without it. Every request, including downloads, must send
-  `Authorization: Bearer <token>`; the comparison is constant-time. Only `GET /healthz` is open and returns
-  `{"status": "ok"}`.
-* **HTTPS only.** Give the server a certificate (`--tls-cert`, `--tls-key`) and it serves HTTPS itself. Or put it
-  behind a TLS-terminating proxy and say so with `EQUITY_AGENT_SERVER_BEHIND_TLS_PROXY=1`. Without either it
-  refuses any address except loopback (`127.0.0.1`, the default), where plain HTTP never leaves the machine.
+* **Bearer token (header-configured MCP clients only).** `EQUITY_AGENT_SERVER_TOKEN` is required (at least 16
+  characters and at least 8 distinct characters; several tokens separated by commas, one per client). The server
+  does not start without it. Every request, including downloads, must send `Authorization: Bearer <token>`; the
+  comparison is constant-time. Static bearer authentication supports header-configured MCP clients (such as Hermes,
+  Claude Code and Cursor configured with an `Authorization` header) and does **not** implement OAuth 2.1 dynamic
+  discovery or protected-resource metadata. Only `GET /healthz` is open and returns `{"status": "ok"}`.
+* **HTTPS, reverse-proxy trust and `ALLOWED_HOSTS`.** Give the server a certificate (`--tls-cert`, `--tls-key`)
+  and it serves HTTPS itself. Or put it behind a TLS-terminating proxy and say so with
+  `EQUITY_AGENT_SERVER_BEHIND_TLS_PROXY=1` (forwarded headers are trusted only from `EQUITY_AGENT_SERVER_PROXY_IPS`,
+  default `127.0.0.1`). Without either it refuses any address except loopback (`127.0.0.1`, the default), where
+  plain HTTP never leaves the machine. When binding to a non-loopback address, set
+  `EQUITY_AGENT_SERVER_ALLOWED_HOSTS` (for example `equity.example.com`) to enforce DNS-rebinding (`Host` and
+  `Origin` header) checks; leaving it unset on a non-loopback bind logs a start-up warning and disables those
+  header checks.
 * **Files and per-token isolation.** Tools, `GET /files/<TICKER>/<key>` and `GET /files/_batch/<key>` read and
   write only inside the caller token's `<output-dir>/<token_id>/` workspace (and the engine its shared cache
   directory). Paths are resolved, symlinks included, and anything outside is refused.
@@ -696,12 +705,13 @@ Both serve only the known output files in the authenticated token's workspace; n
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `EQUITY_AGENT_SERVER_TOKEN` | none (required) | Bearer token(s), comma-separated. Environment only, never a flag |
+| `EQUITY_AGENT_SERVER_TOKEN` | none (required) | Bearer token(s), comma-separated (>=16 chars, >=8 distinct chars). Environment only, never a flag |
 | `EQUITY_AGENT_SERVER_HOST` / `--host` | `127.0.0.1` | Bind address |
 | `EQUITY_AGENT_SERVER_PORT` / `--port` | `8765` | Port |
 | `EQUITY_AGENT_SERVER_TLS_CERT`, `EQUITY_AGENT_SERVER_TLS_KEY` / `--tls-cert`, `--tls-key` | none | Certificate and key files; the server then serves HTTPS |
 | `EQUITY_AGENT_SERVER_BEHIND_TLS_PROXY` / `--behind-tls-proxy` | off | A TLS proxy is in front: allow plain HTTP on a non-loopback address |
-| `EQUITY_AGENT_SERVER_ALLOWED_HOSTS` | none | Comma-separated `Host` header values to accept (DNS-rebinding check). On loopback only localhost names are accepted by default |
+| `EQUITY_AGENT_SERVER_PROXY_IPS` / `--proxy-ips` | `127.0.0.1` | Trusted proxy IP(s) or CIDR(s) for forwarded headers when `--behind-tls-proxy` is set |
+| `EQUITY_AGENT_SERVER_ALLOWED_HOSTS` | none | Comma-separated `Host` header values to accept (DNS-rebinding and `Origin` check). Set this on non-loopback binds |
 | `EQUITY_AGENT_OUTPUT_DIR` / `--output-dir` | `./output` | Root output folder; each token writes inside `<output-dir>/<token_id>/` |
 | `EQUITY_AGENT_CACHE_DIR` / `--cache-dir` | `./cache` | Shared Screener / yfinance cache |
 | `EQUITY_AGENT_SERVER_OFFLINE` / `--offline` | off | Run the engine on cached data only |
@@ -709,7 +719,7 @@ Both serve only the known output files in the authenticated token's workspace; n
 | `EQUITY_AGENT_SERVER_MAX_VALIDATES_PER_HOUR` / `--max-validates-per-hour` | `120` | `validate_inputs` calls per hour, per token |
 | `EQUITY_AGENT_SERVER_MAX_INPUT_BYTES` | `524288` | Size cap for the narrative and for the analyst inputs |
 | `EQUITY_AGENT_SERVER_MAX_REQUEST_BYTES` / `--max-request-bytes` | `2 * max_input_bytes + 65536` | Raw HTTP request-body limit enforced before JSON parsing (413) |
-| `EQUITY_AGENT_SERVER_MAX_FILE_BYTES` | `8388608` | Largest file returned as base64 |
+| `EQUITY_AGENT_SERVER_MAX_FILE_BYTES` | `1048576` | Largest file returned inline as base64 (`include_content`); use `GET /files/<TICKER>/<key>` for binary outputs |
 | `EQUITY_AGENT_SERVER_DRAFT_TTL` | `86400` | Seconds a finished draft counts as fresh |
 | `EQUITY_AGENT_SERVER_JOB_TIMEOUT` | `1800` | Seconds before a running job is stopped |
 | `EQUITY_AGENT_SERVER_MAX_PARALLEL` | `1` | Jobs running at once |
@@ -717,6 +727,9 @@ Both serve only the known output files in the authenticated token's workspace; n
 | `EQUITY_AGENT_SERVER_MAX_QUEUED` / `--max-queued` | `10` | Maximum waiting jobs across the server |
 
 ### Client configuration
+
+Bearer authentication is for **header-configured MCP clients** (clients that send a static `Authorization: Bearer ...`
+header on every request; OAuth 2.1 dynamic discovery is not used).
 
 Hermes (`~/.hermes/config.yaml`; key names as in the Hermes Agent MCP documentation at the time of writing, check
 your version):
@@ -767,12 +780,16 @@ The same image runs the tool server; override the entry point. Behind a TLS-term
 ```bash
 docker run -d -p 127.0.0.1:8765:8765 \
   -v "$PWD/output:/app/output" -v "$PWD/cache:/app/cache" \
-  -e EQUITY_AGENT_SERVER_TOKEN="$(openssl rand -hex 32)" -e EQUITY_AGENT_SERVER_BEHIND_TLS_PROXY=1 \
+  -e EQUITY_AGENT_SERVER_TOKEN="$(openssl rand -hex 32)" \
+  -e EQUITY_AGENT_SERVER_BEHIND_TLS_PROXY=1 \
+  -e EQUITY_AGENT_SERVER_ALLOWED_HOSTS="equity.example.com" \
   --entrypoint equity-agent-server equity-agent --host 0.0.0.0
 ```
 
-With its own certificate instead: mount it (`-v "$PWD/certs:/certs:ro"`), drop the proxy variable and add
-`--tls-cert /certs/fullchain.pem --tls-key /certs/privkey.pem`. Inside a container the server must bind to
+Set `EQUITY_AGENT_SERVER_PROXY_IPS` (default `127.0.0.1`) to the proxy container's IP or bridge CIDR when the
+reverse proxy reaches the container from a non-loopback address. With its own certificate instead: mount it
+(`-v "$PWD/certs:/certs:ro"`), drop `EQUITY_AGENT_SERVER_BEHIND_TLS_PROXY`, keep `EQUITY_AGENT_SERVER_ALLOWED_HOSTS`
+and add `--tls-cert /certs/fullchain.pem --tls-key /certs/privkey.pem`. Inside a container the server must bind to
 `0.0.0.0`, which it accepts only with one of the two.
 
 ## Tests
