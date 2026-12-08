@@ -21,7 +21,7 @@ from .. import __version__
 from .config import ServerConfig
 from .jobs import ACTIVE, DONE, Job, JobManager, error_code
 from .security import (DEFAULT_TOKEN_ID, RateLimiter, SecurityError, check_size, confine, normalise_ticker,
-                       normalise_token_id, token_workspace)
+                       normalise_token_id, sanitize_error_message, token_workspace)
 
 # Output files of one ticker: (key, file-name pattern relative to the output dir, media type)
 OUTPUT_FILES: Tuple[Tuple[str, str, str], ...] = (
@@ -206,8 +206,8 @@ class ToolService:
             return fail("not_found", f"No research pack for {sym}. Run start_draft first.")
         try:
             pack = json.loads(path.read_text(encoding="utf-8"))
-        except ValueError as exc:
-            return fail("engine_error", f"The research pack for {sym} is not readable: {exc}")
+        except (OSError, ValueError):
+            return fail("engine_error", f"The research pack for {sym} is not readable.")
         latest = job or self.jobs.latest(sym, status=DONE, token_id=tid)
         return {"ok": True, "ticker": sym, "job": latest.public() if latest else None, "research_pack": pack}
 
@@ -281,9 +281,17 @@ class ToolService:
             except EquityAgentError as exc:
                 code = "draft_required" if exc.exit_code == 5 else error_code(exc.exit_code)
                 hint = " Run start_draft for this ticker first." if exc.exit_code == 5 else ""
-                return fail(code, f"{exc}{hint}", exit_code=exc.exit_code)
-            except Exception as exc:
-                return fail("engine_error", f"{exc.__class__.__name__}: {exc}", exit_code=1)
+                msg = sanitize_error_message(
+                    str(exc),
+                    self.workspace(tid),
+                    self.out,
+                    self.cfg.cache_dir,
+                    Path(__file__).resolve().parents[2],
+                    fallback="Engine validation failed.",
+                )
+                return fail(code, f"{msg}{hint}", exit_code=exc.exit_code)
+            except Exception:
+                return fail("engine_error", "Unexpected engine error while validating inputs.", exit_code=1)
             finally:
                 if tmp is not None:
                     try:
@@ -294,8 +302,8 @@ class ToolService:
             if nar_data is not None and res is not None:
                 try:
                     errs, lint, _, _ = check_narrative(nar_data, res, high)
-                except Exception as exc:
-                    return fail("engine_error", f"{exc.__class__.__name__}: {exc}", exit_code=1)
+                except Exception:
+                    return fail("engine_error", "Unexpected engine error while validating narrative.", exit_code=1)
                 nar_res["errors"] += errs
                 nar_res["lint"] += lint
                 if ai_res["errors"]:
@@ -349,8 +357,9 @@ class ToolService:
         latest = self.jobs.latest(sym, token_id=tid)
         result = {"ok": True, "ticker": sym, "job": (job or latest).public() if (job or latest) else None,
                   "summary": summary, "files": files,
-                  "download": "GET <server>/files/<TICKER>/<key> with the same Authorization header, or pass "
-                              "include_content=[keys] to receive base64 content here.",
+                  "download": "GET <server>/files/<TICKER>/<key> with the same Authorization header (recommended for "
+                              "binary outputs such as pdf and excel), or pass include_content=[keys] for inline base64 "
+                              f"up to {self.cfg.max_file_bytes:,} bytes.",
                   "server_version": __version__}
         if job is not None and latest is not None and latest.id != job.id and latest.created_ts > job.created_ts:
             result["note"] = (f"A later job ({latest.id}, {latest.kind}, {latest.status}) has run for {sym}; the "

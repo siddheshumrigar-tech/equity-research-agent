@@ -85,9 +85,36 @@ def check_size(name: str, text: str, limit: int) -> int:
 
 
 # --------------------------------------------------------------------------- #
+# error message sanitisation
+# --------------------------------------------------------------------------- #
+_ABS_POSIX_PATH_RE = re.compile(r"(?:(?<=^)|(?<=[\s('\"\[=:]))/(?:[A-Za-z0-9._-]+/)+[A-Za-z0-9._-]+")
+_ABS_WIN_PATH_RE = re.compile(r"\b[A-Za-z]:\\(?:[^\\\s:'\",)\]]+\\)*[^\\\s:'\",)\]]+")
+
+
+def sanitize_error_message(message: str, *roots, fallback: str = "Engine error.") -> str:
+    """Strip multi-line Python tracebacks and server filesystem paths from an error string before returning it."""
+    text = (message or "").strip()
+    if not text or "Traceback (most recent call last):" in text:
+        return fallback
+    for root in roots:
+        if not root:
+            continue
+        for candidate in {str(root), str(Path(root).resolve())}:
+            if not candidate or candidate in ("/", ".", "\\"):
+                continue
+            for sep in ("/", "\\"):
+                text = text.replace(candidate.rstrip("/\\") + sep, "")
+            text = text.replace(candidate, "<path>")
+    text = _ABS_POSIX_PATH_RE.sub("<path>", text)
+    text = _ABS_WIN_PATH_RE.sub("<path>", text)
+    return text
+
+
+# --------------------------------------------------------------------------- #
 # bearer tokens
 # --------------------------------------------------------------------------- #
 MIN_TOKEN_LENGTH = 16
+MIN_TOKEN_DISTINCT = 8
 DEFAULT_TOKEN_ID = "default"
 TOKEN_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 
@@ -130,6 +157,12 @@ class TokenSet:
         short = [t for t in toks if len(t) < MIN_TOKEN_LENGTH]
         if short:
             raise ValueError(f"bearer tokens must be at least {MIN_TOKEN_LENGTH} characters long")
+        low_entropy = [t for t in toks if len(set(t)) < MIN_TOKEN_DISTINCT]
+        if low_entropy:
+            raise ValueError(
+                f"bearer tokens have insufficient entropy: at least {MIN_TOKEN_DISTINCT} distinct characters "
+                "are required (character variety check)"
+            )
         self._digests = [(hashlib.sha256(t.encode("utf-8")).digest(), token_id(t)) for t in toks]
 
     def __len__(self) -> int:

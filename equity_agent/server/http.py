@@ -58,6 +58,15 @@ def _header(scope, name: bytes) -> Optional[str]:
     return None
 
 
+def _resolve_download(output_dir, tid: str, sym: str, key_or_name: str):
+    ws = token_workspace(output_dir, tid)
+    found = output_file(ws, sym, key_or_name)
+    if found is None:
+        return None
+    path, name, media = found
+    return path, name, media, path.stat().st_size
+
+
 class BearerAuth:
     """ASGI middleware: bearer check, request-body cap, health route and the authenticated download route."""
 
@@ -150,16 +159,14 @@ class BearerAuth:
             if len(parts) != 2 or not parts[1]:
                 raise SecurityError("not_found", "Use /files/<TICKER>/<key>.")
             sym = normalise_ticker(parts[0])
-            ws = token_workspace(self.output_dir, tid)
-            found = output_file(ws, sym, parts[1])
+            found = await asyncio.to_thread(_resolve_download, self.output_dir, tid, sym, parts[1])
         except SecurityError as exc:
             status = 404 if exc.code == "not_found" else 400
             return await _send_json(send, status, {"error": exc.code, "message": exc.message})
         if found is None:
             return await _send_json(send, 404, {"error": "not_found",
                                                 "message": "Not one of this ticker's output files."})
-        path, name, media = found
-        size = path.stat().st_size
+        path, name, media, size = found
         filename = name.rsplit("/", 1)[-1].replace('"', "")
         await send({"type": "http.response.start", "status": 200,
                     "headers": [(b"content-type", media.encode()), (b"content-length", str(size).encode()),
@@ -167,13 +174,18 @@ class BearerAuth:
                                 (b"cache-control", b"no-store"), (b"x-content-type-options", b"nosniff")]})
         if scope.get("method") == "HEAD":
             return await send({"type": "http.response.body", "body": b""})
-        sent = 0
-        with path.open("rb") as fh:
+        if size == 0:
+            return await send({"type": "http.response.body", "body": b"", "more_body": False})
+        fh = await asyncio.to_thread(path.open, "rb")
+        try:
+            sent = 0
             while sent < size:
-                chunk = fh.read(min(CHUNK, size - sent))
+                chunk = await asyncio.to_thread(fh.read, min(CHUNK, size - sent))
                 if not chunk:
                     break
                 sent += len(chunk)
                 await send({"type": "http.response.body", "body": chunk, "more_body": sent < size})
-        if sent < size:  # the file shrank while it was being sent: close the body
-            await send({"type": "http.response.body", "body": b"", "more_body": False})
+            if sent < size:  # the file shrank while it was being sent: close the body
+                await send({"type": "http.response.body", "body": b"", "more_body": False})
+        finally:
+            await asyncio.to_thread(fh.close)

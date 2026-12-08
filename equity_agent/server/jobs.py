@@ -32,7 +32,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 
 from .config import ServerConfig
 from .security import (DEFAULT_TOKEN_ID, TOKEN_ID_RE, RateLimiter, SecurityError, confine, normalise_ticker,
-                       normalise_token_id, token_workspace)
+                       normalise_token_id, sanitize_error_message, token_workspace)
 
 QUEUED, RUNNING, DONE, FAILED = "queued", "running", "done", "failed"
 ACTIVE = (QUEUED, RUNNING)
@@ -426,7 +426,8 @@ class JobManager:
                 error = self._error_from_outputs(job, code, log)
         except Exception as exc:  # the worker itself failed (not the engine)
             code, log = 1, f"{exc.__class__.__name__}: {exc}"
-            error = {"code": "engine_error", "exit_code": 1, "type": exc.__class__.__name__, "message": str(exc)}
+            error = {"code": "engine_error", "exit_code": 1, "type": "EngineError",
+                     "message": "Engine exited with code 1."}
         with self._lock:
             if job.status != RUNNING:  # shut down while running: already marked interrupted
                 return
@@ -451,15 +452,24 @@ class JobManager:
         return (self._summary(job.ticker, token_id=job.token_id) or {}).get("report_stage")
 
     def _error_from_outputs(self, job: Job, code: int, log: str) -> dict:
-        """The CLI writes summary.json with status 'error' on failure; use its message, else the end of the log."""
+        """The CLI writes summary.json with status 'error' on failure; use its sanitized message, else a generic code."""
         if code == TIMED_OUT:
             return {"code": "timeout", "exit_code": None, "type": "Timeout",
                     "message": f"The job ran longer than {self.cfg.job_timeout:.0f} s and was stopped."}
+        fallback = f"Engine exited with code {code}."
         s = self._summary(job.ticker, token_id=job.token_id) or {}
         if s.get("status") == "error" and s.get("exit_code") == code and s.get("message"):
-            kind, message = s.get("error_type") or "Error", str(s["message"])
+            kind = s.get("error_type") or "Error"
+            message = sanitize_error_message(
+                str(s["message"]),
+                self.workspace(job.token_id),
+                self.out,
+                self.cache,
+                Path(__file__).resolve().parents[2],
+                fallback=fallback,
+            )
         else:
-            kind, message = "Error", (log or "").strip()[-1500:] or f"The engine exited with code {code}."
+            kind, message = "Error", fallback
         return {"code": error_code(code), "exit_code": code, "type": kind, "message": message}
 
     # ------------------------------------------------------------------ #

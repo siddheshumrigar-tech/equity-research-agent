@@ -282,6 +282,26 @@ def test_validate_inputs_rate_limit_and_nonblocking_busy_guard(tmp_path):
         service.jobs.shutdown()
 
 
+def test_validate_inputs_sanitizes_unexpected_exceptions_and_paths(tmp_path, monkeypatch):
+    service = _service(tmp_path / "out")
+    try:
+        def crash_analyse(analyse_fn, sym, analyst_path):
+            raise RuntimeError(
+                "Traceback (most recent call last):\n"
+                '  File "/app/equity_agent/pipeline.py", line 99, in analyse\n'
+                f"OSError: cannot open {tmp_path / 'secret.db'} or /var/private/key.pem"
+            )
+
+        service._analyse = crash_analyse
+        r = service.validate_inputs("TATATECH", NARRATIVE, token_id="tok-err")
+        raw = json.dumps(r)
+        assert not r["ok"] and r["error"]["code"] == "engine_error" and r["error"]["exit_code"] == 1
+        assert "Traceback" not in raw and "/app/" not in raw and "/var/private" not in raw
+        assert str(tmp_path) not in raw and "\n" not in r["error"]["message"]
+    finally:
+        service.jobs.shutdown()
+
+
 # --------------------------------------------------------------------------- #
 # render, summary and files
 # --------------------------------------------------------------------------- #
@@ -318,22 +338,31 @@ def test_summary_and_files(svc, render):
 
 def test_file_content_on_request_with_a_size_cap(svc, render):
     ws = svc.workspace()
-    r = svc.get_summary_and_files("TATATECH", include_content=["pdf", "TATATECH_Financial_Model.xlsx", "nope",
-                                                               "../secret", "/etc/passwd"])
-    pdf, xlsx, nope, escape, absolute = r["contents"]
-    data = base64.b64decode(pdf["content_base64"])
-    assert pdf["ok"] and data.startswith(b"%PDF") and hashlib.sha256(data).hexdigest() == pdf["sha256"]
-    assert data == (ws / "TATATECH_Equity_Research_Report.pdf").read_bytes()
+    assert svc.cfg.max_file_bytes == 1_048_576  # 1 MB default cap (M4)
+    pdf_bytes = (ws / "TATATECH_Equity_Research_Report.pdf").read_bytes()
+    assert len(pdf_bytes) > svc.cfg.max_file_bytes  # full report PDF exceeds 1 MB default -> use GET /files/...
+    default_res = svc.get_summary_and_files("TATATECH", include_content=["pdf", "TATATECH_Financial_Model.xlsx",
+                                                                         "summary", "nope", "../secret", "/etc/passwd"])
+    pdf_def, xlsx, summ, nope, escape, absolute = default_res["contents"]
+    assert not pdf_def["ok"] and pdf_def["error"]["code"] == "file_too_large" and "content_base64" not in pdf_def
     assert xlsx["ok"] and base64.b64decode(xlsx["content_base64"]).startswith(b"PK")
+    assert summ["ok"] and json.loads(base64.b64decode(summ["content_base64"]))["symbol"] == "TATATECH"
     for bad in (nope, escape, absolute):
         assert not bad["ok"] and bad["error"]["code"] == "not_found" and "content_base64" not in bad
+
     old = svc.cfg.max_file_bytes
-    svc.cfg.max_file_bytes = 1000
+    svc.cfg.max_file_bytes = 4 * 1024 * 1024  # explicit higher limit allows >1 MB PDF inline
     try:
-        capped = svc.get_summary_and_files("TATATECH", include_content=["pdf"])["contents"][0]
+        pdf_ok = svc.get_summary_and_files("TATATECH", include_content=["pdf"])["contents"][0]
+        svc.cfg.max_file_bytes = 1000
+        capped_xlsx = svc.get_summary_and_files("TATATECH", include_content=["excel"])["contents"][0]
     finally:
         svc.cfg.max_file_bytes = old
-    assert not capped["ok"] and capped["error"]["code"] == "file_too_large" and "content_base64" not in capped
+    data = base64.b64decode(pdf_ok["content_base64"])
+    assert pdf_ok["ok"] and data.startswith(b"%PDF") and hashlib.sha256(data).hexdigest() == pdf_ok["sha256"]
+    assert data == pdf_bytes
+    assert not capped_xlsx["ok"] and capped_xlsx["error"]["code"] == "file_too_large"
+    assert "content_base64" not in capped_xlsx
 
 
 def test_summary_errors(svc, draft):

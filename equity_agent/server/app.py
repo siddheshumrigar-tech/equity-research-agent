@@ -9,6 +9,8 @@ No ``from __future__ import annotations`` here: FastMCP reads the tool functions
 ``Context`` is imported inside ``build_mcp`` so that importing this module does not need the ``mcp`` package.
 """
 import argparse
+import json
+import logging
 import sys
 from typing import Any, Dict, List, Optional, Union
 
@@ -26,7 +28,9 @@ Two-step flow, without touching the server's file system:
 3. Research the company, then write narrative JSON (required) and analyst inputs JSON (optional).
    validate_inputs(ticker, narrative, analyst_inputs) returns every error and lint in seconds; fix and repeat.
 4. start_render(ticker, narrative, analyst_inputs) -> job id. Poll job_status until 'done'.
-5. get_summary_and_files(ticker): summary.json content and the output files (base64 on request, or download).
+5. get_summary_and_files(ticker): summary.json content and the output file list. Download binary outputs
+   (pdf, excel) via GET /files/<TICKER>/<key> with the same bearer token; inline base64 include_content is
+   capped at 1 MB by default (configurable via EQUITY_AGENT_SERVER_MAX_FILE_BYTES).
 
 A failed job carries the CLI exit code: 2 symbol not found, 3 company type not supported (insurers,
 financial holding / investment companies; banks and NBFCs run through the lender model),
@@ -54,6 +58,7 @@ def build_mcp(service: ToolService, cfg: ServerConfig):
     import anyio
     from mcp.server.fastmcp import Context, FastMCP
     from mcp.server.transport_security import TransportSecuritySettings
+    from mcp.types import CallToolResult, TextContent
 
     if cfg.allowed_hosts:
         hosts = list(cfg.allowed_hosts)
@@ -63,18 +68,32 @@ def build_mcp(service: ToolService, cfg: ServerConfig):
     elif is_loopback(cfg.host):
         security = None  # SDK default: only localhost Host headers are accepted
     else:  # public address: the Host header is the proxy's or the certificate's name, unknown here
+        logging.getLogger(__name__).warning(
+            "Binding to non-loopback address %s with %s unset: DNS-rebinding and Origin header checks are disabled. "
+            "Set %s (for example, your public hostname) in production.",
+            cfg.host, ENV["allowed_hosts"], ENV["allowed_hosts"],
+        )
         security = TransportSecuritySettings(enable_dns_rebinding_protection=False)
 
     mcp = FastMCP("equity-research-agent", instructions=INSTRUCTIONS, host=cfg.host, port=cfg.port,
                   streamable_http_path="/mcp", stateless_http=True, json_response=True,
                   transport_security=security)
 
+    def _tool_result(res: dict):
+        if res.get("ok") is False:
+            return CallToolResult(
+                content=[TextContent(type="text", text=json.dumps(res, indent=2, ensure_ascii=False))],
+                isError=True,
+            )
+        return res
+
     async def call(ctx, fn, *args, **kwargs) -> dict:
         try:
             tid = _token_id(ctx)
         except SecurityError as exc:
-            return fail(exc.code, exc.message, **exc.extra)
-        return await anyio.to_thread.run_sync(lambda: fn(*args, token_id=tid, **kwargs))
+            return _tool_result(fail(exc.code, exc.message, **exc.extra))
+        res = await anyio.to_thread.run_sync(lambda: fn(*args, token_id=tid, **kwargs))
+        return _tool_result(res)
 
     @mcp.tool()
     async def start_draft(ticker: str, ctx: Context, refresh: bool = False) -> dict:
@@ -121,20 +140,21 @@ def build_mcp(service: ToolService, cfg: ServerConfig):
             if service.validate_limiter.retry_after(tid) > 0:
                 service.validate_limiter.hit(tid)
         except SecurityError as exc:
-            return fail(exc.code, exc.message, **exc.extra)
+            return _tool_result(fail(exc.code, exc.message, **exc.extra))
         if service._validate_lock.locked():
-            return fail("busy", "Validation is currently busy; retry shortly.", retry_after=2)
-        return await anyio.to_thread.run_sync(
+            return _tool_result(fail("busy", "Validation is currently busy; retry shortly.", retry_after=2))
+        res = await anyio.to_thread.run_sync(
             lambda: service.validate_inputs(ticker, narrative, analyst_inputs, token_id=tid)
         )
+        return _tool_result(res)
 
     @mcp.tool()
     async def get_summary_and_files(ctx: Context, ticker: Optional[str] = None, job_id: Optional[str] = None,
                                     include_content: Optional[List[str]] = None) -> dict:
         """summary.json content (rating, target, flags, warnings, narrative_lint) and the list of the ticker's
-        output files with size and SHA-256, by ticker or job id. To receive files, pass
-        include_content=["pdf", "excel"] (keys from the list; base64, size-capped), or download
-        GET /files/<TICKER>/<key> with the same bearer token."""
+        output files with size and SHA-256, by ticker or job id. Download binary outputs (pdf, excel) first via
+        GET /files/<TICKER>/<key> with the same bearer token; inline base64 include_content=[keys] is capped at
+        1 MB by default (configurable via EQUITY_AGENT_SERVER_MAX_FILE_BYTES)."""
         return await call(ctx, service.get_summary_and_files, ticker, job_id, include_content)
 
     return mcp
@@ -161,6 +181,9 @@ def parse_args(argv=None) -> argparse.Namespace:
     ap.add_argument("--behind-tls-proxy", action="store_const", const=True,
                     help="a TLS-terminating proxy is in front: allow plain HTTP on a non-loopback address "
                          f"(env {ENV['behind_tls_proxy']}=1)")
+    ap.add_argument("--proxy-ips",
+                    help="trusted proxy IP(s) or CIDR(s) for forwarded headers when --behind-tls-proxy is set "
+                         f"(default 127.0.0.1; env {ENV['proxy_ips']})")
     ap.add_argument("--output-dir", help=f"output folder; tools read and write only here (env {ENV['output_dir']})")
     ap.add_argument("--cache-dir", help=f"Screener / yfinance cache folder (env {ENV['cache_dir']})")
     ap.add_argument("--offline", action="store_const", const=True,
@@ -179,9 +202,17 @@ def parse_args(argv=None) -> argparse.Namespace:
 def main(argv=None) -> int:
     args = parse_args(argv)
     try:
+        import mcp  # noqa: F401
+        import uvicorn
+    except ImportError as exc:
+        print(f"equity-agent-server: the tool server needs the 'mcp' package ({exc}). Install it with "
+              f"'pip install \"equity-research-agent[server]\"' or 'pip install -r requirements-server.txt'.",
+              file=sys.stderr)
+        return 1
+    try:
         cfg = ServerConfig.from_env(host=args.host, port=args.port, tls_cert=args.tls_cert, tls_key=args.tls_key,
-                                    behind_tls_proxy=args.behind_tls_proxy, output_dir=args.output_dir,
-                                    cache_dir=args.cache_dir, offline=args.offline,
+                                    behind_tls_proxy=args.behind_tls_proxy, proxy_ips=args.proxy_ips,
+                                    output_dir=args.output_dir, cache_dir=args.cache_dir, offline=args.offline,
                                     max_request_bytes=args.max_request_bytes,
                                     max_validates_per_hour=args.max_validates_per_hour,
                                     max_queued_per_token=args.max_queued_per_token,
@@ -189,15 +220,7 @@ def main(argv=None) -> int:
     except ConfigError as exc:
         print(f"equity-agent-server: {exc}", file=sys.stderr)
         return 2
-    try:
-        import uvicorn
-
-        app, service = build_app(cfg)
-    except ImportError as exc:
-        print(f"equity-agent-server: the tool server needs the 'mcp' package ({exc}). Install it with "
-              f"'pip install \"equity-research-agent[server]\"' or 'pip install -r requirements-server.txt'.",
-              file=sys.stderr)
-        return 1
+    app, service = build_app(cfg)
     mode = ("HTTPS (own certificate)" if cfg.tls else
             "HTTP behind a TLS-terminating proxy" if cfg.behind_tls_proxy and not is_loopback(cfg.host) else
             "HTTP on loopback only")
@@ -206,7 +229,8 @@ def main(argv=None) -> int:
     try:
         uvicorn.run(app, host=cfg.host, port=cfg.port, ssl_certfile=cfg.tls_cert if cfg.tls else None,
                     ssl_keyfile=cfg.tls_key if cfg.tls else None, log_level="info", access_log=False,
-                    proxy_headers=cfg.behind_tls_proxy, forwarded_allow_ips="*" if cfg.behind_tls_proxy else None,
+                    proxy_headers=cfg.behind_tls_proxy,
+                    forwarded_allow_ips=cfg.proxy_ips if cfg.behind_tls_proxy else None,
                     server_header=False)
     finally:
         service.jobs.shutdown()

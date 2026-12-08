@@ -114,8 +114,12 @@ def test_token_comparison_is_constant_time(monkeypatch):
 def test_token_set_rules():
     with pytest.raises(ValueError):
         TokenSet([])
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="at least 16"):
         TokenSet(["short"])
+    for low_entropy in ("a" * 24, "ab" * 12, "1234567" * 3):
+        with pytest.raises(ValueError, match="distinct|entropy|variety"):
+            TokenSet([low_entropy])
+    assert len(TokenSet(["01234567" * 2])) == 1  # 8 distinct chars and >= 16 length
     assert parse_tokens(f" {TOKEN} , {OTHER},, ") == (TOKEN, OTHER)
     assert parse_tokens(None) == ()
 
@@ -179,6 +183,8 @@ def test_refuses_to_start_without_token(tmp_path):
         _cfg(tmp_path, tokens=()).validate()
     with pytest.raises(ConfigError, match="at least 16"):
         _cfg(tmp_path, tokens=("short",)).validate()
+    with pytest.raises(ConfigError, match="distinct|entropy|variety"):
+        _cfg(tmp_path, tokens=("a" * 24,)).validate()
     with pytest.raises(ConfigError):
         ServerConfig.from_env({"EQUITY_AGENT_OUTPUT_DIR": str(tmp_path)}).validate()
 
@@ -215,8 +221,14 @@ def test_config_from_env_and_flags(tmp_path):
     assert (cfg.port, cfg.offline, cfg.rate_limit, cfg.behind_tls_proxy) == (9001, True, 3, True)
     assert cfg.tokens == (TOKEN, OTHER) and cfg.allowed_hosts == ("a.example", "b.example")
     assert cfg.output_dir == (tmp_path / "o").resolve() and cfg.output_dir.is_dir() and cfg.cache_dir.is_dir()
+    assert cfg.max_file_bytes == 1_048_576 and cfg.proxy_ips == "127.0.0.1"
     assert cfg.max_request_bytes == 2 * cfg.max_input_bytes + 65536
     assert (cfg.max_validates_per_hour, cfg.max_queued_per_token, cfg.max_queued) == (120, 5, 10)
+    cfg_proxy = ServerConfig.from_env({**env, "EQUITY_AGENT_SERVER_PROXY_IPS": "10.0.0.1, 172.17.0.0/16"}).validate()
+    assert cfg_proxy.proxy_ips == "10.0.0.1, 172.17.0.0/16"
+    assert ServerConfig.from_env(env, proxy_ips="192.168.1.1").proxy_ips == "192.168.1.1"
+    with pytest.raises(ConfigError, match="proxy_ips"):
+        _cfg(tmp_path, proxy_ips="   ").validate()
     cfg_limits = ServerConfig.from_env({
         **env,
         "EQUITY_AGENT_SERVER_MAX_VALIDATES_PER_HOUR": "45",
@@ -301,12 +313,27 @@ def test_health_route_needs_no_token_and_says_nothing(out):
     assert status == 200 and json.loads(body) == {"status": "ok"} and seen == {}
 
 
-def test_download_route_serves_only_output_files(out):
+def test_download_route_serves_only_output_files(out, monkeypatch):
+    import equity_agent.server.http as http_mod
+
+    to_thread_calls = []
+    real_to_thread = http_mod.asyncio.to_thread
+
+    async def tracked_to_thread(func, /, *args, **kwargs):
+        to_thread_calls.append(getattr(func, "__name__", str(func)))
+        return await real_to_thread(func, *args, **kwargs)
+
+    monkeypatch.setattr(http_mod.asyncio, "to_thread", tracked_to_thread)
     ws = out / token_id(TOKEN)
     app = lambda inner: BearerAuth(inner, TokenSet([TOKEN, OTHER]), output_dir=out)  # noqa: E731
     status, headers, body, _ = _request(app, "/files/TCS/pdf", TOKEN)
     assert status == 200 and body == (ws / "TCS_Equity_Research_Report.pdf").read_bytes()
     assert headers[b"content-type"] == b"application/pdf" and headers[b"content-length"] == str(len(body)).encode()
+    assert headers[b"cache-control"] == b"no-store"
+    assert headers[b"content-disposition"] == b'attachment; filename="TCS_Equity_Research_Report.pdf"'
+    assert headers[b"x-content-type-options"] == b"nosniff"
+    assert {"_resolve_download", "open", "read", "close"} <= set(to_thread_calls)
+    assert to_thread_calls.count("read") >= 4  # 200 KB+ streamed in 64 KiB worker-thread chunks
     status, _, body, _ = _request(app, "/files/tcs/TCS_summary.json", TOKEN)  # by file name; ticker is normalised
     assert status == 200 and json.loads(body) == {"status": "ok"}
     # OTHER cannot download TOKEN's PDF, and gets only OTHER's own TCS_summary.json
