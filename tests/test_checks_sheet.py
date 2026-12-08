@@ -84,7 +84,7 @@ def test_each_check_fires(built_tata, tmp_path):
     sc = wb["Scenarios"]
     t = _labels(sc)["Scenario value, model blend (₹)"]
     sc[f"B{t}"] = 0
-    sc[f"C{t}"] = sc[f"C{t}"].value + 1000
+    sc[f"C{t}"] = 1e6
     wb["Quarterly"][f"B{Q_BROWS['fy0_sales']}"] = 1
     drv = wb["Drivers"]
     drv[f"C{_row_starting(drv, 'Revenue growth anchor')}"] = 0.9

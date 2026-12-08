@@ -1,0 +1,362 @@
+{
+  "symbol": "SUNPHARMA",
+  "prepared_by": "Sector Fixture Modeller (Step 7 real NSE pharma fixture)",
+  "as_of": "2026-12-06",
+  "revenue_build": {
+    "template": "pharma",
+    "rationale": "Geography-wise formulation sales (India, US, Emerging Markets, Rest of World) and external API & others from Sun Pharma FY26 Annual Report and Q2 FY27 investor presentation; reconciles within 0.4% of consolidated revenue from operations (other operating income forms the reconciling line).",
+    "segments": [
+      {
+        "name": "India formulations",
+        "kpis": {
+          "revenue_cr": {
+            "history": {
+              "FY24": 14889.3,
+              "FY25": 16923.0,
+              "FY26": 19290.4
+            },
+            "source": {
+              "type": "annual_report",
+              "title": "Sun Pharma Annual Report FY26 (Segment & Business Mix)",
+              "url": "https://www.bseindia.com/xml-data/corpfiling/AttachHis/cb65dea5-416a-4f98-95e2-0b58761b7442.pdf",
+              "date": "2026-07-15"
+            }
+          },
+          "volume_growth": {
+            "history": {
+              "FY24": 0.045,
+              "FY25": 0.05,
+              "FY26": 0.052
+            },
+            "forecast": {
+              "FY27": 0.05,
+              "FY28": 0.048,
+              "FY29": 0.045,
+              "FY30": 0.045,
+              "FY31": 0.042
+            },
+            "source": {
+              "type": "investor_presentation",
+              "title": "Sun Pharma Investor Presentation, Nov 2026",
+              "url": "https://www.bseindia.com/stockinfo/AnnPdfOpen.aspx?Pname=5a9fbc5b-1ebb-4bf3-ad1b-7fd86c520564.pdf",
+              "date": "2026-11-26"
+            }
+          },
+          "price_growth": {
+            "history": {
+              "FY24": 0.045,
+              "FY25": 0.05,
+              "FY26": 0.05
+            },
+            "forecast": {
+              "FY27": 0.045,
+              "FY28": 0.045,
+              "FY29": 0.042,
+              "FY30": 0.04,
+              "FY31": 0.04
+            },
+            "source": {
+              "type": "investor_presentation",
+              "title": "Sun Pharma Investor Presentation, Nov 2026",
+              "url": "https://www.bseindia.com/stockinfo/AnnPdfOpen.aspx?Pname=5a9fbc5b-1ebb-4bf3-ad1b-7fd86c520564.pdf",
+              "date": "2026-11-26"
+            }
+          },
+          "new_launch_contribution": {
+            "history": {
+              "FY24": 0.025,
+              "FY25": 0.034,
+              "FY26": 0.035
+            },
+            "forecast": {
+              "FY27": 0.032,
+              "FY28": 0.03,
+              "FY29": 0.028,
+              "FY30": 0.025,
+              "FY31": 0.025
+            },
+            "source": {
+              "type": "concall",
+              "title": "Sun Pharma Q2 FY27 Earnings Call Transcript",
+              "url": "https://www.bseindia.com/stockinfo/AnnPdfOpen.aspx?Pname=fe431adc-0e1a-48ee-9c2b-b6e39cba04e4.pdf",
+              "date": "2026-11-05"
+            }
+          }
+        }
+      },
+      {
+        "name": "US formulations",
+        "kpis": {
+          "revenue_cr": {
+            "history": {
+              "FY24": 15349.3,
+              "FY25": 16240.3,
+              "FY26": 16824.2
+            },
+            "source": {
+              "type": "annual_report",
+              "title": "Sun Pharma Annual Report FY26 (Segment & Business Mix)",
+              "url": "https://www.bseindia.com/xml-data/corpfiling/AttachHis/cb65dea5-416a-4f98-95e2-0b58761b7442.pdf",
+              "date": "2026-07-15"
+            }
+          },
+          "volume_growth": {
+            "history": {
+              "FY24": 0.02,
+              "FY25": 0.01,
+              "FY26": 0.005
+            },
+            "forecast": {
+              "FY27": 0.01,
+              "FY28": 0.012,
+              "FY29": 0.012,
+              "FY30": 0.01,
+              "FY31": 0.01
+            },
+            "source": {
+              "type": "investor_presentation",
+              "title": "Sun Pharma Investor Presentation, Nov 2026",
+              "url": "https://www.bseindia.com/stockinfo/AnnPdfOpen.aspx?Pname=5a9fbc5b-1ebb-4bf3-ad1b-7fd86c520564.pdf",
+              "date": "2026-11-26"
+            }
+          },
+          "price_growth": {
+            "history": {
+              "FY24": -0.055,
+              "FY25": -0.05,
+              "FY26": -0.055
+            },
+            "forecast": {
+              "FY27": -0.05,
+              "FY28": -0.045,
+              "FY29": -0.045,
+              "FY30": -0.04,
+              "FY31": -0.04
+            },
+            "source": {
+              "type": "concall",
+              "title": "Sun Pharma Q2 FY27 Earnings Call Transcript",
+              "url": "https://www.bseindia.com/stockinfo/AnnPdfOpen.aspx?Pname=fe431adc-0e1a-48ee-9c2b-b6e39cba04e4.pdf",
+              "date": "2026-11-05"
+            }
+          },
+          "new_launch_contribution": {
+            "history": {
+              "FY24": 0.11,
+              "FY25": 0.098,
+              "FY26": 0.086
+            },
+            "forecast": {
+              "FY27": 0.095,
+              "FY28": 0.095,
+              "FY29": 0.09,
+              "FY30": 0.085,
+              "FY31": 0.08
+            },
+            "source": {
+              "type": "concall",
+              "title": "Sun Pharma Q2 FY27 Earnings Call Transcript",
+              "url": "https://www.bseindia.com/stockinfo/AnnPdfOpen.aspx?Pname=fe431adc-0e1a-48ee-9c2b-b6e39cba04e4.pdf",
+              "date": "2026-11-05"
+            }
+          }
+        }
+      },
+      {
+        "name": "Emerging markets formulations",
+        "kpis": {
+          "revenue_cr": {
+            "history": {
+              "FY24": 8619.5,
+              "FY25": 9416.0,
+              "FY26": 11186.5
+            },
+            "source": {
+              "type": "annual_report",
+              "title": "Sun Pharma Annual Report FY26 (Segment & Business Mix)",
+              "url": "https://www.bseindia.com/xml-data/corpfiling/AttachHis/cb65dea5-416a-4f98-95e2-0b58761b7442.pdf",
+              "date": "2026-07-15"
+            }
+          },
+          "volume_growth": {
+            "history": {
+              "FY24": 0.05,
+              "FY25": 0.052,
+              "FY26": 0.11
+            },
+            "forecast": {
+              "FY27": 0.08,
+              "FY28": 0.075,
+              "FY29": 0.07,
+              "FY30": 0.065,
+              "FY31": 0.06
+            },
+            "source": {
+              "type": "investor_presentation",
+              "title": "Sun Pharma Investor Presentation, Nov 2026",
+              "url": "https://www.bseindia.com/stockinfo/AnnPdfOpen.aspx?Pname=5a9fbc5b-1ebb-4bf3-ad1b-7fd86c520564.pdf",
+              "date": "2026-11-26"
+            }
+          },
+          "price_growth": {
+            "history": {
+              "FY24": 0.02,
+              "FY25": 0.02,
+              "FY26": 0.04
+            },
+            "forecast": {
+              "FY27": 0.03,
+              "FY28": 0.025,
+              "FY29": 0.025,
+              "FY30": 0.02,
+              "FY31": 0.02
+            },
+            "source": {
+              "type": "investor_presentation",
+              "title": "Sun Pharma Investor Presentation, Nov 2026",
+              "url": "https://www.bseindia.com/stockinfo/AnnPdfOpen.aspx?Pname=5a9fbc5b-1ebb-4bf3-ad1b-7fd86c520564.pdf",
+              "date": "2026-11-26"
+            }
+          },
+          "new_launch_contribution": {
+            "history": {
+              "FY24": 0.02,
+              "FY25": 0.019,
+              "FY26": 0.034
+            },
+            "forecast": {
+              "FY27": 0.03,
+              "FY28": 0.028,
+              "FY29": 0.025,
+              "FY30": 0.025,
+              "FY31": 0.02
+            },
+            "source": {
+              "type": "concall",
+              "title": "Sun Pharma Q2 FY27 Earnings Call Transcript",
+              "url": "https://www.bseindia.com/stockinfo/AnnPdfOpen.aspx?Pname=fe431adc-0e1a-48ee-9c2b-b6e39cba04e4.pdf",
+              "date": "2026-11-05"
+            }
+          }
+        }
+      },
+      {
+        "name": "Rest of world formulations",
+        "kpis": {
+          "revenue_cr": {
+            "history": {
+              "FY24": 6712.8,
+              "FY25": 7162.6,
+              "FY26": 8568.4
+            },
+            "source": {
+              "type": "annual_report",
+              "title": "Sun Pharma Annual Report FY26 (Segment & Business Mix)",
+              "url": "https://www.bseindia.com/xml-data/corpfiling/AttachHis/cb65dea5-416a-4f98-95e2-0b58761b7442.pdf",
+              "date": "2026-07-15"
+            }
+          },
+          "volume_growth": {
+            "history": {
+              "FY24": 0.04,
+              "FY25": 0.035,
+              "FY26": 0.095
+            },
+            "forecast": {
+              "FY27": 0.07,
+              "FY28": 0.065,
+              "FY29": 0.06,
+              "FY30": 0.055,
+              "FY31": 0.05
+            },
+            "source": {
+              "type": "investor_presentation",
+              "title": "Sun Pharma Investor Presentation, Nov 2026",
+              "url": "https://www.bseindia.com/stockinfo/AnnPdfOpen.aspx?Pname=5a9fbc5b-1ebb-4bf3-ad1b-7fd86c520564.pdf",
+              "date": "2026-11-26"
+            }
+          },
+          "price_growth": {
+            "history": {
+              "FY24": 0.015,
+              "FY25": 0.01,
+              "FY26": 0.035
+            },
+            "forecast": {
+              "FY27": 0.025,
+              "FY28": 0.02,
+              "FY29": 0.02,
+              "FY30": 0.015,
+              "FY31": 0.015
+            },
+            "source": {
+              "type": "investor_presentation",
+              "title": "Sun Pharma Investor Presentation, Nov 2026",
+              "url": "https://www.bseindia.com/stockinfo/AnnPdfOpen.aspx?Pname=5a9fbc5b-1ebb-4bf3-ad1b-7fd86c520564.pdf",
+              "date": "2026-11-26"
+            }
+          },
+          "new_launch_contribution": {
+            "history": {
+              "FY24": 0.025,
+              "FY25": 0.022,
+              "FY26": 0.063
+            },
+            "forecast": {
+              "FY27": 0.045,
+              "FY28": 0.04,
+              "FY29": 0.035,
+              "FY30": 0.03,
+              "FY31": 0.03
+            },
+            "source": {
+              "type": "concall",
+              "title": "Sun Pharma Q2 FY27 Earnings Call Transcript",
+              "url": "https://www.bseindia.com/stockinfo/AnnPdfOpen.aspx?Pname=fe431adc-0e1a-48ee-9c2b-b6e39cba04e4.pdf",
+              "date": "2026-11-05"
+            }
+          }
+        }
+      },
+      {
+        "name": "API and other",
+        "kind": "other",
+        "kpis": {
+          "revenue_cr": {
+            "history": {
+              "FY24": 2187.7,
+              "FY25": 2299.4,
+              "FY26": 2350.7
+            },
+            "source": {
+              "type": "annual_report",
+              "title": "Sun Pharma Annual Report FY26 (Segment & Business Mix)",
+              "url": "https://www.bseindia.com/xml-data/corpfiling/AttachHis/cb65dea5-416a-4f98-95e2-0b58761b7442.pdf",
+              "date": "2026-07-15"
+            }
+          },
+          "revenue_growth": {
+            "history": {
+              "FY24": 0.03,
+              "FY25": 0.051,
+              "FY26": 0.022
+            },
+            "forecast": {
+              "FY27": 0.06,
+              "FY28": 0.055,
+              "FY29": 0.05,
+              "FY30": 0.05,
+              "FY31": 0.045
+            },
+            "source": {
+              "type": "investor_presentation",
+              "title": "Sun Pharma Investor Presentation, Nov 2026",
+              "url": "https://www.bseindia.com/stockinfo/AnnPdfOpen.aspx?Pname=5a9fbc5b-1ebb-4bf3-ad1b-7fd86c520564.pdf",
+              "date": "2026-11-26"
+            }
+          }
+        }
+      }
+    ]
+  }
+}

@@ -67,3 +67,44 @@ Where the fields are:
 
 Offline test samples (the fields the engine reads, trimmed): `tests/fixtures/consensus/TCS.json`,
 `TATATECH.json`, `RELIANCE.json`.
+
+## Addendum: Step 7 real sector fixtures (6 December 2026)
+
+Live yfinance consensus captured alongside the four real NSE sector fixtures in `tests/fixtures/sectors/` (`pharma`,
+`cement`, `capital_goods`, `metals`):
+
+| Symbol | Sector template | Target mean | Median | Low - high | Analysts | Recommendation | EPS: current FY / next FY (analysts) | Revenue, Rs Cr: current FY / next FY (analysts) |
+|---|---|---|---|---|---|---|---|---|
+| SUNPHARMA.NS | `pharma` | 2,109 | 2,140 | 1,770 - 2,320 | 33 | buy (1.74) | 53.0 / 62.5 (32 / 29) | 64,781 / 72,284 (33 / 29) |
+| ULTRACEMCO.NS | `cement` | 13,644 | 13,900 | 8,900 - 15,330 | 36 | strong buy (1.47) | 324.3 / 405.4 (32 / 33) | 103,096 / 114,345 (34 / 35) |
+| BEL.NS | `capital_goods` | 497 | 509 | 347 - 550 | 32 | strong buy (1.28) | 9.6 / 11.2 (19 / 21) | 32,141 / 37,377 (21 / 21) |
+| NATIONALUM.NS | `metals` | 388 | 385 | 315 - 465 | 14 | n/a (`None`) | 39.8 / 39.6 (13 / 13) | 21,058 / 21,640 (14 / 14) |
+
+Observations on the four sector names:
+
+* **100% fiscal-year base alignment.** All four tickers report `yearAgoRevenue` matching Screener's FY26 consolidated
+  revenue to within 0.001% (`58,462.04` vs `58,462`, `88,511.53` vs `88,512`, `27,610.11` vs `27,610`, and `17,843.05`
+  vs `17,843` Rs Cr), so `consensus.compare` maps `0y` and `+1y` cleanly to `FY27E` and `FY28E` with zero dropped
+  estimate rows.
+* **Missing recommendation string on PSU mid-caps.** `NATIONALUM.NS` (14 analysts) returned complete price targets and
+  two-year EPS/revenue estimates, while `recommendationKey` and `recommendationMean` were `None`; `consensus.compare`
+  keeps all five comparison rows (`target`, `revenue_cr_fy1`, `eps_fy1`, `revenue_cr_fy2`, `eps_fy2`) with
+  `recommendation: None`.
+
+## Addendum: live Scenarios sheet (closes Step 7)
+
+The last open Step 7 item ("done except a live Scenarios sheet") is closed: the industrial `Scenarios` sheet no
+longer stores grey bull / base / bear numbers. `Scenarios!B5:D16` are formulas over a self-contained calculation
+block per scenario below the reverse-DCF grid (`equity_agent/excel/scenarios.py`): per-year drivers read from the
+Drivers scenario columns (C / D / E) with the same path, glide, analyst-override and Revenue Build rules as Drivers;
+the 5-year forecast of `model_engine.run_forecast` (opening balances from the statement sheets); the 3-stage stub
+DCF with fade, RONIC and roll-forward; NTM P/E and peer EV/EBITDA; the positive-leg blend on the Valuation Summary
+weights, or the linked SOTP (segment NTM EBITDA x scenario multiple x stake + eliminations + net cash). The metals
+template replicates the Revenue Build price deck at +/- `price_deck_stress` per scenario, so its bull and bear move
+the deck, not a growth offset. One recalculation evaluates all three scenarios.
+
+Verified (recalculated with the `formulas` engine, `EQUITY_AGENT_REQUIRE_RECALC=1`): B5:D16 match
+`valuation.scenarios` to Rs 0.01 (rates 1e-9) for TATATECH, TCS, RELIANCE, ASIANPAINT, the TATATECH final report
+(linked SOTP) and the four real sector fixtures (SUNPHARMA, ULTRACEMCO, BEL, NATIONALUM); raising the equity risk
+premium on Drivers and recalculating without a rebuild moves all three columns while the live check stays 0.00 (OK).
+The probabilities are now input cells; the reverse-DCF grid remains a snapshot at build.
