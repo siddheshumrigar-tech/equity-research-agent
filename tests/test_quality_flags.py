@@ -363,3 +363,74 @@ def test_pdf_shows_the_company_block_apart(built_tata, built_tcs):
     assert k > j and text.index("DCF and multiples disagree", i) < j
     other = "".join(p.extract_text() for p in PdfReader(built_tcs.pdf_path).pages)
     assert "Company quality and governance flags" not in other  # nothing raised: no empty block
+
+
+def test_cli_end_to_end_high_company_flag(tmp_path, fixtures_dir):
+    """End-to-end CLI flow for a HIGH company flag (PROMOTER_PLEDGE at 30% on TATATECH):
+    (a) draft exits 0 and surfaces PROMOTER_PLEDGE (high, company) in research_pack.json and summary.json;
+    (b) --render omitting PROMOTER_PLEDGE from flag_responses exits 6;
+    (c) --render answering PROMOTER_PLEDGE exits 0 and writes the final PDF and Excel workbook with
+        PROMOTER_PLEDGE recorded as answered in the company flags block."""
+    from equity_agent import cli
+
+    agent_dir = Path(__file__).resolve().parent / "fixtures" / "agent"
+    ai = json.loads((agent_dir / "TATATECH_analyst_inputs.json").read_text(encoding="utf-8"))
+    ai["promoter_pledge"] = {"pledged_share": 0.30, "as_of": "2026-09-30", "source": SRC}
+    ai_path = tmp_path / "TATATECH_analyst_inputs.json"
+    ai_path.write_text(json.dumps(ai, indent=2), encoding="utf-8")
+
+    base_args = ["--ticker", "TATATECH", "--offline", "--cache-dir", str(fixtures_dir), "--output-dir", str(tmp_path)]
+
+    # (a) Draft run
+    assert cli.main([*base_args, "--no-pdf"]) == 0
+    pack = json.loads((tmp_path / "TATATECH_research_pack.json").read_text(encoding="utf-8"))
+    by_code = {f["code"]: f for f in pack["flags_to_answer"]}
+    assert "PROMOTER_PLEDGE" in by_code
+    assert by_code["PROMOTER_PLEDGE"]["severity"] == "high"
+    assert by_code["PROMOTER_PLEDGE"]["category"] == "company"
+    draft_summary = json.loads((tmp_path / "TATATECH_summary.json").read_text(encoding="utf-8"))
+    assert "PROMOTER_PLEDGE" in draft_summary["flags_by_category"]["company"]
+    assert "PROMOTER_PLEDGE" in draft_summary["high_flags_unanswered"]
+
+    # (b) --render without answering PROMOTER_PLEDGE in flag_responses -> exit 6
+    nar_missing = json.loads((agent_dir / "TATATECH_narrative.json").read_text(encoding="utf-8"))
+    nar_missing["flag_responses"].pop("PROMOTER_PLEDGE", None)
+    nar_missing_path = tmp_path / "nar_missing.json"
+    nar_missing_path.write_text(json.dumps(nar_missing, indent=2), encoding="utf-8")
+    assert cli.main([*base_args, "--render", "--narrative", str(nar_missing_path), "--no-pdf"]) == 6
+    err_summary = json.loads((tmp_path / "TATATECH_summary.json").read_text(encoding="utf-8"))
+    assert err_summary["status"] == "error" and err_summary["exit_code"] == 6
+    assert "PROMOTER_PLEDGE" in err_summary["message"]
+
+    # (c) --render with PROMOTER_PLEDGE answered -> exit 0, final PDF + Excel with company flag answered
+    nar_ok = copy.deepcopy(nar_missing)
+    nar_ok["flag_responses"]["PROMOTER_PLEDGE"] = (
+        "Promoter borrowing at the holding company is backed by listed group dividends [1]."
+    )
+    nar_ok_path = tmp_path / "TATATECH_narrative.json"
+    nar_ok_path.write_text(json.dumps(nar_ok, indent=2), encoding="utf-8")
+    assert cli.main([*base_args, "--render", "--narrative", str(nar_ok_path)]) == 0
+
+    final_summary = json.loads((tmp_path / "TATATECH_summary.json").read_text(encoding="utf-8"))
+    assert final_summary["status"] == "ok" and final_summary["report_stage"] == "final"
+    assert final_summary["high_flags_unanswered"] == []
+    assert "PROMOTER_PLEDGE" in final_summary["flags_by_category"]["company"]
+
+    xlsx_path = tmp_path / "TATATECH_Financial_Model.xlsx"
+    pdf_path = tmp_path / "TATATECH_Equity_Research_Report.pdf"
+    assert xlsx_path.exists() and pdf_path.exists()
+
+    ws = openpyxl.load_workbook(xlsx_path)[S_CHK]
+    rows = _col_a(ws)
+    co_row = rows["Company quality and governance flags (at build)"]
+    pledge_row = rows["Promoter shares pledged"]
+    assert pledge_row > co_row
+    assert ws.cell(co_row, 4).value == "1 high, 0 awaiting response"
+    assert ws.cell(pledge_row, 2).value == "HIGH"
+    assert ws.cell(pledge_row, 3).value == "PROMOTER_PLEDGE"
+    assert ws.cell(pledge_row, 4).value == "answered"
+
+    pdf_text = "".join(p.extract_text() or "" for p in PdfReader(pdf_path).pages)
+    co_idx = pdf_text.index("Company quality and governance flags")
+    assert pdf_text.index("Promoter shares pledged", co_idx) > co_idx
+    assert "Promoter borrowing at the holding company" in pdf_text
