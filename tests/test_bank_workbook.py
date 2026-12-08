@@ -12,7 +12,8 @@ import pytest
 from openpyxl.utils import get_column_letter
 
 from equity_agent.excel.bank_base import LENDER_SHEETS, S_BB, S_CAP, S_COE, S_RI
-from equity_agent.excel.base import S_BS, S_CHK, S_COVER, S_DRV, S_IS, S_PEERS, S_Q, S_SCEN, S_VAL
+from equity_agent.excel.bank_dashboard import dash_npa_indices, dash_perf_indices
+from equity_agent.excel.base import S_BS, S_CHK, S_COVER, S_DASH, S_DRV, S_IS, S_PEERS, S_Q, S_SCEN, S_VAL
 from lender_utils import LENDERS, lender_result
 from lender_workbook_utils import (SCEN_INDEX, _tmp, case_result, case_values, case_workbook, compare, expected_cells,
                                    scenario_valuation)
@@ -77,7 +78,7 @@ def test_no_error_values_and_checks_pass(case):
     assert all(sheet == "COVER PAGE" and str(v) == "#NAME?" for (sheet, _), v in errors), errors[:5]
     C = cmap["rows"][S_CHK]
     assert vals[("CHECKS", f"D{C['master']}")] == "OK"
-    for key in ("bal", "bal_rep", "weights", "order", "snapshot", "leverage", "ke_g", "a_growth"):
+    for key in ("bal", "bal_rep", "weights", "target_pos", "order", "snapshot", "leverage", "ke_g", "a_growth"):
         assert vals[("CHECKS", f"D{C[key]}")] == "OK", key
     assert vals[("CHECKS", f"B{C['bal']}")] == pytest.approx(0, abs=1e-6)  # balance sheet balances every year
     assert vals[("CHECKS", f"B{C['weights']}")] == pytest.approx(1.0)
@@ -197,6 +198,29 @@ def test_bank_build_and_sum_of_the_parts_recalculate(case, scenario):
         assert any(str(x).startswith("Bank group:") for x in items) and any(str(x).startswith("Bank build:") for x in items)
 
 
+# ---- real sourced sum of the parts (review M3): SBIN in base, bull and bear --- #
+@pytest.mark.parametrize("scenario", ["base", "bull", "bear"])
+def test_real_sbin_sum_of_the_parts_recalculates_in_every_scenario(scenario):
+    """Drivers!C4 = 1 / 2 / 3: the workbook of the real SBI group recalculates to the Python scenario, including
+    the 12-month subsidiary roll-forward (L1), the current-denominator factors (L2) and the capped dividend removal
+    (L3)."""
+    n, worst = _parity("SBIN_REAL_SOTP", scenario)
+    assert n >= 650 and worst < 1e-9
+    res = case_result("SBIN_REAL_SOTP")
+    _, cmap = case_workbook("SBIN_REAL_SOTP")
+    vals = case_values("SBIN_REAL_SOTP", scenario)
+    V, S = cmap["rows"][S_VAL], cmap["rows"][S_SCEN]
+    v = scenario_valuation(res, scenario)
+    assert vals[("VALUATION SUMMARY", f"C{V['target']}")] == pytest.approx(v.target_price, abs=0.01)
+    assert vals[("VALUATION SUMMARY", f"C{V['grp_ps']}")] == pytest.approx(v.subsidiaries_value, abs=0.01)
+    assert vals[("VALUATION SUMMARY", f"C{V['grp_ps_today']}")] == pytest.approx(
+        v.group["subsidiaries_value_per_share_today"], abs=0.01)
+    for col, s in (("B", "bull"), ("C", "base"), ("D", "bear")):
+        assert vals[("SCENARIOS", f"{col}{S['target']}")] == pytest.approx(res.valuation.scenarios[s].target, abs=0.01)
+    assert vals[("SCENARIOS", f"E{S['target']}")] == pytest.approx(res.valuation.scenarios[scenario].target, abs=0.01)
+    assert vals[("CHECKS", f"D{cmap['rows'][S_CHK]['master']}")] == "OK"
+
+
 # ---- structure --------------------------------------------------------------- #
 @pytest.mark.parametrize("case", ["HDFCBANK", "LICHSGFIN", "HDFC_GROUP_BUILD"])
 def test_sheets_and_what_is_a_formula(case):
@@ -204,8 +228,8 @@ def test_sheets_and_what_is_a_formula(case):
     path, cmap = case_workbook(case)
     wb = openpyxl.load_workbook(path)
     want = [s for s in LENDER_SHEETS if s != S_BB or res.build is not None]
-    assert wb.sheetnames == want and wb.sheetnames[0] == S_COVER
-    assert "Dashboard" not in wb.sheetnames and "DCF Valuation" not in wb.sheetnames
+    assert wb.sheetnames == want and wb.sheetnames[0] == S_COVER and wb.sheetnames[1] == S_DASH
+    assert "DCF Valuation" not in wb.sheetnames
     R, n, nf = cmap["rows"], res.fin.n, len(res.forecast.years)
     is_formula = lambda c: isinstance(c.value, str) and c.value.startswith("=")
     blue = lambda c: c.font.color is not None and (c.font.color.rgb or "")[-6:] == "0000FF"
@@ -363,6 +387,137 @@ def test_guidance_scoring_for_a_lender(tmp_path):
     s = lender_summary_dict(res)
     assert s["guidance_scoring"]["track_record"]["scored"] == 2 and len(s["guidance"]) == 4
     assert (tmp_path / "out" / "SBIN_Financial_Model.xlsx").exists()
+
+
+def test_workbook_excludes_negative_leg_and_guards_non_positive_target(tmp_path):
+    import recalc
+    from equity_agent.bank.checks import run_bank_checks
+    from equity_agent.bank.drivers import build_bank_drivers
+    from equity_agent.bank.forecast import run_bank_forecast
+    from equity_agent.bank.valuation import compute_bank_valuation
+    from equity_agent.excel.bank_workbook import build_lender_workbook
+
+    if not recalc.available():
+        pytest.skip("No recalculation engine installed")
+
+    # (a) One negative leg (RI <= 0) while P/B and P/E stay positive -> Excel excludes RI and matches Python parity
+    base_res = lender_result("LICHSGFIN")
+    fin_neg = copy.deepcopy(base_res.fin)
+    # Push anchor window expense_ratio up while keeping recent quarters normal -> FY1/FY2 positive, FY5 deep loss
+    for k in range(fin_neg.n - 10, fin_neg.n - 3):
+        fin_neg.lines["expenses"][k] = fin_neg.lines["interest_earned"][k] * 0.90
+        fin_neg.lines["operating_cost"][k] = fin_neg.lines["expenses"][k] + fin_neg.lines["depreciation"][k]
+    cfg = copy.deepcopy(base_res.cfg)
+    cfg["bank"]["anchors"]["regime_shift"]["enabled"] = False
+    d = build_bank_drivers(fin_neg, cfg)
+    fc = run_bank_forecast(fin_neg, d, "base", 5)
+    val = compute_bank_valuation(fin_neg, d, fc, base_res.market, cfg, peers=base_res.peers)
+    assert val.ri_value_12m < 0 and val.pb_value > 0 and val.pe_value > 0
+    assert list(val.excluded_methods) == ["residual_income"]
+    assert val.weights == pytest.approx({"pb": 0.4, "pe": 0.6})
+    res_a = copy.copy(base_res)
+    res_a.fin, res_a.drivers, res_a.forecast, res_a.valuation, res_a.cfg = fin_neg, d, fc, val, cfg
+    res_a.scenario_forecasts = {s: (fc if s == "base" else run_bank_forecast(fin_neg, d, s, 5))
+                                for s in ("base", "bull", "bear")}
+    res_a.flags = run_bank_checks(fin_neg, d, fc, val, base_res.market, cfg, peers=base_res.peers,
+                                  snapshot=base_res.snapshot, detection=base_res.detection)
+    wb_a = build_lender_workbook(res_a)
+    p_a = tmp_path / "one_neg_leg.xlsx"
+    wb_a.save(p_a)
+    vals_a = recalc.recalc(p_a)
+    bad_a, _, _ = compare(vals_a, expected_cells(res_a, wb_a.lender_map, "base"))
+    assert not bad_a, bad_a[:5]
+    V_a, C_a = wb_a.lender_map["rows"][S_VAL], wb_a.lender_map["rows"][S_CHK]
+    assert vals_a[("VALUATION SUMMARY", f"B{V_a['m_ri']}")] == "n/a"
+    assert vals_a[("VALUATION SUMMARY", f"D{V_a['m_ri']}")] == 0
+    assert vals_a[("VALUATION SUMMARY", f"C{V_a['target_guard']}")] == 0
+    assert vals_a[("VALUATION SUMMARY", f"C{V_a['target']}")] == pytest.approx(val.target_price, abs=0.005)
+    assert vals_a[("CHECKS", f"D{C_a['target_pos']}")] == "OK"
+
+    # (b) All legs <= 0 -> Excel target is 0, target_guard = 1, Rating = NOT RATED, Checks fails
+    fin_zero = copy.deepcopy(base_res.fin)
+    for j in range(len(fin_zero.quarter_labels)):
+        if fin_zero.quarters.get("expenses") and fin_zero.quarters["expenses"][j] is not None:
+            fin_zero.quarters["expenses"][j] = fin_zero.quarters["interest_earned"][j] * 4.0
+    for k in range(fin_zero.n):
+        fin_zero.lines["expenses"][k] = fin_zero.lines["interest_earned"][k] * 4.0
+        fin_zero.lines["operating_cost"][k] = fin_zero.lines["expenses"][k] + fin_zero.lines["depreciation"][k]
+    d_z = build_bank_drivers(fin_zero, base_res.cfg)
+    fc_z = run_bank_forecast(fin_zero, d_z, "base", 5)
+    val_z = compute_bank_valuation(fin_zero, d_z, fc_z, base_res.market, base_res.cfg, peers=base_res.peers)
+    assert val_z.target_price == 0.0 and val_z.weights == {}
+    res_b = copy.copy(base_res)
+    res_b.fin, res_b.drivers, res_b.forecast, res_b.valuation = fin_zero, d_z, fc_z, val_z
+    res_b.scenario_forecasts = {s: (fc_z if s == "base" else run_bank_forecast(fin_zero, d_z, s, 5))
+                                for s in ("base", "bull", "bear")}
+    wb_b = build_lender_workbook(res_b)
+    p_b = tmp_path / "all_neg_legs.xlsx"
+    wb_b.save(p_b)
+    vals_b = recalc.recalc(p_b)
+    V_b, C_b = wb_b.lender_map["rows"][S_VAL], wb_b.lender_map["rows"][S_CHK]
+    assert vals_b[("VALUATION SUMMARY", f"C{V_b['target']}")] == pytest.approx(0.0, abs=1e-6)
+    assert vals_b[("VALUATION SUMMARY", f"C{V_b['target_guard']}")] == 1
+    assert vals_b[("VALUATION SUMMARY", f"C{V_b['rating']}")] == "NOT RATED"
+    assert vals_b[("CHECKS", f"D{C_b['target_pos']}")] == "FAIL"
+    assert str(vals_b[("CHECKS", f"D{C_b['master']}")]).startswith("FAIL")
+
+
+@pytest.mark.parametrize("sym", LENDERS)
+def test_dashboard_formulas_charts_and_parity(sym):
+    """Every KPI, historical/forecast performance cell and quarterly NPA cell on Dashboard is a live formula
+    recalculating to the Python engine across all five lender fixtures."""
+    res = lender_result(sym)
+    path, cmap = case_workbook(sym)
+    wb = openpyxl.load_workbook(path)
+    ws = wb[S_DASH]
+    D_ = cmap["rows"][S_DASH]
+    is_formula = lambda c: isinstance(c.value, str) and c.value.startswith("=")
+    assert len(ws._charts) == 4
+    # Every KPI cell is a live formula
+    for key in ("kpi_price", "kpi_target", "kpi_ri", "kpi_pb", "kpi_pe", "kpi_etr", "kpi_rating",
+                "kpi_scenario", "kpi_ke", "kpi_cur_pb", "kpi_tgt_pb", "kpi_checks"):
+        assert is_formula(ws.cell(D_[key], 3)), (sym, key, ws.cell(D_[key], 3).value)
+    # Every cell in the 10-column performance table (5 reported + 5 forecast) is a live formula
+    perf_idx = dash_perf_indices(res.fin.n, len(res.forecast.years))
+    assert len(perf_idx) == 10
+    for key in ("perf_nii_aa", "perf_cost_aa", "perf_roa", "perf_roe", "perf_pb",
+                "perf_assets", "perf_nii", "perf_profit", "perf_bvps"):
+        for j in range(len(perf_idx)):
+            assert is_formula(ws.cell(D_[key], 2 + j)), (sym, key, j, ws.cell(D_[key], 2 + j).value)
+    # Every quarterly Gross / Net NPA cell is a live formula linked to Quarterly
+    q_show = dash_npa_indices(res.fin)
+    assert len(q_show) == 8
+    for key in ("gross_npa", "net_npa"):
+        for j in range(len(q_show)):
+            c = ws.cell(D_[key], 2 + j)
+            assert is_formula(c) and "Quarterly" in c.value, (sym, key, j, c.value)
+    # Recalculated values match Python engine
+    vals = case_values(sym)
+    assert vals[("DASHBOARD", f"C{D_['kpi_target']}")] == pytest.approx(res.valuation.target_price, abs=0.005)
+    assert vals[("DASHBOARD", f"C{D_['kpi_rating']}")] == res.valuation.rating
+    assert vals[("DASHBOARD", f"C{D_['kpi_scenario']}")] == "Base"
+    assert vals[("DASHBOARD", f"C{D_['kpi_checks']}")] == "OK"
+    # Cover Page table of contents lists Dashboard right after Cover Page
+    cover = wb[S_COVER]
+    cover_formulas = " ".join(str(c.value) for row in cover.iter_rows() for c in row if c.value)
+    assert "Dashboard" in cover_formulas
+
+
+def test_dashboard_graceful_when_npa_not_reported():
+    from equity_agent.excel.bank_workbook import build_lender_workbook
+
+    base = lender_result("BAJFINANCE")
+    res = copy.copy(base)
+    res.fin = copy.deepcopy(base.fin)
+    res.fin.quarters.pop("gross_npa", None)
+    res.fin.quarters.pop("net_npa", None)
+    res.fin.npa_view = ""
+    wb = build_lender_workbook(res)
+    ws = wb[S_DASH]
+    D_ = wb.lender_map["rows"][S_DASH]
+    assert ws.cell(D_["gross_npa"], 2).value == "not reported on Screener"
+    assert ws.cell(D_["net_npa"], 2).value == "not reported on Screener"
+    assert len(ws._charts) == 4
 
 
 def test_fixture_cases_are_the_snapshot_cases():

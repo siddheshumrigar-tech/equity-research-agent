@@ -1,0 +1,115 @@
+{
+  "symbol": "HDFCBANK",
+  "prepared_by": "Banyan bank review (real sourced inputs, review M3)",
+  "as_of": "2026-12-08",
+  "bank_group": {
+    "investment_in_subsidiaries_cost_cr": {
+      "value": 13348.72,
+      "note": "Schedule 8 I(v) Rs 13,343.32 Cr + II(ii) Rs 5.41 Cr (Rs '000 133,433,150 + 54,061)",
+      "source": {
+        "type": "annual_report",
+        "title": "HDFC Bank Integrated Annual Report 2025-26, standalone Schedule 8 - Investments, subsidiaries / joint ventures in and outside India, March 31, 2026",
+        "url": "https://www.msei.in/SX-Content/Listing/Annual-Reports/2026/HDFCBANK-2026.pdf",
+        "page": 365,
+        "date": "2026-07-10"
+      }
+    },
+    "subsidiary_dividends_cr": {
+      "value": 2242.21,
+      "note": "Schedule 14 VI (Rs '000 22,422,058); also 'Dividend from subsidiaries' in the standalone cash flow statement",
+      "source": {
+        "type": "annual_report",
+        "title": "HDFC Bank Integrated Annual Report 2025-26, standalone Schedule 14 - Other income, VI dividends from subsidiaries / joint ventures, FY 2025-26",
+        "url": "https://www.msei.in/SX-Content/Listing/Annual-Reports/2026/HDFCBANK-2026.pdf",
+        "page": 366,
+        "date": "2026-07-10"
+      }
+    },
+    "holding_company_discount": {
+      "value": 0.2,
+      "source": {
+        "type": "other",
+        "title": "Analyst judgement: 20% holding-company discount on the subsidiaries, the usual convention in sum-of-the-parts valuations of Indian bank groups (no control premium, tax leakage on upstreaming, illiquidity of the parent's stake)",
+        "document": "docs/upgrade/bank-model.md (section 7)",
+        "date": "2026-12-08"
+      }
+    },
+    "subsidiaries": [
+      {
+        "name": "HDFC Life Insurance",
+        "stake": 0.5021,
+        "listed": true,
+        "symbol": "HDFCLIFE",
+        "source": {
+          "type": "annual_report",
+          "title": "HDFC Bank Integrated Annual Report 2025-26, Directors' Report: the Bank held 50.21% in HDFC Life as on March 31, 2026",
+          "url": "https://www.msei.in/SX-Content/Listing/Annual-Reports/2026/HDFCBANK-2026.pdf",
+          "date": "2026-07-10"
+        }
+      },
+      {
+        "name": "HDFC Asset Management",
+        "stake": 0.524,
+        "listed": true,
+        "symbol": "HDFCAMC",
+        "source": {
+          "type": "exchange_filing",
+          "title": "HDFC Bank standalone and consolidated financial results for the quarter and year ended March 31, 2026 (Form 6-K exhibit 99, board meeting of April 18, 2026): key subsidiaries, Bank holds a 52.4% stake in HDFC AMC",
+          "url": "https://www.sec.gov/Archives/edgar/data/1144967/000119312526162748/d133399dex99.htm",
+          "date": "2026-04-18"
+        }
+      },
+      {
+        "name": "HDB Financial Services",
+        "stake": 0.7412,
+        "listed": true,
+        "symbol": "HDBFS",
+        "source": {
+          "type": "annual_report",
+          "title": "HDFC Bank Integrated Annual Report 2025-26, Directors' Report: the Bank held 74.12% in HDBFS as on March 31, 2026 (94.32% before the July 2025 IPO)",
+          "url": "https://www.msei.in/SX-Content/Listing/Annual-Reports/2026/HDFCBANK-2026.pdf",
+          "date": "2026-07-10"
+        }
+      },
+      {
+        "name": "HDFC ERGO General Insurance",
+        "stake": 0.503,
+        "listed": false,
+        "value_cr": 27216.0,
+        "method": "FY26 profit after tax Rs 810 Cr (Rs 8.1 bn) x ICICI Lombard P/E 33.6x (Screener.in, 2026-12-08) = Rs 27,216 Cr",
+        "source": {
+          "type": "exchange_filing",
+          "title": "HDFC Bank standalone and consolidated financial results for the quarter and year ended March 31, 2026 (Form 6-K exhibit 99, board meeting of April 18, 2026): HDFC ERGO 50.3% stake, FY26 profit after tax Rs 8.1 bn",
+          "url": "https://www.sec.gov/Archives/edgar/data/1144967/000119312526162748/d133399dex99.htm",
+          "date": "2026-04-18"
+        }
+      },
+      {
+        "name": "HDFC Securities",
+        "stake": 0.9401,
+        "listed": false,
+        "value_cr": 27016.5,
+        "method": "FY26 profit after tax Rs 930 Cr (Rs 9.3 bn) x median of Angel One 30.7x and Motilal Oswal 27.4x P/E (Screener.in, 2026-12-08) = 29.05x = Rs 27,016 Cr",
+        "source": {
+          "type": "annual_report",
+          "title": "HDFC Bank Integrated Annual Report 2025-26, Directors' Report: the Bank held 94.01% in HSL as of March 31, 2026; FY26 profit after tax Rs 9.3 bn per the Q4 FY26 results release",
+          "url": "https://www.msei.in/SX-Content/Listing/Annual-Reports/2026/HDFCBANK-2026.pdf",
+          "date": "2026-07-10"
+        }
+      },
+      {
+        "name": "Other subsidiaries (HDFC Capital Advisors 89.68%, HDFC Sales, HDFC Trustee, Griha)",
+        "stake": 1.0,
+        "listed": false,
+        "value_cr": 908.6,
+        "method": "1.0x the Bank's share of FY26 net assets: 0.8968 x 588.91 + 329.51 + 4.59 + 40.37 + 6.00 = Rs 908.60 Cr",
+        "source": {
+          "type": "annual_report",
+          "title": "HDFC Bank Integrated Annual Report 2025-26, Additional information to consolidated accounts (Schedule III): net assets as of March 31, 2026 by entity",
+          "url": "https://www.msei.in/SX-Content/Listing/Annual-Reports/2026/HDFCBANK-2026.pdf",
+          "date": "2026-07-10"
+        }
+      }
+    ]
+  }
+}

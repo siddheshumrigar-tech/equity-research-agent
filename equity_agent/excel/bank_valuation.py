@@ -13,7 +13,7 @@ from ..valuation import _MONTH
 
 from .base import (F_EPS, F_NUM, F_PCT, F_RS, F_X, F_X1, GREY, S_BS, S_IS, S_PEERS, S_SCEN, S_VAL, _fill, _head_row,
                    _label, _put, _section, _title, mark_input, q)
-from .bank_base import S_RI, SCEN_ROWS, BankCtx
+from .bank_base import COE_ROWS, S_COE, S_RI, SCEN_ROWS, BankCtx
 from .valuation_summary import _rating_formula
 
 F_PCT2 = '0.00%'
@@ -200,16 +200,15 @@ def _group_block(ws, ctx: BankCtx, R: Dict[str, int], r: int) -> int:
         r += 1
     last = n - 1
     bs = lambda key, i: ctx.cell(S_BS, key, i)
-    tax0 = f"Drivers!$C${ctx.drow['tax_rate']}"
-    p0 = ctx.cell(S_IS, "profit_for_pe", last)
-    b0 = bs("total_equity", last)
     ok = detail.get("pb_multiple_factor") is not None
+    roll = f"{q(S_COE)}!$C${COE_ROWS['roll']}"
     rows = [
         ("grp_gross", "Subsidiaries, attributable value (₹ Cr)", f"=SUM(D{s0}:D{r - 1})", F_NUM, None),
         ("grp_disc", "Holding-company discount", g.discount, F_PCT, g.sources.get("holding_company_discount", "")),
         ("grp_value", "Subsidiaries after the discount (₹ Cr)", "=C{grp_gross}*(1-C{grp_disc})", F_NUM, None),
-        ("grp_ps", "Subsidiaries per share (₹) -> added to the target at today's value", f"=C{{grp_value}}/{D['shares']}",
-         F_RS, None),
+        ("grp_ps_today", "Subsidiaries per share today (₹)", f"=C{{grp_value}}/{D['shares']}", F_RS, None),
+        ("grp_ps", "Subsidiaries per share in 12 months (₹) = today x roll-forward (1 + Ke base - dividend yield; "
+                   "Cost of Equity sheet) -> added to the target", f"=C{{grp_ps_today}}*{roll}", F_RS, None),
         ("grp_cost", "Investment in subsidiaries at cost (₹ Cr): removed from net worth in every year", g.cost_cr,
          F_NUM, g.sources.get("investment_in_subsidiaries_cost_cr", "")),
         ("grp_div", f"Dividends from subsidiaries in {ctx.fin.year_labels[-1].rstrip('A')} (₹ Cr, pre-tax)",
@@ -217,10 +216,12 @@ def _group_block(ws, ctx: BankCtx, R: Dict[str, int], r: int) -> int:
         ("grp_ratio", "Dividends / average total assets (held; removed from profit after tax in every year)",
          f"=C{{grp_div}}/{bs('avg_assets', last)}", '0.0000%', None),
         ("grp_sigma", "Subsidiaries' share of today's market value", f"=C{{grp_value}}/{D['mcap']}", F_PCT, None),
-        ("grp_pb_factor", "Factor on the P/B band = (1 - share) x net worth / (net worth - cost)",
-         f"=(1-C{{grp_sigma}})*{b0}/({b0}-C{{grp_cost}})" if ok else "n/a", '0.0000', None),
-        ("grp_pe_factor", "Factor on the P/E band = (1 - share) x earnings / (earnings - dividends after tax)",
-         f"=(1-C{{grp_sigma}})*{p0}/({p0}-C{{grp_div}}*(1-{tax0}))" if ok else "n/a", '0.0000', None),
+        # the two factors are written once the bands exist: they use the current P/B and P/E denominators
+        ("grp_pb_factor", "Factor on the P/B band = (1 - share) x current net worth / (current net worth - cost) "
+                          "(the current P/B's net worth, section 1)", "n/a", '0.0000', None),
+        ("grp_pe_factor", "Factor on the P/E band = (1 - share) x current earnings / (current earnings - dividends "
+                          f"after tax at the {ctx.forecast.year_labels[0]} tax rate) (the current P/E's earnings, "
+                          "section 2)", "n/a", '0.0000', None),
     ]
     for key, _label_, _f, _fmt, _src in rows:
         R[key] = r
@@ -304,6 +305,12 @@ def write_bank_valuation_summary(wb, ctx: BankCtx):
               lambda k: ctx.cell(S_IS, "profit_for_pe", k), cur_label, cur_value,
               float(rel["pe_reversion"]), float(rel["pe_outlier_multiple"]), "relative.pe_outlier_multiple",
               f"C{R['grp_pe_factor']}" if grouped else None, ok, F_X1, v.pe_source)
+    if ok:
+        tax1 = ctx.dy("tax_rate", n)  # the FY1 forecast column, as drivers.value("tax_rate", "base", 0)
+        b_cur, p_cur = f"C{R['pb_cur_den']}", f"C{R['pe_cur_den']}"
+        ws.cell(R["grp_pb_factor"], 3).value = f"=(1-C{R['grp_sigma']})*{b_cur}/({b_cur}-C{R['grp_cost']})"
+        ws.cell(R["grp_pe_factor"], 3).value = (f"=(1-C{R['grp_sigma']})*{p_cur}/({p_cur}-C{R['grp_div']}"
+                                                f"*(1-{tax1}))")
     items = [
         ("ntm_eps", f"NTM EPS (₹) = weight x {fy1} + (1 - weight) x {fy2} attributable profit"
                     + (" of the bank alone" if grouped else "") + " / shares",
@@ -320,10 +327,14 @@ def write_bank_valuation_summary(wb, ctx: BankCtx):
     r += 1
     _head_row(ws, r, ["Method", "Value (₹)", "Weight (input)", "Weight used", "Contribution"], pal)
     r += 1
+    ri12_ref = ri_cell("v_12m", "B")
+    pb_ref, pe_ref = f"C{R['pb_value']}", f"C{R['pe_value']}"
     methods = [("ri", "Residual income, rolled forward 12 months (Residual Income sheet)",
-                f"={ri_cell('v_12m', 'B')}", D["w_ri"]),
-               ("pb", "Price to book vs own history", f"=C{R['pb_value']}", D["w_pb"]),
-               ("pe", "P/E vs own history", f"=C{R['pe_value']}", D["w_pe"])]
+                f'=IF({ri12_ref}>0,{ri12_ref},"n/a")', D["w_ri"]),
+               ("pb", "Price to book vs own history",
+                f'=IF(AND(ISNUMBER({pb_ref}),{pb_ref}>0),{pb_ref},"n/a")', D["w_pb"]),
+               ("pe", "P/E vs own history",
+                f'=IF(AND(ISNUMBER({pe_ref}),{pe_ref}>0),{pe_ref},"n/a")', D["w_pe"])]
     mrows = {}
     for key, lab, f, wref in methods:
         mrows[key] = r
@@ -331,14 +342,17 @@ def write_bank_valuation_summary(wb, ctx: BankCtx):
         _put(ws, r, 2, f, F_RS)
         _put(ws, r, 3, f"={wref}", '0%')
         r += 1
-    avail = "+".join(f"IF(ISNUMBER(B{mrows[k]}),C{mrows[k]},0)" for k in mrows)
+    avail = "+".join(f"IF(AND(ISNUMBER(B{mrows[k]}),B{mrows[k]}>0),C{mrows[k]},0)" for k in mrows)
     for key, rr in mrows.items():
-        _put(ws, rr, 4, f"=IF(ISNUMBER(B{rr}),C{rr}/({avail}),0)", '0%')
-        _put(ws, rr, 5, f"=IF(ISNUMBER(B{rr}),B{rr}*D{rr},0)", F_RS)
+        _put(ws, rr, 4, f"=IF(AND(ISNUMBER(B{rr}),B{rr}>0,({avail})>0),C{rr}/({avail}),0)", '0%')
+        _put(ws, rr, 5, f"=IF(AND(ISNUMBER(B{rr}),B{rr}>0),B{rr}*D{rr},0)", F_RS)
         R[f"m_{key}"] = rr
     R["blend"] = r
     ws.cell(r, 1, "Weighted value of the legs (₹)" + (": the bank alone" if grouped else "")).font = Font(bold=True)
     _put(ws, r, 5, f"=SUM(E{mrows['ri']}:E{mrows['pe']})", F_RS, bold=True)
+    ws.cell(r, 9, "A method whose value is not positive (negative residual-income equity value, non-positive "
+                  "12-month book value or NTM EPS) shows n/a and is left out; its weight goes to the others").font = \
+        Font(size=9, color=GREY)
     r += 1
     R["subs"] = r
     ws.cell(r, 1, "Subsidiaries per share (₹), sum of the parts (section 0)" if grouped
@@ -346,8 +360,13 @@ def write_bank_valuation_summary(wb, ctx: BankCtx):
     _put(ws, r, 5, f"=C{R['grp_ps']}" if grouped else 0, F_RS)
     r += 2
     scen = SCEN_ROWS
+    w_sum = f"SUM(D{mrows['ri']}:D{mrows['pe']})"
     final = [
-        ("target", "TARGET PRICE, 12 months (₹)", f"=E{R['blend']}+E{R['subs']}", F_RS),
+        ("target", "TARGET PRICE, 12 months (₹)",
+         f"=IF({w_sum}>0,MAX(0,E{{blend}}+E{{subs}}),0)", F_RS),
+        ("target_guard", "Target guard: 1 = the target is not positive (no usable method): the lender cannot be "
+                         "valued by these methods, no rating",
+         f"=IF(AND(ISNUMBER(C{{target}}),C{{target}}>0,{w_sum}>0),0,1)", '0'),
         ("price", "Current price (₹)", f"={D['price']}", F_RS),
         ("upside", "Upside / (downside)", "=C{target}/C{price}-1", F_RET),
         ("div_yield", "Dividend yield", f"={D['div_yield']}", F_PCT2),
@@ -363,7 +382,8 @@ def write_bank_valuation_summary(wb, ctx: BankCtx):
         _label(ws, R[key], 1, lab).font = Font(bold=key in ("target", "rating", "etr"))
         if f is not None:
             _put(ws, R[key], 3, f.format(**R) if "{" in f else f, fmt, bold=key in ("target", "etr"))
-    _put(ws, R["rating"], 3, _rating_formula(f"C{R['etr']}", cfg, D), None, bold=True)
+    _put(ws, R["rating"], 3, f'=IF(C{R["target_guard"]}=1,"NOT RATED",'
+                             + _rating_formula(f"C{R['etr']}", cfg, D)[1:] + ")", None, bold=True)
     for key in ("target", "rating"):
         ws.cell(R[key], 3).fill = _fill(pal.light)
         ws.cell(R[key], 1).fill = _fill(pal.light)
@@ -422,8 +442,8 @@ def _value_rows(ws, R: Dict[str, int], r: int, items, pfx: str, per_share: str) 
         if f is not None:
             _put(ws, r, 3, f, fmt)
         r += 1
-    ok = f'AND(ISNUMBER(C{R[f"{pfx}_base_used"]}),C{R[per_share]}>0)'
     for key, m in ((f"{pfx}_value", f"{pfx}_active"), (f"{pfx}_low", f"{pfx}_bear_used"),
                    (f"{pfx}_high", f"{pfx}_bull_used")):
+        ok = f'AND(ISNUMBER(C{R[f"{pfx}_base_used"]}),ISNUMBER(C{R[m]}),C{R[m]}>0,C{R[per_share]}>0)'
         _put(ws, R[key], 3, f'=IF({ok},C{R[m]}*C{R[per_share]},"n/a")', F_RS, bold=key == f"{pfx}_value")
     return r

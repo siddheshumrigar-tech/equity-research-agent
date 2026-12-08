@@ -1,7 +1,8 @@
 """Shared helpers for the lender tests: offline fixtures, a fixed valuation date, synthetic analyst inputs.
 
-The bank build and bank group written here are TEST INPUTS derived arithmetically from the fixture so that they
-reconcile; they are not reported figures of any company.
+The bank build and bank group written by ``synthetic_build`` / ``synthetic_group`` are TEST INPUTS derived
+arithmetically from the fixture so that they reconcile; they are not reported figures of any company. The REAL,
+sourced inputs (review M3) are in ``tests/fixtures/lenders_real`` and run through ``analyse_real``.
 """
 import copy
 import functools
@@ -10,6 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 LENDER_FIXTURES = ROOT / "tests" / "fixtures" / "lenders"
+REAL_INPUTS = ROOT / "tests" / "fixtures" / "lenders_real"  # sourced bank_group / bank_build + subsidiary pages
 LENDERS = ("HDFCBANK", "SBIN", "AUBANK", "LICHSGFIN", "BAJFINANCE")
 VALUATION_DATE = "2026-12-04"  # the day the fixtures were captured
 SRC = {"type": "other", "title": "Synthetic test input", "document": "tests/lender_utils.py", "date": "2026-12-04"}
@@ -97,3 +99,36 @@ def synthetic_group(cost=12000.0, dividends=1500.0, discount=0.20, subs=None):
     return {"investment_in_subsidiaries_cost_cr": {"value": cost, "source": dict(SRC)},
             "subsidiary_dividends_cr": {"value": dividends, "source": dict(SRC)},
             "holding_company_discount": {"value": discount, "source": dict(SRC)}, "subsidiaries": subs}
+
+
+def real_cache(sym, dest) -> Path:
+    """An offline Screener cache in ``dest``: the lender's fixture plus the captured pages of the listed
+    subsidiaries (``tests/fixtures/lenders_real/screener``) whose market cap a ``symbol`` resolves."""
+    import shutil
+
+    dest = Path(dest)
+    shutil.copytree(LENDER_FIXTURES / sym, dest / sym, dirs_exist_ok=True)
+    for sub in (REAL_INPUTS / "screener").iterdir():
+        shutil.copytree(sub, dest / sub.name, dirs_exist_ok=True)
+    return dest
+
+
+def real_inputs(*files) -> dict:
+    """The real input files merged (later files add their blocks to the earlier ones)."""
+    data: dict = {}
+    for f in files:
+        data.update(json.loads((REAL_INPUTS / f).read_text(encoding="utf-8")))
+    return data
+
+
+@functools.lru_cache(maxsize=None)
+def analyse_real(sym, *files):
+    """Run ``sym`` offline on the real sourced input files (shared: do not mutate)."""
+    import tempfile
+
+    from equity_agent.bank.pipeline import analyse_lender
+
+    d = real_cache(sym, tempfile.mkdtemp(prefix=f"real_{sym}_"))
+    path = d / f"{sym}_analyst_inputs.json"
+    path.write_text(json.dumps(real_inputs(*files)), encoding="utf-8")
+    return analyse_lender(sym, cache_dir=d, offline=True, cfg=lender_cfg(), analyst_inputs_path=path)

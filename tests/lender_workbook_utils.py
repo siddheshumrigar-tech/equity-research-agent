@@ -9,7 +9,8 @@ from openpyxl.utils import get_column_letter
 from equity_agent.bank.drivers import history_ratios
 from equity_agent.bank.valuation import compute_bank_valuation
 from equity_agent.excel.bank_base import S_BB, S_CAP, S_COE, S_RI
-from equity_agent.excel.base import S_BS, S_DRV, S_IS, S_SCEN, S_VAL, YEAR_COL0
+from equity_agent.excel.bank_dashboard import dash_npa_indices, dash_perf_indices
+from equity_agent.excel.base import S_BS, S_DASH, S_DRV, S_IS, S_SCEN, S_VAL, YEAR_COL0
 
 SCEN_INDEX = {"base": 1, "bull": 2, "bear": 3}
 IS_LINES = {"nii": "nii", "other_income_normal": "other_income", "operating_cost": "operating_cost", "pbt": "pbt",
@@ -158,7 +159,8 @@ def expected_cells(res, cmap, scenario="base"):
     if v.group is not None:
         g = v.group
         for key, k2 in (("grp_gross", "subsidiaries_value_gross_cr"), ("grp_value", "subsidiaries_value_after_discount_cr"),
-                        ("grp_ps", "subsidiaries_value_per_share"), ("grp_ratio", "dividend_share_of_average_assets"),
+                        ("grp_ps", "subsidiaries_value_per_share"),
+                        ("grp_ps_today", "subsidiaries_value_per_share_today"), ("grp_ratio", "dividend_share_of_average_assets"),
                         ("grp_sigma", "share_of_market_value"), ("grp_pb_factor", "pb_multiple_factor"),
                         ("grp_pe_factor", "pe_multiple_factor")):
             add(S_VAL, f"C{V[key]}", g[k2], f"sum of the parts {k2}")
@@ -174,6 +176,68 @@ def expected_cells(res, cmap, scenario="base"):
             add(S_SCEN, f"{c}{S[key]}", getattr(res.valuation.scenarios[s], key), f"scenario stored {s} {key}")
     add(S_SCEN, f"C{S['weighted']}", res.valuation.prob_weighted_value, "probability-weighted value")
     add(S_SCEN, f"C{S['check']}", 0.0, "scenario stale check")
+    # ---- dashboard: every KPI, performance cell and quarterly NPA cell ---- #
+    if S_DASH in rows:
+        D_ = rows[S_DASH]
+        pb_active = {"base": v.pb_band.base, "bull": v.pb_band.bull, "bear": v.pb_band.bear}[scenario]
+        add(S_DASH, f"C{D_['kpi_price']}", v.price, "dashboard price")
+        add(S_DASH, f"C{D_['kpi_target']}", v.target_price, "dashboard target")
+        add(S_DASH, f"C{D_['kpi_ri']}", v.ri_value_12m, "dashboard RI 12m")
+        add(S_DASH, f"C{D_['kpi_pb']}", v.pb_value, "dashboard P/B value")
+        add(S_DASH, f"C{D_['kpi_pe']}", v.pe_value, "dashboard P/E value")
+        if v.target_price > 0 and v.weights:
+            add(S_DASH, f"C{D_['kpi_etr']}", v.expected_total_return, "dashboard ETR")
+            add(S_DASH, f"C{D_['kpi_rating']}", v.rating, "dashboard rating")
+        add(S_DASH, f"C{D_['kpi_scenario']}", scenario.title(), "dashboard scenario")
+        add(S_DASH, f"C{D_['kpi_ke']}", v.ke, "dashboard Ke")
+        add(S_DASH, f"C{D_['kpi_cur_pb']}", v.pb_current, "dashboard current P/B")
+        add(S_DASH, f"C{D_['kpi_tgt_pb']}", pb_active, "dashboard target P/B")
+        perf_idx = dash_perf_indices(n, nf)
+        eq_h, ta_h = L["total_equity"], L["total_assets"]
+        for j, i in enumerate(perf_idx):
+            dc = get_column_letter(2 + j)
+            if i < n:
+                avg_a = (ta_h[i] + ta_h[i - 1]) / 2
+                avg_e = (eq_h[i] + eq_h[i - 1]) / 2
+                fy_lab = f"FY{fin.years[i] % 100:02d}"
+                bvps_i = eq_h[i] / fin.shares_cr
+                pb_i = v.pb_history[fy_lab] if fy_lab in v.pb_history else (fin.price / bvps_i if bvps_i > 0 else None)
+                add(S_DASH, f"{dc}{D_['perf_nii_aa']}", hist["nii_ratio"][i], f"dash nii/aa {fin.year_labels[i]}")
+                add(S_DASH, f"{dc}{D_['perf_cost_aa']}", hist["expense_ratio"][i], f"dash cost/aa {fin.year_labels[i]}")
+                add(S_DASH, f"{dc}{D_['perf_roa']}", L["net_profit"][i] / avg_a, f"dash roa {fin.year_labels[i]}")
+                add(S_DASH, f"{dc}{D_['perf_roe']}", L["profit_attributable"][i] / avg_e,
+                    f"dash roe {fin.year_labels[i]}")
+                add(S_DASH, f"{dc}{D_['perf_pb']}", pb_i, f"dash pb {fin.year_labels[i]}")
+                add(S_DASH, f"{dc}{D_['perf_assets']}", ta_h[i], f"dash assets {fin.year_labels[i]}")
+                add(S_DASH, f"{dc}{D_['perf_nii']}", L["nii"][i], f"dash nii {fin.year_labels[i]}")
+                add(S_DASH, f"{dc}{D_['perf_profit']}", L["profit_attributable"][i],
+                    f"dash profit {fin.year_labels[i]}")
+                add(S_DASH, f"{dc}{D_['perf_bvps']}", bvps_i, f"dash bvps {fin.year_labels[i]}")
+            else:
+                t = i - n
+                bvps_t = F["bvps"][t]
+                pb_t = fin.price / bvps_t if bvps_t > 0 else None
+                add(S_DASH, f"{dc}{D_['perf_nii_aa']}", F["nii"][t] / F["avg_assets"][t],
+                    f"dash nii/aa {fc.year_labels[t]}")
+                add(S_DASH, f"{dc}{D_['perf_cost_aa']}", F["operating_cost"][t] / F["avg_assets"][t],
+                    f"dash cost/aa {fc.year_labels[t]}")
+                add(S_DASH, f"{dc}{D_['perf_roa']}", F["roa"][t], f"dash roa {fc.year_labels[t]}")
+                add(S_DASH, f"{dc}{D_['perf_roe']}", F["roe"][t], f"dash roe {fc.year_labels[t]}")
+                add(S_DASH, f"{dc}{D_['perf_pb']}", pb_t, f"dash pb {fc.year_labels[t]}")
+                add(S_DASH, f"{dc}{D_['perf_assets']}", F["total_assets"][t], f"dash assets {fc.year_labels[t]}")
+                add(S_DASH, f"{dc}{D_['perf_nii']}", F["nii"][t], f"dash nii {fc.year_labels[t]}")
+                add(S_DASH, f"{dc}{D_['perf_profit']}", F["profit_attributable"][t],
+                    f"dash profit {fc.year_labels[t]}")
+                add(S_DASH, f"{dc}{D_['perf_bvps']}", bvps_t, f"dash bvps {fc.year_labels[t]}")
+        q_show = dash_npa_indices(fin)
+        qd = fin.quarters or {}
+        for j, q_idx in enumerate(q_show):
+            dc = get_column_letter(2 + j)
+            qlab = fin.quarter_labels[q_idx]
+            for key in ("gross_npa", "net_npa"):
+                arr = qd.get(key) or []
+                want_q = arr[q_idx] if q_idx < len(arr) else None
+                add(S_DASH, f"{dc}{D_[key]}", want_q, f"dash {key} {qlab}")
     return out
 
 
@@ -226,8 +290,8 @@ def _inputs(sym, **blocks):
 @functools.lru_cache(maxsize=None)
 def case_result(case):
     """A lender result by case name: a fixture symbol (automatic core), 'LIC_BUILD' (LICHSGFIN with a synthetic
-    bank build) or 'HDFC_GROUP_BUILD' (HDFCBANK with a synthetic sum of the parts, a bank build on the standalone
-    figures and a sourced terminal growth)."""
+    bank build), 'HDFC_GROUP_BUILD' (HDFCBANK with a synthetic sum of the parts, a bank build on the standalone
+    figures and a sourced terminal growth) or 'SBIN_REAL_SOTP' (SBIN with the real sourced sum of the parts)."""
     from lender_utils import SRC, analyse_with, lender_result, standalone_fin, synthetic_build, synthetic_group
 
     if case == "LIC_BUILD":
@@ -239,6 +303,10 @@ def case_result(case):
         return analyse_with("HDFCBANK", _inputs(
             "HDFCBANK", bank_group=synthetic_group(), bank_build=synthetic_build(fin),
             terminal={"growth": 0.045, "rationale": "synthetic test input", "source": SRC}), _tmp())
+    if case == "SBIN_REAL_SOTP":  # real sourced sum of the parts (tests/fixtures/lenders_real), review M3
+        from lender_utils import analyse_real
+
+        return analyse_real("SBIN", "SBIN_sotp_inputs.json")
     return lender_result(case)
 
 

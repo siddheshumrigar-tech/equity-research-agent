@@ -24,14 +24,15 @@ from ..market_data import MarketData, MarketSnapshot, apply_snapshot, build_snap
 from ..screener_client import ScreenerClient
 from ..technicals import Technicals, compute_technicals
 from .build import (INFO_KPIS, MODEL_KPIS, BankBuild, GroupDetection, GroupSOTP, LenderInputs, apply_bank_build,
-                    detect_group, load_lender_inputs, make_build, make_group)
+                    detect_group, load_lender_inputs, make_build, make_group, parse_lender_inputs, resolve_listed_values,
+                    validate_bank_group)
 from .checks import gross_npa_series, leverage_bound, run_bank_checks
 from .data import KIND_LABELS, Classification, LenderRaw, fetch_lender
 from .drivers import BankDrivers, build_bank_drivers, history_ratios
 from .financials import BankFinancials, build_bank_financials
 from .forecast import BankForecast, run_bank_forecast
 from .peers import LenderPeerSet, get_lender_peers
-from .valuation import LEG_LABELS, BankValuation, compute_bank_valuation
+from .valuation import LEG_LABELS, BankValuation, compute_bank_valuation, not_meaningful_lender_message
 
 
 @dataclass
@@ -98,32 +99,52 @@ def analyse_lender(symbol: str, cache_dir: str | Path = "cache", offline: bool =
     detection = detect_group(lr, cfg)
     n_years = int(cfg.get("forecast_years", 5))
 
-    def labels_of(raw):
-        pl = raw.tables["profit-loss"]
-        ys = sorted({int(h.split()[-1]) for h in pl.headers if h.upper() != "TTM" and h.split()[-1].isdigit()})
-        return ([f"FY{y % 100:02d}" for y in ys], [f"FY{(ys[-1] + i) % 100:02d}" for i in range(1, n_years + 1)])
-
-    analyst = None
+    raw_ai = None
+    ai_path_str = ""
     if analyst_inputs_path:
-        hist_labels, fc_plain = labels_of(lr.primary)
-        analyst = load_lender_inputs(analyst_inputs_path, sym, hist_labels, fc_plain,
-                                     int(cfg["bank"]["build"]["min_history_years"]))
-    group = None
+        p_ai = Path(analyst_inputs_path)
+        if p_ai.exists():
+            if p_ai.name.lower().endswith(".draft.json"):
+                raise InputValidationError(f"{p_ai.name} is a draft and is never read as analyst inputs.")
+            try:
+                raw_ai = json.loads(p_ai.read_text(encoding="utf-8"))
+            except ValueError as exc:
+                raise InputValidationError(f"{p_ai.name} is not valid JSON: {exc}") from exc
+            if not isinstance(raw_ai, dict):
+                raise InputValidationError("analyst_inputs must be a JSON object.")
+            ai_path_str = str(p_ai)
+
     raw, npa_from = lr.primary, lr.other
-    if analyst is not None and analyst.bank_group:
+    wants_group = bool(raw_ai is not None and raw_ai.get("bank_group") is not None)
+    if wants_group:
+        grp_errs = validate_bank_group(raw_ai["bank_group"])
+        if grp_errs:
+            raise InputValidationError("analyst_inputs.json failed validation:\n  - " + "\n  - ".join(grp_errs))
+        # listed subsidiaries given by NSE symbol: their market cap from Screener (cache, or live when online)
+        raw_ai = {**raw_ai, "bank_group": resolve_listed_values(raw_ai["bank_group"], client)}
         alone = lr.view(False)
         if alone is None:
             raise InputValidationError(f"analyst_inputs.json bank_group: Screener has no standalone figures for "
                                        f"{sym}, and a sum of the parts values the bank on standalone figures.")
         raw, npa_from = alone, lr.view(True)
-        group = make_group(analyst.bank_group)
+
     try:
         fin = build_bank_financials(raw, lr.kind, npa_from)
     except DataValidationError as exc:
-        if group is not None:
+        if wants_group:
             raise DataValidationError(f"{exc} (the standalone page is needed for the sum of the parts in "
                                       "bank_group; it cannot be used)") from exc
         raise
+
+    analyst = None
+    group = None
+    if raw_ai is not None:
+        hist_labels = [f"FY{y % 100:02d}" for y in fin.years]
+        fc_plain = [f"FY{(fin.years[-1] + i) % 100:02d}" for i in range(1, n_years + 1)]
+        analyst = parse_lender_inputs(raw_ai, sym, hist_labels, fc_plain,
+                                      int(cfg["bank"]["build"]["min_history_years"]), ai_path_str)
+        if analyst.bank_group:
+            group = make_group(analyst.bank_group)
     drivers = build_bank_drivers(fin, cfg, terminal_growth=analyst.terminal_growth if analyst else None)
     labels = [f"FY{(fin.years[-1] + i) % 100:02d}E" for i in range(1, n_years + 1)]
     build = None
@@ -140,6 +161,9 @@ def analyse_lender(symbol: str, cache_dir: str | Path = "cache", offline: bool =
                                               "left out."]
     val = compute_bank_valuation(fin, drivers, forecast, md, cfg, peers=peers, group=group,
                                  terminal_growth=analyst.terminal_growth if analyst else None)
+    no_value = not_meaningful_lender_message(fin, val)
+    if no_value:
+        raise DataValidationError(no_value)
     tech = (compute_technicals(snap.dates, snap.closes, md.index_close, price=snap.price, price_date=snap.price_date,
                                high_52=snap.high_52, low_52=snap.low_52) if snap.closes else None)
     flags = run_bank_checks(fin, drivers, forecast, val, md, cfg, peers=peers, snapshot=snap, analyst=analyst,
@@ -314,6 +338,7 @@ def lender_summary_dict(res: LenderResult) -> dict:
             "target_method": v.target_method,
             "weights": {k: round(w, 4) for k, w in v.weights.items()},
             "weights_config": dict(v.weights_config),
+            "excluded_methods": dict(v.excluded_methods),
             "target_price": round(v.target_price, 2),
             "upside": round(v.upside, 4),
             "dividend_yield": round(v.dividend_yield, 4),
@@ -495,6 +520,8 @@ LENDER_INPUTS_SCHEMA = {
         "holding_company_discount": {"value": 0.20, "source": SOURCE_EXAMPLE},
         "subsidiaries": [{"name": "Listed subsidiary", "stake": 0.50, "listed": True, "value_cr": 0,
                           "source": SOURCE_EXAMPLE},
+                         {"name": "Listed subsidiary, market cap fetched", "stake": 0.50, "listed": True,
+                          "symbol": "NSESYMBOL", "source": SOURCE_EXAMPLE},
                          {"name": "Unlisted subsidiary", "stake": 1.0, "listed": False, "value_cr": 0,
                           "method": "e.g. 2.0x FY26 book value", "source": SOURCE_EXAMPLE}]},
     "terminal": {"growth": 0.05, "rationale": "...", "source": SOURCE_EXAMPLE},
@@ -514,7 +541,9 @@ LENDER_INPUT_RULES = {
                   "profit, and each subsidiary is added at stake x value_cr x (1 - holding-company discount). "
                   "value_cr is the value of 100% of the subsidiary's equity: its market capitalisation on the "
                   "valuation date when listed (state the date in the source), a sourced estimate with 'method' when "
-                  "unlisted. Every figure needs a source.",
+                  "unlisted. A listed subsidiary may give its NSE 'symbol' (e.g. 'HDFCLIFE') and omit value_cr: "
+                  "the market cap is then read from its Screener page (offline it must be cached, else exit 5). "
+                  "Every figure needs a source.",
     "not_for_lenders": "driver_overrides, revenue_build, sotp, peers and segments are rejected for a lender.",
 }
 
@@ -612,7 +641,8 @@ def build_lender_pack(res: LenderResult) -> dict:
             "pe": {**(_band(v.pe_band) or {}), "source": v.pe_source, "current_source": v.pe_current_source,
                    "ntm_eps": v.ntm_eps, "value": v.pe_value, "low": v.pe_low, "high": v.pe_high},
             "method_labels": LEG_LABELS, "method_values": v.method_values, "weights_config": v.weights_config,
-            "weights": v.weights, "core_value": v.core_value, "subsidiaries_value": v.subsidiaries_value,
+            "weights": v.weights, "excluded_methods": v.excluded_methods, "core_value": v.core_value,
+            "subsidiaries_value": v.subsidiaries_value,
             "target": v.target_price, "rating": v.rating,
             "scenarios": {s: sv.__dict__ for s, sv in v.scenarios.items()},
             "probability_weighted_value": v.prob_weighted_value,

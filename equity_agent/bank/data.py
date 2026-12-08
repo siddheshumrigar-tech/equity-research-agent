@@ -74,10 +74,15 @@ def classify_lender(path: List[str], other_path: Optional[List[str]], deposits_p
         kind, used, view = kind_from_path(other_path), list(other_path), other_view
         basis = f"Screener industry on the {other_view} page (empty on the {primary_view} page)"
     if kind is None:
-        kind, used, view = (BANK if any_deposits else NBFC), [], ""
+        if not any_deposits:
+            # A lender industry is the only positive signal for NBFC weights: with no industry on either page and
+            # no Deposits row this could as well be a holding or investment company (review L4).
+            raise BankNotSupported("Screener shows no industry classification on either page and no Deposits row; "
+                                   "cannot classify as a bank or lending NBFC.")
+        kind, used, view = BANK, [], ""
         basis = "Deposits row (Screener shows no industry on either page)"
         warnings.append(f"Screener shows no industry classification; classified as {KIND_LABELS[kind]} from the "
-                        f"Deposits row ({'present' if any_deposits else 'absent'}).")
+                        "Deposits row (present).")
     elif kind == BANK and not any_deposits:
         warnings.append("Classification signals disagree: Screener's industry says bank, but no Deposits row is "
                         "reported on either page; bank weights are used.")

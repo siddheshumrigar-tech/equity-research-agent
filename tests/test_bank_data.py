@@ -128,9 +128,16 @@ def test_ujjivan_row_empty_consolidated_path_reads_the_other_view():
 
 def test_empty_path_on_both_views_falls_back_to_the_deposits_row():
     bank = classify_lender([], [], True, None)
-    nbfc = classify_lender([], None, False, None)
-    assert bank.kind == BANK and nbfc.kind == NBFC
-    assert "Deposits row" in bank.basis and bank.warnings and nbfc.warnings
+    other = classify_lender([], [], False, True)
+    assert bank.kind == BANK and other.kind == BANK
+    assert "Deposits row" in bank.basis and bank.warnings and other.warnings
+
+
+@pytest.mark.parametrize("other_path,deposits_other", [(None, None), ([], False), ([], None)])
+def test_empty_path_and_no_deposits_is_not_supported(other_path, deposits_other):
+    """Review L4: no industry on either page and no Deposits row could be a holding company; never NBFC weights."""
+    with pytest.raises(BankNotSupported, match="no industry classification on either page and no Deposits row"):
+        classify_lender([], other_path, False, deposits_other)
 
 
 def test_disagreeing_signals_are_recorded():
@@ -255,13 +262,17 @@ def test_blank_required_year_stops_the_run():
         build_bank_financials(raw, "nbfc")
 
 
-def test_totals_that_do_not_add_up_stop_the_run():
+def test_totals_that_do_not_add_up_in_recent_window_stop_the_run():
     raw = _raw()
-    raw.tables["balance-sheet"].rows["Borrowing"][-2] *= 1.5
+    raw.tables["balance-sheet"].rows["Borrowing"][-2] *= 1.5  # Mar 2026 (FY0)
     with pytest.raises(DataValidationError, match="Liability components"):
         build_bank_financials(raw, "nbfc")
     raw = _raw()
-    raw.tables["profit-loss"].rows["Profit before tax"][3] *= 2
+    raw.tables["balance-sheet"].rows["Borrowing"][-3] *= 1.5  # Mar 2025 (FY-1)
+    with pytest.raises(DataValidationError, match="Liability components"):
+        build_bank_financials(raw, "nbfc")
+    raw = _raw()
+    raw.tables["profit-loss"].rows["Profit before tax"][-3] *= 2  # Mar 2025 (inside trailing 5-year window)
     with pytest.raises(DataValidationError, match="vs PBT"):
         build_bank_financials(raw, "nbfc")
 
@@ -274,12 +285,26 @@ def test_small_gap_is_a_warning_not_a_stop():
     assert any("FY2026: Financing Profit + Other Income - Depreciation vs PBT" in w for w in fin.warnings)
 
 
-def test_sbin_standalone_page_is_inconsistent_and_stops():
-    """Screener's standalone SBI balance sheet shows borrowings of Rs 23.6 lakh Cr in FY17 (deposits counted
-    twice): the liabilities do not add up, so that page cannot be modelled."""
-    with pytest.raises(DataValidationError, match="FY2017: Liability components"):
-        standalone_fin("SBIN")
-    assert lender_result("SBIN").fin.consolidated  # the consolidated page is consistent
+def test_sbin_standalone_drops_pre_fy19_inconsistent_years_with_warning():
+    """Screener's standalone SBI balance sheet double-counts deposits in FY17 and FY18, while FY19-FY26 (8
+    consecutive years ending in FY0) pass every check: earlier years drop with a warning."""
+    fin = standalone_fin("SBIN")
+    assert not fin.consolidated
+    assert fin.years == [2019, 2020, 2021, 2022, 2023, 2024, 2025, 2026] and fin.n == 8
+    assert len(fin.period_labels) == 8 and len(fin.eps) == 8 and len(fin.reported_roe) == 8
+    assert all(len(v) == 8 for v in fin.lines.values())
+    warn = [w for w in fin.warnings if "Dropped earlier Screener years" in w]
+    assert len(warn) == 1 and "FY2017" in warn[0] and "FY2018" in warn[0]
+    assert lender_result("SBIN").fin.consolidated and lender_result("SBIN").fin.n == 12
+
+    # Corrupting FY26 or FY25 on standalone SBIN still stops the run with DataValidationError (exit 4)
+    for header in ("Mar 2026", "Mar 2025"):
+        bad = copy.deepcopy(lender_raw("SBIN").view(False))
+        idx = bad.tables["balance-sheet"].headers.index(header)
+        bad.tables["balance-sheet"].rows["Deposits"][idx] *= 1.5
+        with pytest.raises(DataValidationError) as exc:
+            build_bank_financials(bad, "bank", lender_raw("SBIN").view(True))
+        assert exc.value.exit_code == 4 and "Liability components" in str(exc.value)
 
 
 def test_fixture_size_is_reasonable():

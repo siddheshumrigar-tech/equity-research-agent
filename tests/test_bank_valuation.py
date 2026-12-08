@@ -134,22 +134,95 @@ def test_weights_target_and_rating(sym, weights):
 
 
 def test_weights_renormalise_when_a_leg_is_unavailable():
+    from equity_agent.bank.forecast import run_bank_forecast
+    from equity_agent.bank.valuation import not_meaningful_lender_message, usable_values
+
+    assert usable_values({"residual_income": -10.0, "pb": 0.0, "pe": 200.0}) == {
+        "residual_income": None, "pb": None, "pe": 200.0}
     v, used = blend({"residual_income": 100.0, "pb": None, "pe": 200.0}, {"residual_income": 0.5, "pb": 0.2,
                                                                          "pe": 0.3})
     assert used == pytest.approx({"residual_income": 0.625, "pe": 0.375}) and v == pytest.approx(137.5)
-    # a loss-making lender has no P/E value: the weight moves to residual income and price to book
+    assert blend({"residual_income": -50.0, "pb": 100.0, "pe": 200.0},
+                 {"residual_income": 0.5, "pb": 0.2, "pe": 0.3}) == (pytest.approx(160.0),
+                                                                     pytest.approx({"pb": 0.4, "pe": 0.6}))
+    assert blend({"residual_income": -50.0, "pb": 0.0, "pe": None},
+                 {"residual_income": 0.5, "pb": 0.2, "pe": 0.3}) == (0.0, {})
+
+    # Mild near-term loss recovering to normal: NTM EPS <= 0 while RI and P/B stay positive -> P/E excluded (MEDIUM)
     res = lender_result("LICHSGFIN")
     d = copy.deepcopy(res.drivers)
-    e = d.items["expense_ratio"]
-    e.base = e.bull = e.bear = 0.05
-    d.paths["expense_ratio"].start = d.paths["expense_ratio"].ref = 0.05
-    from equity_agent.bank.forecast import run_bank_forecast
-
+    d.paths["expense_ratio"].start = 0.035  # FY1 loss -> NTM EPS < 0
+    d.paths["expense_ratio"].ref = 0.007    # glides back to normal -> positive RI equity value
     fc = run_bank_forecast(res.fin, d, "base", 5)
-    v2 = compute_bank_valuation(res.fin, d, fc, res.market, res.cfg, peers=res.peers)
-    assert v2.pe_value is None and "pe" not in v2.weights
-    assert v2.weights == pytest.approx({"residual_income": 0.5 / 0.7, "pb": 0.2 / 0.7})
-    assert any("P/E value unavailable" in w for w in v2.warnings)
+    v_mild = compute_bank_valuation(res.fin, d, fc, res.market, res.cfg, peers=res.peers)
+    assert v_mild.ntm_eps <= 0 and v_mild.ri_value_12m > 0 and v_mild.pb_value > 0
+    assert v_mild.pe_value is None and list(v_mild.excluded_methods) == ["pe"]
+    assert v_mild.weights == pytest.approx({"residual_income": 0.5 / 0.7, "pb": 0.2 / 0.7})
+    fl_mild = [f for f in run_bank_checks(res.fin, d, fc, v_mild, res.market, res.cfg, peers=res.peers,
+                                          snapshot=res.snapshot, detection=res.detection)
+               if f.code == "METHOD_NOT_MEANINGFUL"]
+    assert len(fl_mild) == 1 and fl_mild[0].severity == "medium" and "P/E" in fl_mild[0].message
+
+    # Negative RI leg while P/B and P/E stay positive (high Ke / late-year losses): RI excluded (HIGH), multiples renormalised
+    d_ri = copy.deepcopy(res.drivers)
+    d_ri.paths["expense_ratio"].start = 0.007  # FY1-FY2 profitable -> positive NTM EPS & 12m BVPS
+    d_ri.paths["expense_ratio"].ref = 0.08     # FY5 deep loss -> negative RI equity value
+    d_ri.items["expense_ratio"].base = d_ri.items["expense_ratio"].bull = d_ri.items["expense_ratio"].bear = 0.08
+    fc_ri = run_bank_forecast(res.fin, d_ri, "base", 5)
+    v_ri = compute_bank_valuation(res.fin, d_ri, fc_ri, res.market, res.cfg, peers=res.peers)
+    assert v_ri.ri_value_12m < 0 and v_ri.pb_value > 0 and v_ri.pe_value > 0
+    assert v_ri.method_values["residual_income"] is None
+    assert list(v_ri.excluded_methods) == ["residual_income"]
+    assert v_ri.weights == pytest.approx({"pb": 0.4, "pe": 0.6})
+    assert v_ri.target_price == pytest.approx(0.4 * v_ri.pb_value + 0.6 * v_ri.pe_value)
+    fl_ri = [f for f in run_bank_checks(res.fin, d_ri, fc_ri, v_ri, res.market, res.cfg, peers=res.peers,
+                                        snapshot=res.snapshot, detection=res.detection)
+             if f.code == "METHOD_NOT_MEANINGFUL"]
+    assert len(fl_ri) == 1 and fl_ri[0].severity == "high" and "residual-income" in fl_ri[0].message
+    assert not_meaningful_lender_message(res.fin, v_ri) is None
+
+
+def test_all_non_positive_legs_exit_4_in_pipeline_and_cli(monkeypatch, tmp_path):
+    import json
+    from equity_agent import cli
+    from equity_agent.bank import pipeline as bank_pipeline
+    from equity_agent.bank.financials import build_bank_financials
+    from equity_agent.errors import DataValidationError
+    from lender_utils import LENDER_FIXTURES, SRC, synthetic_group
+
+    def wipe_equity_in_forecast(raw, kind, npa_from=None):
+        fin = build_bank_financials(raw, kind, npa_from)
+        # Massive quarterly expense shock anchors FY1 expense_ratio at the 25% clamp, wiping out book & earnings
+        for j in range(len(fin.quarter_labels)):
+            if fin.quarters.get("expenses") and fin.quarters["expenses"][j] is not None:
+                fin.quarters["expenses"][j] = fin.quarters["interest_earned"][j] * 4.0
+        for k in range(fin.n):
+            fin.lines["operating_cost"][k] = fin.lines["interest_earned"][k] * 4.0
+        return fin
+
+    monkeypatch.setattr(bank_pipeline, "build_bank_financials", wipe_equity_in_forecast)
+    with pytest.raises(DataValidationError) as exc:
+        bank_pipeline.analyse_lender("LICHSGFIN", cache_dir=LENDER_FIXTURES, offline=True, cfg=lender_cfg())
+    assert exc.value.exit_code == 4 and "cannot be valued by these methods" in str(exc.value)
+
+    # Even with a bank_group whose subsidiaries have positive value, zero positive core legs still exits 4
+    ai_path = tmp_path / "HDFCBANK_analyst_inputs.json"
+    ai_path.write_text(json.dumps({"symbol": "HDFCBANK", "prepared_by": "test", "as_of": "2026-12-04",
+                                   "bank_group": synthetic_group()}), encoding="utf-8")
+    with pytest.raises(DataValidationError) as exc_g:
+        bank_pipeline.analyse_lender("HDFCBANK", cache_dir=LENDER_FIXTURES, offline=True, cfg=lender_cfg(),
+                                     analyst_inputs_path=ai_path)
+    assert exc_g.value.exit_code == 4 and "cannot be valued" in str(exc_g.value)
+
+    # CLI exits with code 4 and writes an error summary (never a PDF or positive/negative target)
+    out = tmp_path / "cli_out"
+    code = cli.main(["--ticker", "LICHSGFIN", "--offline", "--cache-dir", str(LENDER_FIXTURES),
+                     "--output-dir", str(out), "--no-pdf"])
+    assert code == 4
+    summ = json.loads((out / "LICHSGFIN_summary.json").read_text(encoding="utf-8"))
+    assert summ["status"] == "error" and summ["exit_code"] == 4 and summ["error_type"] == "DataValidationError"
+    assert "cannot be valued" in summ["message"]
+    assert not list(out.glob("*.xlsx"))
 
 
 def test_rating_bands_are_the_industrial_ones():
@@ -261,10 +334,46 @@ def test_extreme_upside_and_bear_above_price_reuse_the_industrial_rules():
     assert "SCENARIO_ORDER" in codes
 
 
-def test_anchor_flag_on_sbin():
-    f = {x.code: x for x in lender_result("SBIN").flags}["ANCHOR_VS_RECENT"]
-    assert f.severity == "medium" and f.metric < -0.25
-    assert "ANCHOR_VS_RECENT" not in {x.code for x in lender_result("HDFCBANK").flags}
+def test_anchor_flag_per_ratio_and_combined():
+    from equity_agent.bank.checks import _anchor_vs_recent
+    from equity_agent.bank.drivers import build_bank_drivers
+    from equity_agent.bank.forecast import run_bank_forecast
+
+    # With regime_shift enabled (default), post-shift anchors align with recent years on all five fixtures
+    for sym in LENDERS:
+        assert "ANCHOR_VS_RECENT" not in {x.code for x in lender_result(sym).flags}, sym
+
+    # With regime_shift disabled, HDFCBANK's offsetting merger jump fires HIGH naming other_income_ratio & expense_ratio
+    cfg_off = lender_cfg()
+    cfg_off["bank"]["anchors"]["regime_shift"]["enabled"] = False
+    hd = lender_result("HDFCBANK")
+    d_hd = build_bank_drivers(hd.fin, cfg_off)
+    fc_hd = run_bank_forecast(hd.fin, d_hd, "base", 5)
+    v_hd = compute_bank_valuation(hd.fin, d_hd, fc_hd, hd.market, cfg_off, peers=hd.peers, compute_extras=False)
+    flags_hd = {x.code: x for x in run_bank_checks(hd.fin, d_hd, fc_hd, v_hd, hd.market, cfg_off,
+                                                   peers=hd.peers, snapshot=hd.snapshot, detection=hd.detection)}
+    assert "ANCHOR_VS_RECENT" in flags_hd
+    f_hd = flags_hd["ANCHOR_VS_RECENT"]
+    assert f_hd.severity == "high"
+    assert "other_income_ratio" in f_hd.message and "expense_ratio" in f_hd.message
+
+    # And SBIN with regime_shift disabled fires MEDIUM on combined pre-tax ROA (-45%)
+    sb = lender_result("SBIN")
+    d_sb = build_bank_drivers(sb.fin, cfg_off)
+    f_sb = _anchor_vs_recent(d_sb.bank_anchors, cfg_off["bank"]["checks"])
+    assert f_sb is not None and f_sb.severity == "medium" and f_sb.metric < -0.25
+
+    # Severe combined pre-tax ROA gap (>= 50% relative and >= 50 bps) escalates to HIGH
+    an_sev = copy.deepcopy(d_sb.bank_anchors)
+    an_sev.median["expense_ratio"] = an_sev.recent["expense_ratio"] + 0.0085
+    f_sev = _anchor_vs_recent(an_sev, cfg_off["bank"]["checks"])
+    assert f_sev is not None and f_sev.severity == "high"
+
+    # Tiny NBFC other-income ratio with large relative swing (< 35 bps abs) does not false-positive
+    an_tiny = copy.deepcopy(lender_result("LICHSGFIN").drivers.bank_anchors)
+    an_tiny.median["other_income_ratio"] = 0.0001
+    an_tiny.recent["other_income_ratio"] = 0.0005  # -80% relative, only 4 bps abs
+    assert _anchor_vs_recent(an_tiny, cfg_off["bank"]["checks"]) is None
 
 
 def test_every_flag_has_a_title_and_a_family():

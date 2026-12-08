@@ -32,6 +32,9 @@
 Units: advances in Rs Cr at the year end; margins, ratios and growth as decimals (0.035, not 3.5). ``credit_cost``
 is provisions / average advances; ``cost_to_income`` is operating costs / (net interest income + other income).
 ``value_cr`` of a subsidiary is the value of 100% of its equity (the market capitalisation when it is listed).
+A listed subsidiary may give its NSE ``symbol`` (e.g. ``"HDFCLIFE"``) instead of ``value_cr``: the market cap is
+then read from the subsidiary's Screener page (cached, or live when online; ``resolve_listed_values``) and noted in
+the source text. Offline with no cached page the run stops (``NetworkError``, exit 5): the value is never guessed.
 
 When the build is supplied, loan growth, NIM, cost to income and credit cost replace the core drivers, and the
 bull / bear cases stress credit cost and cost to income separately. Reconciliation (``reconcile``): the build's
@@ -47,7 +50,7 @@ from typing import Dict, List, Optional
 
 from ..analyst_inputs import AnalystInputs, _is_num, parse_analyst_inputs, source_errors, source_text
 from ..drivers import Driver, Override
-from ..errors import InputValidationError
+from ..errors import InputValidationError, NetworkError
 from .drivers import BankDrivers
 from .financials import BankFinancials
 
@@ -170,9 +173,15 @@ def validate_bank_group(block) -> List[str]:
             errs.append(f"{where}: name is required.")
         if not (_is_num(s.get("stake")) and 0 < s["stake"] <= 1):
             errs.append(f"{where}: stake (the bank's economic interest, 0-1) is required.")
-        if not (_is_num(s.get("value_cr")) and s["value_cr"] >= 0):
+        sym = s.get("symbol")
+        if sym is not None and not (isinstance(sym, str) and sym.strip()):
+            errs.append(f"{where}: symbol must be the subsidiary's NSE symbol (a non-empty string).")
+        elif sym is not None and s.get("listed") is not True:
+            errs.append(f"{where}: symbol is only for a listed subsidiary (its market cap is fetched from Screener).")
+        fetch = s.get("listed") is True and isinstance(sym, str) and sym.strip() and s.get("value_cr") is None
+        if not fetch and not (_is_num(s.get("value_cr")) and s["value_cr"] >= 0):
             errs.append(f"{where}: value_cr (value of 100% of the equity, Rs Cr; the market capitalisation when "
-                        "listed) is required.")
+                        "listed) is required, or 'symbol' for a listed subsidiary.")
         if not isinstance(s.get("listed"), bool):
             errs.append(f"{where}: listed must be true or false.")
         elif not s["listed"] and not str(s.get("method", "")).strip():
@@ -238,7 +247,7 @@ class LenderInputs:
             out.append({"item": f"Bank group: {s['name']}", "value": s["value_cr"], "model": None,
                         "unit": f"Rs Cr for 100%; stake {s['stake']:.1%}",
                         "rationale": "market value (listed)" if s["listed"] else s.get("method", ""),
-                        "source": source_text(s["source"])})
+                        "source": source_text(s["source"]) + (f" {s['value_note']}" if s.get("value_note") else "")})
         for e in out:
             e.setdefault("changes_model", True)
             e.setdefault("kind", "input")
@@ -431,17 +440,39 @@ class GroupDetection:
     year: str = ""
     consolidated_profit: Optional[float] = None
     standalone_profit: Optional[float] = None
-    excess: Optional[float] = None  # consolidated / standalone - 1
-    threshold: float = 0.10
+    excess: Optional[float] = None  # consolidated / standalone - 1 (on attributable profit)
+    threshold: float = 0.015
     note: str = ""
 
     def to_dict(self) -> dict:
         return dict(self.__dict__)
 
 
+def _attributable_profit(raw, header: str) -> Optional[float]:
+    """Attributable profit for ``header``: 'Profit for EPS' in the Net Profit schedule, falling back to
+    Net Profit + Minority share when Minority share is reported, else Net Profit."""
+    from ..financials import _sched_series
+
+    pl = raw.tables.get("profit-loss")
+    if pl is None or "Net Profit" not in pl.rows or header not in pl.headers:
+        return None
+    pat = pl.rows["Net Profit"][pl.headers.index(header)]
+    if pat is None:
+        return None
+    items = raw.schedule("profit-loss", pl.schedules.get("Net Profit", "Net Profit"))
+    if items:
+        eps_s = _sched_series(items, "Profit for EPS", [header], missing=None)
+        if eps_s and eps_s[0] is not None:
+            return float(eps_s[0])
+        min_s = _sched_series(items, "Minority share", [header], missing=None)
+        if min_s and min_s[0] is not None:
+            return float(pat) + float(min_s[0])
+    return float(pat)
+
+
 def detect_group(lr, cfg: dict) -> GroupDetection:
-    """Group when consolidated net profit of the last reported year exceeds standalone by more than the threshold
-    (config ``bank.group.profit_excess_min``). Read from the two Screener pages as reported."""
+    """Group when consolidated attributable profit of the last reported year exceeds standalone attributable profit
+    by more than the threshold (config ``bank.group.profit_excess_min``)."""
     thr = float(cfg["bank"]["group"]["profit_excess_min"])
     cons, alone = lr.view(True), lr.view(False)
     if cons is None or alone is None:
@@ -460,10 +491,10 @@ def detect_group(lr, cfg: dict) -> GroupDetection:
     if _period_year(h) != max(_period_year(x) or 0 for x in last_any):
         return GroupDetection(False, False, threshold=thr, year=h,
                               note=f"The latest year the two pages share is {h}; one page is out of date.")
-    c, a = pc.rows["Net Profit"][pc.headers.index(h)], pa.rows["Net Profit"][pa.headers.index(h)]
+    c, a = _attributable_profit(cons, h), _attributable_profit(alone, h)
     if c is None or a is None or a <= 0:
         return GroupDetection(False, False, threshold=thr, year=h,
-                              note="Standalone net profit is not positive; the profit test is not measurable.")
+                              note="Standalone attributable profit is not positive; the profit test is not measurable.")
     excess = c / a - 1
     return GroupDetection(True, excess > thr, year=h, consolidated_profit=c, standalone_profit=a, excess=excess,
                           threshold=thr)
@@ -493,13 +524,57 @@ class GroupSOTP:
                 "sources": self.sources}
 
 
+def screener_market_cap(client, symbol: str) -> float:
+    """Market capitalisation (Rs Cr, 100% of the equity) from the top ratios of a Screener company page; the same
+    on the industrial and the bank layout, so no model is run. Reads the cache first (standalone page, then
+    consolidated); offline with neither cached raises ``NetworkError``."""
+    from ..screener_client import parse_company_page, parse_number
+
+    sym = symbol.strip().upper()
+    errors = []
+    for consolidated in (False, True):
+        try:
+            html = client.fetch_page(sym, consolidated)
+        except NetworkError as exc:
+            errors.append(str(exc))
+            continue
+        if not html:
+            continue
+        mcap = parse_number(parse_company_page(html, sym)["top_ratios"].get("Market Cap"))
+        if mcap is not None and mcap > 0:
+            return float(mcap)
+    if errors:
+        raise NetworkError(f"bank_group: the market cap of listed subsidiary {sym} could not be read from Screener "
+                           f"({errors[-1]}); give value_cr with a source, or run online.")
+    raise InputValidationError(f"bank_group: Screener has no page with a market cap for listed subsidiary {sym}; "
+                               "check the NSE symbol or give value_cr with a source.")
+
+
+def resolve_listed_values(block: dict, client) -> dict:
+    """A copy of ``bank_group`` with ``value_cr`` filled in from Screener for every listed subsidiary that gives a
+    ``symbol`` and no ``value_cr``; the fetched figure is noted in ``value_note`` (appended to the source text)."""
+    import copy
+
+    out = copy.deepcopy(block)
+    for s in out.get("subsidiaries") or []:
+        sym = s.get("symbol")
+        if s.get("listed") is True and isinstance(sym, str) and sym.strip() and s.get("value_cr") is None:
+            mcap = screener_market_cap(client, sym)
+            s["value_cr"] = mcap
+            s["value_note"] = f"(fetched market cap \u20b9{mcap:,.0f} Cr for {sym.strip().upper()})"
+    return out
+
+
 def make_group(block: dict) -> GroupSOTP:
     rows = []
     for s in block["subsidiaries"]:
+        text = source_text(s["source"])
+        if s.get("value_note"):
+            text = f"{text} {s['value_note']}"
         rows.append({"name": s["name"], "stake": float(s["stake"]), "listed": bool(s["listed"]),
                      "value_cr": float(s["value_cr"]), "attributable_cr": float(s["stake"]) * float(s["value_cr"]),
                      "method": "Market value (sourced input)" if s["listed"] else s.get("method", ""),
-                     "source_text": source_text(s["source"])})
+                     "symbol": (s.get("symbol") or "").strip().upper() or None, "source_text": text})
     keys = ("investment_in_subsidiaries_cost_cr", "subsidiary_dividends_cr", "holding_company_discount")
     return GroupSOTP(cost_cr=float(block[keys[0]]["value"]), dividends_cr=float(block[keys[1]]["value"]),
                      discount=float(block[keys[2]]["value"]), rows=rows,

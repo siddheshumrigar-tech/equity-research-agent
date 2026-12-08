@@ -21,6 +21,7 @@ it is the only place a credit cycle can show.
 """
 from __future__ import annotations
 
+import copy
 import statistics
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional
@@ -164,6 +165,7 @@ class BankAnchors:
     growth_floor: float
     growth_cap: float
     half_year: Optional[dict] = None  # FY1 asset growth from the half-year balance sheet, when there is one
+    regime_shift: Optional[dict] = None  # detected structural break shortening the anchor window, when present
     notes: List[str] = field(default_factory=list)
 
     @property
@@ -181,6 +183,7 @@ class BankAnchors:
                 "median": dict(self.median), "p25": dict(self.p25), "p75": dict(self.p75),
                 "recent_3y": dict(self.recent), "glide_to_year": self.glide_to, "growth_floor": self.growth_floor,
                 "growth_cap": self.growth_cap, "half_year_asset_growth": self.half_year,
+                "regime_shift": copy.deepcopy(self.regime_shift) if self.regime_shift is not None else None,
                 "pre_tax_return_on_assets": {"anchor": self.roa_pre_tax_anchor, "recent_3y": self.roa_pre_tax_recent}}
 
 
@@ -224,6 +227,64 @@ def half_year_growth(fin: BankFinancials) -> Optional[dict]:
             "annualised": (1 + h1) ** 2 - 1}
 
 
+REGIME_LABELS = {
+    "nii_ratio": "net interest income / average assets",
+    "other_income_ratio": "other income / average assets",
+    "expense_ratio": "expenses incl. depreciation / average assets",
+    "pre_tax_roa": "pre-tax return on assets",
+}
+
+
+def detect_regime_shift(years0: List[str], win0: Dict[str, List[float]], rs_cfg: dict) -> Optional[dict]:
+    """Detect a persistent structural break across candidate splits of the initial anchor window."""
+    if not rs_cfg or not rs_cfg.get("enabled", True):
+        return None
+    span0 = len(years0)
+    min_yr = int(rs_cfg.get("min_regime_years", 3))
+    if span0 < 2 * min_yr:
+        return None
+    abs_min = float(rs_cfg.get("abs_min", 0.005))
+    mad_mult = float(rs_cfg.get("mad_mult", 6.0))
+    mad_floor = float(rs_cfg.get("mad_floor", 0.0005))
+    series_map = {
+        "nii_ratio": win0["nii_ratio"],
+        "other_income_ratio": win0["other_income_ratio"],
+        "expense_ratio": win0["expense_ratio"],
+        "pre_tax_roa": [a + b - c for a, b, c in zip(win0["nii_ratio"], win0["other_income_ratio"],
+                                                     win0["expense_ratio"])],
+    }
+    best: Optional[dict] = None
+    for s in range(min_yr, span0 - min_yr + 1):
+        hits = []
+        top_hit = None
+        for key, vals in series_map.items():
+            v1, v2 = vals[:s], vals[s:]
+            m1, m2 = statistics.median(v1), statistics.median(v2)
+            diff = abs(m2 - m1)
+            mad1 = statistics.median(abs(x - m1) for x in v1)
+            mad2 = statistics.median(abs(x - m2) for x in v2)
+            z = diff / max((mad1 + mad2) / 2, mad_floor)
+            if diff >= abs_min and z >= mad_mult:
+                hit = {"ratio": key, "pre_median": m1, "post_median": m2, "diff": diff, "z": z}
+                hits.append(hit)
+                if top_hit is None or z > top_hit["z"]:
+                    top_hit = hit
+        if top_hit is not None and (best is None or top_hit["z"] > best["z"]):
+            best = {
+                "split_index": s,
+                "break_year": years0[s],
+                "full_years": list(years0),
+                "post_years": list(years0[s:]),
+                "trigger_ratio": top_hit["ratio"],
+                "pre_median": top_hit["pre_median"],
+                "post_median": top_hit["post_median"],
+                "diff": top_hit["diff"],
+                "z": top_hit["z"],
+                "triggered_ratios": [h["ratio"] for h in hits],
+            }
+    return best
+
+
 def build_bank_drivers(fin: BankFinancials, cfg: Optional[dict] = None,
                        terminal_growth: Optional[float] = None) -> BankDrivers:
     cfg = with_defaults(cfg)
@@ -233,10 +294,27 @@ def build_bank_drivers(fin: BankFinancials, cfg: Optional[dict] = None,
     notes: List[str] = []
     items: Dict[str, Driver] = {}
     hist = history_ratios(fin)
-    span = min(int(an["years"]), n - 1)
+    span0 = min(int(an["years"]), n - 1)
     w = min(int(an["start_years"]), n - 1)
-    win = {k: [v for v in hist[k][n - span:]] for k in PATH_KEYS}
-    years = [f"FY{y % 100:02d}" for y in fin.years[n - span:]]
+    win0 = {k: [v for v in hist[k][n - span0:]] for k in PATH_KEYS}
+    years0 = [f"FY{y % 100:02d}" for y in fin.years[n - span0:]]
+    regime = detect_regime_shift(years0, win0, an.get("regime_shift", {}))
+    if regime is not None:
+        s = regime["split_index"]
+        span = span0 - s
+        win = {k: [v for v in hist[k][n - span:]] for k in PATH_KEYS}
+        years = [f"FY{y % 100:02d}" for y in fin.years[n - span:]]
+        trig = REGIME_LABELS.get(regime["trigger_ratio"], regime["trigger_ratio"])
+        notes.append(
+            f"Long-run anchor window shortened from {years0[0]}-{years0[-1]} ({span0} years) to "
+            f"{years[0]}-{years[-1]} ({span} years) after a regime shift at {regime['break_year']}: "
+            f"{trig} shifted from {regime['pre_median']:.2%} ({years0[0]}-{years0[s - 1]} median) to "
+            f"{regime['post_median']:.2%} ({years[0]}-{years[-1]} median; z = {regime['z']:.1f})."
+        )
+    else:
+        span = span0
+        win = win0
+        years = years0
     med = {k: statistics.median(v) for k, v in win.items()}
     pct = sc["expense_percentiles"]
     p25 = {k: quartile(v, float(pct["bull"])) for k, v in win.items()}
@@ -247,7 +325,8 @@ def build_bank_drivers(fin: BankFinancials, cfg: Optional[dict] = None,
     cap = float(an["growth_cap"])
     hy = half_year_growth(fin)
     anchors = BankAnchors(years=years, history=win, median=med, p25=p25, p75=p75, recent=recent,
-                          glide_to=int(an["glide_to_year"]), growth_floor=floor, growth_cap=cap, half_year=hy)
+                          glide_to=int(an["glide_to_year"]), growth_floor=floor, growth_cap=cap, half_year=hy,
+                          regime_shift=regime)
     fy1 = f"FY{(fin.years[-1] + 1) % 100:02d}E"
     fy_lr = f"FY{(fin.years[-1] + anchors.glide_to) % 100:02d}E"
     idx = list(range(n - w, n))

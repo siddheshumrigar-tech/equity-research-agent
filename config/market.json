@@ -144,7 +144,8 @@
       "start_years": 3,
       "growth_cap": 0.20,
       "glide_to_year": 5,
-      "method": "Long-run anchors reached in forecast year 5: the median of the company's own last 10 yearly values (fewer when Screener has less history) of net interest income / average total assets, other income excluding exceptional items / average total assets and (expenses + depreciation) / average total assets. Growth in total assets: the lower of the 10-year median and the 3-year median of yearly growth (a balance sheet is not assumed to re-accelerate), bounded between terminal growth and 20%. Medians, not a compound rate, so one merger year does not set the anchor. FY1: the three profit-and-loss flows from the reported quarters (year to date + last year's remaining quarters x (1 + year-to-date growth), as in the industrial model) divided by FY1 average assets; asset growth from the half-year balance sheet, annualised as (1 + half-year growth)^2 - 1, else the median of the last 3 years. Without usable quarters a ratio starts at its 3-year average. Tax rate = 3-year median; minority share and payout = 3-year average; balance-sheet shares = last reported year."
+      "regime_shift": {"enabled": true, "min_regime_years": 3, "abs_min": 0.005, "mad_mult": 6.0, "mad_floor": 0.0005},
+      "method": "Long-run anchors reached in forecast year 5: the median of the company's own last 10 yearly values (fewer when Screener has less history, or shortened to the post-shift years when regime_shift detects a structural break of at least abs_min and mad_mult median absolute deviations with at least min_regime_years on each side) of net interest income / average total assets, other income excluding exceptional items / average total assets and (expenses + depreciation) / average total assets. Growth in total assets: the lower of the anchor-window median and the 3-year median of yearly growth (a balance sheet is not assumed to re-accelerate), bounded between terminal growth and 20%. Medians, not a compound rate, so one merger year does not set the anchor. FY1: the three profit-and-loss flows from the reported quarters (year to date + last year's remaining quarters x (1 + year-to-date growth), as in the industrial model) divided by FY1 average assets; asset growth from the half-year balance sheet, annualised as (1 + half-year growth)^2 - 1, else the median of the last 3 years. Without usable quarters a ratio starts at its 3-year average. Tax rate = 3-year median; minority share and payout = 3-year average; balance-sheet shares = last reported year."
     },
     "scenarios": {
       "asset_growth_offset": 0.02,
@@ -169,8 +170,8 @@
       "method": "Price to book: fiscal-year-end price / book value per share (equity capital + reserves on that year's share count) for the last 5 years; years above 2x the median excluded. Base multiple = current P/B (market cap / latest reported net worth) + 50% of the gap to the median; bear = min(current, base - 1 SD), bull = max(current, base + 1 SD); applied to book value per share 12 months ahead. Cross-check, not a leg: peer median P/B x (company ROE / peer median ROE); a flag when the base multiple is more than 1.5x that figure or less than 1 / 1.5 of it."
     },
     "group": {
-      "profit_excess_min": 0.05,
-      "source": "A lender is treated as a group when its consolidated net profit of the last reported year exceeds the standalone net profit by more than 5% (Screener has both views, so no list is needed). The roadmap's starting value was 10%; on the December 2026 Screener figures that misses the groups the roadmap names (FY26: HDFC Bank 6.1%, State Bank of India 8.3%), so 5% is used. A group without a sourced sum-of-the-parts (bank_group in analyst_inputs.json) is valued on consolidated figures and gets a high flag."
+      "profit_excess_min": 0.015,
+      "source": "A lender is treated as a group when its consolidated attributable profit ('Profit for EPS' in the Net Profit schedule, falling back to Net Profit + Minority share, else Net Profit) of the last reported year exceeds standalone attributable profit by more than 1.5% (Screener has both views, so no list is needed). Standalone figures already include subsidiary dividends, so even a large group shows a modest attributable excess: FY26 calibration gives HDFC Bank +1.81% (76,026 vs 74,671 Cr), State Bank of India +4.08% (83,299 vs 80,032 Cr), Bajaj Finance +6.81% (19,017 vs 17,804 Cr), ICICI Bank +8.10% (54,208 vs 50,147 Cr) and Kotak Mahindra Bank +37.69% (19,288 vs 14,008 Cr), while non-groups sit near or below zero (LIC Housing Finance +0.16%, Bank of Baroda -0.87%, IDFC First Bank -1.53%, IndusInd Bank -4.72%, Canara Bank -6.85%, AU Small Finance Bank -7.30%). A group without a sourced sum-of-the-parts (bank_group in analyst_inputs.json) is valued on consolidated figures and gets a high flag."
     },
     "build": {
       "min_history_years": 3,
@@ -188,7 +189,13 @@
       "npa_rising_quarters_high": 4,
       "roe_below_coe_years": 3,
       "anchor_gap_max": 0.25,
-      "source": "Residual income vs multiples: high when the residual-income value and the average of the P/B and P/E values differ more than 2x (the industrial DCF limit) or the residual-income value is not positive. Gross NPA (quarterly, % of advances): medium when the latest figure is 0.25 points or more above the figure four quarters earlier; high when it is 1 point or more above the lowest of the last 8 quarters, or has risen in each of the last 4 quarters by 0.25 points or more in total. ROE below the cost of equity while the share trades above book: medium for the last year; high when ROE was below the cost of equity in each of the last 3 years and stays below it in the first two forecast years. Anchors: medium when the pre-tax return on assets implied by the 10-year anchors differs from the last 3 years by more than 25%."
+      "anchor_gap_high": 0.50,
+      "anchor_gap_abs_high": 0.0050,
+      "anchor_ratio_gap_max": 0.25,
+      "anchor_ratio_gap_abs_min": 0.0035,
+      "anchor_ratio_gap_high": 0.40,
+      "anchor_ratio_gap_abs_high": 0.0075,
+      "source": "Residual income vs multiples: high when the residual-income value and the average of the P/B and P/E values differ more than 2x (the industrial DCF limit) or the residual-income value is not positive. Gross NPA (quarterly, % of advances): medium when the latest figure is 0.25 points or more above the figure four quarters earlier; high when it is 1 point or more above the lowest of the last 8 quarters, or has risen in each of the last 4 quarters by 0.25 points or more in total. ROE below the cost of equity while the share trades above book: medium for the last year; high when ROE was below the cost of equity in each of the last 3 years and stays below it in the first two forecast years. Anchors: checked on each ratio (nii_ratio, other_income_ratio, expense_ratio; medium at >= 25% relative and >= 35 bps of average assets, high at >= 40% relative and >= 75 bps) as well as combined pre-tax return on assets (> 25% relative medium; >= 50% relative and >= 50 bps high)."
     }
   }
 }

@@ -128,6 +128,74 @@ def _roe_below_coe(fin, forecast, val, c: dict) -> Optional[Flag]:
                 "years. Check what the market expects to change (credit costs, margins, capital).", hist[-1], COMPANY)
 
 
+_ANCHOR_RATIO_LABELS = {
+    "nii_ratio": "net interest income / average assets",
+    "other_income_ratio": "other income / average assets",
+    "expense_ratio": "expenses incl. provisions / average assets",
+}
+
+
+def _anchor_vs_recent(an, bc: dict) -> Optional[Flag]:
+    """Check each individual ratio anchor (nii_ratio, other_income_ratio, expense_ratio) and combined pre-tax ROA
+    against the recent 3-year average so offsetting regime shifts cannot hide."""
+    if an is None:
+        return None
+    r_rel_med = float(bc.get("anchor_ratio_gap_max", 0.25))
+    r_abs_med = float(bc.get("anchor_ratio_gap_abs_min", 0.0035))
+    r_rel_hi = float(bc.get("anchor_ratio_gap_high", 0.40))
+    r_abs_hi = float(bc.get("anchor_ratio_gap_abs_high", 0.0075))
+    c_rel_med = float(bc.get("anchor_gap_max", 0.25))
+    c_rel_hi = float(bc.get("anchor_gap_high", 0.50))
+    c_abs_hi = float(bc.get("anchor_gap_abs_high", 0.0050))
+
+    ratio_hits = []
+    for k in ("nii_ratio", "other_income_ratio", "expense_ratio"):
+        m, r = an.median[k], an.recent[k]
+        if abs(r) <= 1e-9:
+            continue
+        rel = m / r - 1
+        abs_g = abs(m - r)
+        is_hi = abs(rel) >= r_rel_hi and abs_g >= r_abs_hi
+        is_med = abs(rel) >= r_rel_med and abs_g >= r_abs_med
+        if is_hi or is_med:
+            ratio_hits.append((k, m, r, rel, abs_g, HIGH if is_hi else MEDIUM))
+
+    m_roa, r_roa = an.roa_pre_tax_anchor, an.roa_pre_tax_recent
+    roa_gap = (m_roa / r_roa - 1) if r_roa > 0 else None
+    roa_abs = abs(m_roa - r_roa)
+    roa_hi = roa_gap is not None and abs(roa_gap) >= c_rel_hi and roa_abs >= c_abs_hi
+    roa_med = roa_gap is not None and abs(roa_gap) > c_rel_med
+
+    if not ratio_hits and not roa_med and not roa_hi:
+        return None
+
+    sev = HIGH if (roa_hi or any(h[5] == HIGH for h in ratio_hits)) else MEDIUM
+    parts = []
+    if ratio_hits:
+        details = [f"{_ANCHOR_RATIO_LABELS[k]} ({k}) {m:.2%} vs {r:.2%} recent ({rel:+.0%})"
+                   for k, m, r, rel, _a, _s in ratio_hits]
+        parts.append(f"The {an.years[0]}-{an.years[-1]} median anchors diverge from the last three years on "
+                     + "; ".join(details))
+    if roa_med or roa_hi or not ratio_hits:
+        parts.append(f"combined pre-tax return on assets at the {an.years[0]}-{an.years[-1]} medians is "
+                     f"{m_roa:.2%}, {roa_gap:+.0%} against {r_roa:.2%} over the last three years")
+    if ratio_hits:
+        metric = max(ratio_hits, key=lambda h: abs(h[3]))[3]
+    else:
+        metric = roa_gap
+    msg = "; ".join(parts)
+    msg = msg[0].upper() + msg[1:] + (". The anchor window mixes regimes (a merger, a change of consolidation or a "
+                                      "credit cycle); the forecast glides toward those medians by year 5.")
+    return Flag("ANCHOR_VS_RECENT", sev, msg, metric)
+
+
+_LENDER_METHOD_NAMES = {
+    "residual_income": "The residual-income value",
+    "pb": "The price-to-book value",
+    "pe": "The P/E value",
+}
+
+
 def run_bank_checks(fin, drivers, forecast, val, md, cfg: Optional[dict] = None, peers=None, snapshot=None,
                     analyst=None, detection=None, valuation_date: Optional[date] = None) -> List[Flag]:
     """Model flags, then the company flags. ``detection``: ``bank.build.GroupDetection``."""
@@ -161,9 +229,9 @@ def run_bank_checks(fin, drivers, forecast, val, md, cfg: Optional[dict] = None,
     add(_leverage(fin, forecast, cfg))
     if detection is not None and detection.detected and val.group is None:
         flags.append(Flag("BANK_GROUP_NO_SOTP", HIGH,
-                          f"Consolidated net profit ({detection.year}: Rs {detection.consolidated_profit:,.0f} Cr) "
-                          f"is {detection.excess:.0%} above standalone (Rs {detection.standalone_profit:,.0f} Cr; "
-                          f"limit {detection.threshold:.0%}): the subsidiaries are a material part of the group. "
+                          f"Consolidated attributable profit ({detection.year}: Rs {detection.consolidated_profit:,.0f} "
+                          f"Cr) is {detection.excess:.1%} above standalone (Rs {detection.standalone_profit:,.0f} Cr; "
+                          f"limit {detection.threshold:.1%}): the subsidiaries are a material part of the group. "
                           "No sourced sum-of-the-parts is supplied, so the group is valued on consolidated figures "
                           "with one set of lender multiples; supply bank_group in analyst_inputs.json (stakes, "
                           "values, holding-company discount, investment at cost, subsidiary dividends).",
@@ -175,16 +243,14 @@ def run_bank_checks(fin, drivers, forecast, val, md, cfg: Optional[dict] = None,
                           "because good years for operating costs can hide bad years for provisions; the bear case "
                           "uses the 75th percentile of the company's own 10 years. A sourced bank build (advances, "
                           "NIM, cost to income, credit cost) replaces it.", None))
-    an = drivers.bank_anchors
-    if an is not None and an.roa_pre_tax_recent > 0:
-        gap = an.roa_pre_tax_anchor / an.roa_pre_tax_recent - 1
-        if abs(gap) > bc["anchor_gap_max"]:
-            flags.append(Flag("ANCHOR_VS_RECENT", MEDIUM,
-                              f"The long-run anchors ({an.years[0]}-{an.years[-1]} medians) imply a pre-tax return "
-                              f"on assets of {an.roa_pre_tax_anchor:.2%}, {gap:+.0%} against {an.roa_pre_tax_recent:.2%} "
-                              "over the last three years. The 10-year window holds a different business or a credit "
-                              "cycle (a merger, a clean-up of bad loans); the forecast moves toward it by year 5.",
-                              gap))
+    add(_anchor_vs_recent(drivers.bank_anchors, bc))
+    for method, why in (getattr(val, "excluded_methods", None) or {}).items():
+        # residual income is the intrinsic leg (high: the target then rests on multiples alone); multiples are medium
+        flags.append(Flag("METHOD_NOT_MEANINGFUL", HIGH if method == "residual_income" else MEDIUM,
+                          f"{_LENDER_METHOD_NAMES.get(method, method)} is left out of the target because {why}; its "
+                          "weight is spread over the methods that remain"
+                          + (", so the target rests on multiples of near-term book value and earnings alone."
+                             if method == "residual_income" else "."), None))
     pc = val.peer_check
     if pc is None or pc.get("roe_adjusted_peer_pb") is None:
         flags.append(Flag("LENDER_PEERS_MISSING", LOW, "No peer price-to-book and ROE available; the price-to-book "
