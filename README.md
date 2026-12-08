@@ -415,11 +415,19 @@ section.
 * **Flags.** Model family: `RI_MULTIPLES_DIVERGENCE` (residual income and the multiples more than 2x apart),
   `METHOD_NOT_MEANINGFUL` (non-positive valuation leg excluded; high for residual income, medium for multiples),
   `EXTREME_UPSIDE`, `BEAR_ABOVE_PRICE`, `SCENARIO_ORDER`, `FORECAST_LEVERAGE`, `BANK_GROUP_NO_SOTP`,
+  `CONSENSUS_GAP` (medium at >= 20% target gap vs consensus; high at >= 35% with >= 5 analysts),
   `LENDER_CORE_FORECAST` (medium, always present without a bank build), `ANCHOR_VS_RECENT` (checked per ratio as
   well as combined pre-tax ROA; medium or high), `PB_PEER_DIVERGENCE`.
   Company family: `ROE_BELOW_COE_PREMIUM` (ROE below the cost of equity while the stock trades above book),
   `GROSS_NPA_RISING`, `PROMOTER_STAKE_FALLING`, `PROMOTER_PLEDGE`. Thresholds are in `config/market.json` under
   `bank`.
+* **Valuation depth (Monte Carlo and consensus, context only).** `--monte-carlo` (`EQUITY_AGENT_MONTE_CARLO=1`,
+  off by default) runs 2,000 seeded draws on `asset_growth`, `nii_ratio`, `other_income_ratio`, `expense_ratio`
+  and `cost_of_equity` around the base forecast, writing a stored `Monte Carlo` sheet and PDF target-distribution
+  exhibit without changing the target or rating. Street consensus compares the model with Yahoo Finance analyst
+  targets / EPS estimates and any sourced `consensus` block in `analyst_inputs.json` (`target_price`,
+  `analyst_count`, `fy1_nii_cr`, `fy2_nii_cr`, `fy1_net_profit_cr`, `fy2_net_profit_cr`, `fy1_eps`, `fy2_eps`),
+  shown on `Valuation Summary`, `Analyst Inputs` (when sourced) and the PDF report.
 * **Risks in the narrative.** A risk `shock` re-runs the lender model with one driver moved in the named years
   (`asset_growth`, `nii_ratio`, `other_income_ratio`, `expense_ratio`, `tax_rate`, `dividend_payout`; with a bank
   build `cost_to_income` and `credit_cost` instead of `expense_ratio`).

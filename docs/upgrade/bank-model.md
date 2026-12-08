@@ -22,8 +22,10 @@ stated. "Screener" = the public company page and its schedules.
 | `bank/drivers.py` | `BankDrivers` (a `drivers.Drivers` subclass), `BankAnchors`, `FlowAnchor`, `build_bank_drivers` |
 | `bank/forecast.py` | `run_bank_forecast` -> `BankForecast` |
 | `bank/valuation.py` | `residual_income`, `historical_pb`, `compute_bank_valuation` -> `BankValuation` |
+| `bank/monte_carlo.py` | `LenderMonteCarloResult`, `simulate`, `for_run`, `dispersions` (Step 7 stored simulation; off by default) |
+| `bank/consensus.py` | `validate_lender_consensus`, `compare_lender_consensus`, `lender_gap_flag` (`CONSENSUS_GAP`) |
 | `bank/checks.py` | `run_bank_checks`, `leverage_bound` |
-| `bank/build.py` | Analyst inputs for lenders: `bank_build` (`BankBuild`), `bank_group` (`GroupSOTP`), `detect_group` |
+| `bank/build.py` | Analyst inputs for lenders: `bank_build` (`BankBuild`), `bank_group` (`GroupSOTP`), `consensus`, `detect_group` |
 | `bank/peers.py` | Peer P/B and ROE snapshot (`LenderPeerSet`), cross-check only |
 | `bank/narrative.py` | `LENDER_THESIS_EXHIBITS`, `shock_drivers`, `lender_shocked_target`, `lender_narrative_schema` (section 14) |
 | `bank/pipeline.py` | `analyse_lender` -> `LenderResult`; `write_lender_outputs`, `lender_summary_dict`, `build_lender_pack`, `lender_tokens`, `lender_history_record` |
@@ -38,7 +40,8 @@ stated. "Screener" = the public company page and its schedules.
 | `forecast` | `BankForecast` | Base case; `scenario_forecasts["base"|"bull"|"bear"]` holds all three |
 | `valuation` | `BankValuation` | All three legs, target, scenarios, sensitivity grids, `group` detail |
 | `detection` | `GroupDetection` | Consolidated vs standalone profit test |
-| `build`, `group`, `analyst` | optional | Sourced bank build, sum of the parts, raw inputs |
+| `build`, `group`, `analyst` | optional | Sourced bank build, sum of the parts, raw inputs (incl. optional `consensus`) |
+| `monte_carlo`, `consensus` | optional | Step 7 context-only simulation (`LenderMonteCarloResult`, None unless enabled) and street comparison dict |
 | `flags`, `warnings`, `peers`, `market`, `snapshot`, `technicals`, `palette`, `documents`, `cfg` | | As for industrial companies |
 | `narrative`, `report_*`, `history`, `history_record`, `history_previous`, `estimate_changes`, `history_path` | | As on `pipeline.RunResult` (final render, PDF layout metrics, estimate history) |
 
@@ -381,6 +384,7 @@ on FY19-FY26.
 | `SCENARIO_ORDER` | model | high | Not bear <= base <= bull |
 | `FORECAST_LEVERAGE` | model | medium; high above the absolute ceiling | Section 4 |
 | `BANK_GROUP_NO_SOTP` | model | high | Section 7 |
+| `CONSENSUS_GAP` | model | medium / high | Target gap vs street consensus >= 20% (medium), or >= 35% with >= 5 analysts (high) |
 | `LENDER_CORE_FORECAST` | model | medium | No bank build: the combined expense ratio understates a credit shock |
 | `ANCHOR_VS_RECENT` | model | medium / high | Per-ratio gap (`>= 25%` & `>= 35 bps` medium; `>= 40%` & `>= 75 bps` high) or combined pre-tax ROA gap (`> 25%` medium; `>= 50%` & `>= 50 bps` high) |
 | `PB_PEER_DIVERGENCE` / `LENDER_PEERS_MISSING` | model | medium / low | Section 6.2 |
@@ -480,8 +484,9 @@ reported year, then one column per year (reported, then FY1..FY5); Drivers G:K =
 | Valuation Summary | section 0 (sum of the parts): `grp_gross`, `grp_disc`, `grp_value`, `grp_ps_today`, `grp_ps` (12 months), `grp_cost`, `grp_div`, `grp_ratio`, `grp_sigma`, `grp_pb_factor`, `grp_pe_factor` | Section 7 |
 | Valuation Summary | sections 1 and 2, per `pb` / `pe`: history rows `_price`, `_den`, `_shares`, `_mult`, `_kept`; `_median`, `_mean`, `_sd`, `_current`, `_base`, `_bear`, `_bull`, `_base_used` (scaled in a sum of the parts); `bvps_12m`, `ntm_eps`, `pb_value`, `pe_value`, `_low`, `_high` (column C) | Sections 6.2 and 6.3 |
 | Valuation Summary | section 3: `m_ri`, `m_pb`, `m_pe` (value B, weight C, weight used D, contribution E), `blend`, `subs` (E), `target`, `upside`, `etr`, `rating`, `weighted` (C) | Section 6.4 |
-| Valuation Summary | section 4: `pc_pb`, `pc_roe`, `pc_co_roe`, `pc_implied`, `pc_own`, `pc_ratio`, `pc_max`, `pc_status` | Section 6.2 peer cross-check (medians on the Peers sheet) |
+| Valuation Summary | section 4: `pc_pb`, `pc_roe`, `pc_co_roe`, `pc_implied`, `pc_own`, `pc_ratio`, `pc_max`, `pc_status`; section 5 (when consensus present): `cons_target`, `cons_nii_cr_fy1..2`, `cons_net_profit_cr_fy1..2`, `cons_eps_fy1..2`, `cons_upside` | Section 6.2 peer cross-check; Step 7 Model vs consensus (live model links, also on `Analyst Inputs` when sourced) |
 | Scenarios | rows of `SCEN_KEYS`: stored bull B, base C, bear D; live E; `weighted`, `check`, `status`; `sens_ri`, `sens_target` grids, `sens_status` | Section 6.4. Columns B:D and the grids are values from the engine (grey) |
+| Monte Carlo (when `--monte-carlo` / `EQUITY_AGENT_MONTE_CARLO=1`) | stored distribution stats (`p5`, `p10`, `p25`, `p50`, `p75`, `p90`, `p95`, `mean`, `std`, `prob_above_price`), live `check`, `price_check` and `status`, rating probabilities, sampled inputs, 30-bin histogram | `excel/bank_valuation_depth.py`; omitted when Monte Carlo is off |
 | Checks | `bal`, `bal_rep`, `weights`, `order`, `snapshot`, `leverage`, `ke_g`, `a_growth` (+ `bb_calib`, `bb_ppop`, `bb_share`), `master`; credibility rows `tv`, `ri_mult`, `peer`, `sens`; `flags`, `company_flags` | Integrity checks; sections 4 and 8 |
 | Cover Page | label in B, value in C | Live links: price, market cap, cost of equity, the three legs, target, upside, expected total return, rating, MODEL CHECKS, flag status; then sources, contents, flags, warnings |
 
