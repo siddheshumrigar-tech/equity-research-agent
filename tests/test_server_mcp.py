@@ -1,6 +1,6 @@
 """The thin MCP layer, over real HTTP: a uvicorn server on a loopback port and the SDK's streamable-HTTP client.
-Covers the bearer check on the MCP endpoint, the six registered tools and a full two-step report made only through
-tool calls. Needs the optional ``mcp`` package (requirements.txt installs it; the engine does not need it)."""
+Covers the bearer check on the MCP endpoint, the eight registered tools and full report + batch flows made only
+through tool calls. Needs the optional ``mcp`` package (requirements.txt installs it; the engine does not need it)."""
 import asyncio
 import base64
 import json
@@ -27,8 +27,8 @@ ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = rejected_cache()
 AGENT = ROOT / "tests" / "fixtures" / "agent"
 TOKEN = "test-token-0123456789abcdef"
-TOOLS = {"start_draft", "start_render", "job_status", "get_research_pack", "validate_inputs",
-         "get_summary_and_files"}
+TOOLS = {"start_draft", "start_render", "start_batch", "job_status", "get_research_pack", "validate_inputs",
+         "get_summary_and_files", "get_batch_coverage"}
 
 
 @pytest.fixture(scope="module")
@@ -104,19 +104,25 @@ def test_mcp_endpoint_refuses_requests_without_the_token(server):
     assert _http(f"{base}/healthz") == (200, b'{"status": "ok"}')
 
 
-def test_six_tools_are_listed(server):
+def test_eight_tools_are_listed(server):
     base, _ = server
 
     async def fn(session):
         return await session.list_tools()
 
     tools = {t.name: t for t in _session(base, fn).tools}
-    assert set(tools) == TOOLS
+    assert len(tools) == 8 and set(tools) == TOOLS
     for tool in tools.values():
         assert tool.description and "ctx" not in tool.inputSchema.get("properties", {})
-    assert set(tools["start_draft"].inputSchema["properties"]) == {"ticker", "refresh"}
+    assert set(tools["start_draft"].inputSchema["properties"]) == {"ticker", "refresh", "filing_urls"}
+    assert tools["start_draft"].inputSchema["required"] == ["ticker"]
     assert set(tools["start_render"].inputSchema["properties"]) == {"ticker", "narrative", "analyst_inputs"}
     assert tools["start_render"].inputSchema["required"] == ["ticker", "narrative"]
+    assert set(tools["start_batch"].inputSchema["properties"]) == {
+        "tickers", "refresh", "refresh_if_new_results", "fresh_hours",
+    }
+    assert tools["start_batch"].inputSchema["required"] == ["tickers"]
+    assert set(tools["get_batch_coverage"].inputSchema["properties"]) == {"include_content"}
     for tool_name in ("start_render", "validate_inputs"):
         props = tools[tool_name].inputSchema["properties"]
         for param in ("narrative", "analyst_inputs"):
@@ -159,6 +165,8 @@ def test_two_step_report_through_tool_calls_only(server):
                                     include_content=["pdf", "excel"])
         out["bad_ticker"] = await _call(session, "start_draft", ticker="../../etc/passwd")
         out["unknown_job"] = await _call(session, "job_status", job_id="does-not-exist")
+        out["bad_filing"] = await _call(session, "start_draft", ticker="TATATECH",
+                                        filing_urls=["file:///etc/passwd.xml"])
         out["bank"] = await poll(session, (await _call(session, "start_draft", ticker=INSURER))["job"]["job_id"])
         return out, started["job"]["job_id"]
 
@@ -180,6 +188,7 @@ def test_two_step_report_through_tool_calls_only(server):
     assert out["bad_ticker"] == {"ok": False, "error": out["bad_ticker"]["error"]}
     assert out["bad_ticker"]["error"]["code"] == "invalid_ticker"
     assert out["unknown_job"]["ok"] is False and out["unknown_job"]["error"]["code"] == "job_not_found"
+    assert out["bad_filing"]["ok"] is False and out["bad_filing"]["error"]["code"] == "invalid_filing_url"
     assert out["bank"]["status"] == "failed" and out["bank"]["exit_code"] == 3
     # full binary PDF and Excel over the authenticated download route
     status, body = _http(f"{base}/files/TATATECH/pdf", TOKEN)
@@ -288,6 +297,108 @@ def test_mcp_multi_token_isolation_on_tcs(tmp_path):
         assert json.loads(_http(f"{base}/files/TCS/narrative", tok_b)[1])["who"] == "B"
         assert _http(f"{base}/files/TCS/analyst_inputs", tok_b)[0] == 404
     finally:
+        srv.should_exit = True
+        thread.join(20)
+        service.jobs.shutdown()
+
+
+def test_mcp_batch_coverage_collision_and_cross_token_isolation(tmp_path):
+    import uvicorn
+    from equity_agent.server.jobs import BATCH, JobManager
+    from equity_agent.server.service import ToolService
+
+    tok_a = "token-alpha-0123456789abcdef"
+    tok_b = "token-bravo-0123456789abcdef"
+    gate = threading.Event()
+
+    def runner(job, cmd, env, manager):
+        assert gate.wait(20)
+        ws = manager.workspace(job.token_id)
+        ws.mkdir(parents=True, exist_ok=True)
+        if job.kind == BATCH:
+            cov = {"schema": 1, "report_stage": "draft", "complete": True, "exit_code": 0,
+                   "owner": job.token_id, "ranking": list(job.tickers),
+                   "counts": {"total": len(job.tickers), "ok": len(job.tickers), "rejected": 0, "failed": 0},
+                   "tickers": [{"symbol": s, "status": "ok"} for s in job.tickers]}
+            (ws / "coverage.json").write_text(json.dumps(cov), encoding="utf-8")
+            (ws / "coverage.xlsx").write_bytes(b"PK\x03\x04-" + job.token_id.encode())
+            (ws / "coverage.pdf").write_bytes(b"%PDF-" + job.token_id.encode())
+        else:
+            (ws / f"{job.ticker}_research_pack.json").write_text("{}")
+            (ws / f"{job.ticker}_summary.json").write_text('{"status": "ok", "report_stage": "draft"}')
+            (ws / f"{job.ticker}_analyst_inputs.draft.json").write_text(
+                json.dumps({"draft": True, "symbol": job.ticker, "owner": job.token_id}),
+                encoding="utf-8",
+            )
+        return 0, ""
+
+    cfg = ServerConfig(tokens=(tok_a, tok_b), output_dir=tmp_path / "out", cache_dir=FIXTURES,
+                       offline=True, rate_limit=100).validate()
+    service = ToolService(cfg, JobManager(cfg, runner=runner))
+    app, _ = build_app(cfg, service=service)
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    srv = uvicorn.Server(uvicorn.Config(app, log_level="warning", access_log=False))
+    thread = threading.Thread(target=lambda: srv.run(sockets=[sock]), daemon=True)
+    thread.start()
+    try:
+        end = time.time() + 20
+        while not srv.started and time.time() < end:
+            time.sleep(0.02)
+        assert srv.started
+        base = f"http://127.0.0.1:{port}"
+
+        async def start_and_collide(session):
+            b = await _call(session, "start_batch", tickers=["tcs.ns", "TATATECH", "TCS"],
+                            refresh=True, refresh_if_new_results=True, fresh_hours=12.0)
+            dup_batch = await _call(session, "start_batch", tickers=["MARUTI"])
+            collide_draft = await _call(session, "start_draft", ticker="TCS")
+            not_ready = await _call(session, "get_batch_coverage")
+            return b, dup_batch, collide_draft, not_ready
+
+        b, dup_batch, collide_draft, not_ready = _session(base, start_and_collide, token=tok_a)
+        assert b["ok"] and b["started"] and b["job"]["tickers"] == ["TCS", "TATATECH"]
+        assert not dup_batch["ok"] and dup_batch["error"]["code"] == "job_already_running"
+        assert not collide_draft["ok"] and collide_draft["error"]["code"] == "job_already_running"
+        assert not not_ready["ok"] and not_ready["error"]["code"] == "job_not_finished"
+
+        gate.set()
+        service.jobs.wait(b["job"]["job_id"], 10)
+
+        # tok_a retrieves batch coverage + files over MCP and HTTP; tok_b is strictly isolated
+        cov_a = _session(base, lambda s: _call(s, "get_batch_coverage", include_content=["coverage_pdf"]),
+                         token=tok_a)
+        assert cov_a["ok"] and cov_a["coverage"]["ranking"] == ["TCS", "TATATECH"]
+        assert {f["key"] for f in cov_a["files"]} == {"coverage_json", "coverage_excel", "coverage_pdf"}
+        assert base64.b64decode(cov_a["contents"][0]["content_base64"]).startswith(b"%PDF-tok-")
+
+        cov_b = _session(base, lambda s: _call(s, "get_batch_coverage"), token=tok_b)
+        assert not cov_b["ok"] and cov_b["error"]["code"] == "not_found"
+        assert _http(f"{base}/files/_batch/coverage_json", tok_b)[0] == 404
+        assert _http(f"{base}/files/_batch/coverage_pdf", tok_b)[0] == 404
+        st_json, raw_json = _http(f"{base}/files/_batch/coverage_json", tok_a)
+        assert st_json == 200 and json.loads(raw_json)["ranking"] == ["TCS", "TATATECH"]
+        st_xlsx, raw_xlsx = _http(f"{base}/files/_batch/coverage_excel", tok_a)
+        assert st_xlsx == 200 and raw_xlsx.startswith(b"PK")
+
+        # start_draft with valid filing_urls passes validation and exposes analyst_inputs_draft per token
+        filing_url = "https://nsearchives.nseindia.com/corporate/xbrl/INDAS_1.xml"
+        draft_a = _session(base, lambda s: _call(s, "start_draft", ticker="TCS", filing_urls=[filing_url]),
+                           token=tok_a)
+        assert draft_a["ok"] and draft_a["started"] and draft_a["job"]["filing_urls"] == [filing_url]
+        service.jobs.wait(draft_a["job"]["job_id"], 10)
+        summary_a = _session(
+            base,
+            lambda s: _call(s, "get_summary_and_files", ticker="TCS", include_content=["analyst_inputs_draft"]),
+            token=tok_a,
+        )
+        assert "analyst_inputs_draft" in {f["key"] for f in summary_a["files"]}
+        st_draft_a, raw_draft_a = _http(f"{base}/files/TCS/analyst_inputs_draft", tok_a)
+        assert st_draft_a == 200 and json.loads(raw_draft_a)["draft"] is True
+        assert _http(f"{base}/files/TCS/analyst_inputs_draft", tok_b)[0] == 404
+    finally:
+        gate.set()
         srv.should_exit = True
         thread.join(20)
         service.jobs.shutdown()

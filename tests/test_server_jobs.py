@@ -9,7 +9,8 @@ from pathlib import Path
 import pytest
 
 from equity_agent.server.config import ServerConfig
-from equity_agent.server.jobs import (DONE, DRAFT, FAILED, QUEUED, RENDER, RUNNING, TIMED_OUT, Job, JobManager)
+from equity_agent.server.jobs import (BATCH, BATCH_TICKER, DONE, DRAFT, FAILED, QUEUED, RENDER, RUNNING, TIMED_OUT,
+                                      Job, JobManager)
 from equity_agent.server.security import SecurityError
 
 from coverage_helpers import INSURER, rejected_cache
@@ -44,9 +45,12 @@ class Gate:
         if code == 0:
             ws = manager.workspace(job.token_id)
             ws.mkdir(parents=True, exist_ok=True)
-            (ws / f"{job.ticker}_research_pack.json").write_text("{}")
-            (ws / f"{job.ticker}_summary.json").write_text(json.dumps(
-                {"status": "ok", "report_stage": "final" if job.kind == RENDER else "draft"}))
+            if job.kind == BATCH:
+                (ws / "coverage.json").write_text(json.dumps({"schema": 1, "report_stage": "draft", "tickers": []}))
+            else:
+                (ws / f"{job.ticker}_research_pack.json").write_text("{}")
+                (ws / f"{job.ticker}_summary.json").write_text(json.dumps(
+                    {"status": "ok", "report_stage": "final" if job.kind == RENDER else "draft"}))
         return code, "log line"
 
 
@@ -131,6 +135,122 @@ def test_fresh_draft_is_reused_unless_refresh(gated):
     mgr.get(third.id).finished_ts -= mgr.cfg.draft_ttl + 1
     fourth, note = mgr.start_draft("TCS")
     assert fourth.id != third.id and note == ""
+
+
+def test_start_draft_with_filing_urls_passes_flags_and_bypasses_fresh_reuse(gated):
+    mgr, gate = gated
+    gate.release.set()
+    first, _ = mgr.start_draft("TCS")
+    mgr.wait(first.id, 10)
+    url1 = "https://nsearchives.nseindia.com/corporate/xbrl/INDAS_1.xml"
+    url2 = "https://www.bseindia.com/xml-data/corpfiling/AttachLive/INDAS_2.xml"
+    with_filings, note = mgr.start_draft("TCS", filing_urls=[url1, url2, url1])
+    assert with_filings.id != first.id and note == ""
+    assert with_filings.filing_urls == [url1, url2]
+    assert with_filings.public()["filing_urls"] == [url1, url2]
+    mgr.wait(with_filings.id, 10)
+    assert gate.commands[-1][-4:] == ["--fetch-filing", url1, "--fetch-filing", url2]
+    before_hits = len(mgr.limiter._events.get("default", ()))
+    for bad in (["/etc/passwd.xml"], ["http://nsearchives.nseindia.com/a.xml"], ["--render"]):
+        with pytest.raises(SecurityError) as exc:
+            mgr.start_draft("TCS", filing_urls=bad)
+        assert exc.value.code == "invalid_filing_url"
+    assert len(mgr.limiter._events.get("default", ())) == before_hits
+
+
+def test_batch_job_lifecycle_flags_and_persistence(tmp_path):
+    gate = Gate()
+    gate.release.set()
+    out = tmp_path / "out"
+    mgr = JobManager(_cfg(out), runner=gate)
+    try:
+        job = mgr.start_batch(["tcs.ns", "TATATECH", "TCS", "m&m.bo"],
+                              refresh=True, refresh_if_new_results=True, fresh_hours=12.0, token_id="tok_batch")
+        assert job.kind == BATCH and job.step == BATCH and job.ticker == BATCH_TICKER
+        assert job.tickers == ["TCS", "TATATECH", "M&M"]
+        pub = job.public()
+        assert pub["kind"] == "batch" and pub["ticker"] == "_BATCH" and pub["tickers"] == ["TCS", "TATATECH", "M&M"]
+        assert pub["refresh"] is True and pub["refresh_if_new_results"] is True and pub["fresh_hours"] == 12.0
+        done = mgr.wait(job.id, 10)
+        assert (done.status, done.exit_code, done.report_stage) == (DONE, 0, "draft")
+        ws = mgr.workspace("tok_batch")
+        cmd = gate.commands[0]
+        assert cmd[-11:] == [
+            "--tickers", "TCS,TATATECH,M&M",
+            "--output-dir", str(ws),
+            "--cache-dir", str(FIXTURES),
+            "--fresh-hours", "12.0",
+            "--offline",
+            "--refresh",
+            "--refresh-if-new-results",
+        ]
+    finally:
+        mgr.shutdown()
+
+    mgr2 = JobManager(_cfg(out), runner=Gate())
+    try:
+        reloaded = mgr2.get(job.id, token_id="tok_batch")
+        assert reloaded.status == DONE and reloaded.kind == BATCH and reloaded.tickers == ["TCS", "TATATECH", "M&M"]
+        assert mgr2.get(job.id, token_id="other_tok") is None
+    finally:
+        mgr2.shutdown()
+
+
+def test_batch_and_single_ticker_collision_checks(tmp_path):
+    block_events = {}
+    lock = threading.Lock()
+
+    def step_runner(job, cmd, env, manager):
+        with lock:
+            ev = block_events.setdefault(job.id, threading.Event())
+        assert ev.wait(30)
+        return 0, ""
+
+    mgr = JobManager(_cfg(tmp_path / "out", max_parallel=1, max_queued_per_token=4, max_queued=8, rate_limit=10),
+                     runner=step_runner)
+    try:
+        # 1. Active batch blocks a second batch for the same token and blocks single-ticker jobs for its symbols
+        b1 = mgr.start_batch(["TCS", "RELIANCE"], token_id="tok_a")
+        _wait_status(mgr, b1.id, RUNNING, token_id="tok_a")
+        hits_before = len(mgr.limiter._events["tok_a"])
+        with pytest.raises(SecurityError) as exc:
+            mgr.start_batch(["MARUTI"], token_id="tok_a")
+        assert exc.value.code == "job_already_running"
+        with pytest.raises(SecurityError) as exc:
+            mgr.start_draft("tcs.ns", token_id="tok_a")
+        assert exc.value.code == "job_already_running"
+        with pytest.raises(SecurityError) as exc:
+            mgr.start_render("RELIANCE", "{}", token_id="tok_a")
+        assert exc.value.code == "job_already_running"
+        assert len(mgr.limiter._events["tok_a"]) == hits_before  # rejected collisions do not burn rate-limit hits
+
+        # Disjoint ticker for the same token CAN queue while batch runs
+        maruti, note = mgr.start_draft("MARUTI", token_id="tok_a")
+        assert note == "" and maruti.status == QUEUED
+
+        # Another token is completely independent: can start a batch with TCS and single-ticker jobs
+        b2 = mgr.start_batch(["TCS"], token_id="tok_b")
+        assert b2.status == QUEUED
+
+        # 2. Active single-ticker job blocks start_batch containing that ticker for the same token
+        t_single, _ = mgr.start_draft("TATATECH", token_id="tok_c")
+        assert t_single.status == QUEUED
+        with pytest.raises(SecurityError) as exc:
+            mgr.start_batch(["ASIANPAINT", "tatatech.ns"], token_id="tok_c")
+        assert exc.value.code == "job_already_running"
+        # Disjoint batch for tok_c succeeds
+        b_disjoint = mgr.start_batch(["ASIANPAINT"], token_id="tok_c")
+        assert b_disjoint.status == QUEUED
+
+        for jid in (b1.id, maruti.id, b2.id, t_single.id, b_disjoint.id):
+            with lock:
+                block_events.setdefault(jid, threading.Event()).set()
+        for jid in (b1.id, maruti.id, b2.id, t_single.id, b_disjoint.id):
+            assert mgr.wait(jid, 10).status == DONE
+    finally:
+        for ev in list(block_events.values()):
+            ev.set()
+        mgr.shutdown()
 
 
 def test_failed_draft_is_not_reused(gated):

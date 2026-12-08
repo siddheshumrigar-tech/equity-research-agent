@@ -373,9 +373,53 @@ def test_summary_errors(svc, draft):
 
 def test_output_file_list_ignores_other_files(tmp_path):
     (tmp_path / "TCS_summary.json").write_text("{}")
+    (tmp_path / "TCS_analyst_inputs.draft.json").write_text('{"draft": true}')
     (tmp_path / "TCS_notes.txt").write_text("x")
     (tmp_path / "TCSX_summary.json").write_text("{}")
-    assert [f["name"] for f in output_files(tmp_path, "TCS")] == ["TCS_summary.json"]
+    assert [f["name"] for f in output_files(tmp_path, "TCS")] == [
+        "TCS_summary.json",
+        "TCS_analyst_inputs.draft.json",
+    ]
+
+
+def test_draft_with_filings_exposes_analyst_inputs_draft_and_validates_filing_urls(tmp_path):
+    import shutil
+
+    # 1. Invalid filing_urls rejected cleanly by start_draft
+    service = _service(tmp_path / "out_bad")
+    try:
+        for bad in (["file:///etc/passwd.xml"], ["https://evil.example/a.xml"], ["--render"], "not-a-list"):
+            r = service.start_draft("TATATECH", filing_urls=bad)
+            assert not r["ok"] and r["error"]["code"] == "invalid_filing_url"
+    finally:
+        service.jobs.shutdown()
+
+    # 2. Real draft with filings in cache writes <SYM>_analyst_inputs.draft.json and exposes it via summary_and_files
+    cache = tmp_path / "cache"
+    shutil.copytree(FIXTURES, cache)
+    shutil.copytree(ROOT / "tests" / "fixtures" / "filings" / "TATATECH", cache / "TATATECH" / "filings")
+    cfg = ServerConfig(tokens=(TOKEN,), output_dir=tmp_path / "out", cache_dir=cache,
+                       offline=True, rate_limit=100).validate()
+    svc_filings = ToolService(cfg)
+    try:
+        started = svc_filings.start_draft("TATATECH")
+        assert started["ok"] and started["started"]
+        done = svc_filings.jobs.wait(started["job"]["job_id"], 300)
+        assert done.status == "done", done.log_tail
+        res = svc_filings.get_summary_and_files("TATATECH", include_content=["analyst_inputs_draft"])
+        assert res["ok"]
+        files = {f["key"]: f for f in res["files"]}
+        assert "analyst_inputs_draft" in files
+        assert files["analyst_inputs_draft"]["name"] == "TATATECH_analyst_inputs.draft.json"
+        assert files["analyst_inputs_draft"]["download_path"] == "/files/TATATECH/analyst_inputs_draft"
+        assert res["summary"]["files"]["analyst_inputs_draft"] == "TATATECH_analyst_inputs.draft.json"
+        content = res["contents"][0]
+        assert content["ok"] and content["key"] == "analyst_inputs_draft"
+        draft_obj = json.loads(base64.b64decode(content["content_base64"]))
+        assert draft_obj["draft"] is True and draft_obj["symbol"] == "TATATECH"
+        assert len(draft_obj["revenue_build"]["segments"]) == 2
+    finally:
+        svc_filings.jobs.shutdown()
 
 
 def test_running_job_is_not_served(tmp_path):
@@ -472,4 +516,91 @@ def test_two_tokens_on_same_ticker_are_strictly_isolated(tmp_path):
         assert not contents_b["analyst_inputs"]["ok"] and contents_b["analyst_inputs"]["error"]["code"] == "not_found"
         assert base64.b64decode(contents_b["pdf"]["content_base64"]) == f"%PDF-{tok_b}".encode()
     finally:
+        service.jobs.shutdown()
+
+
+def test_real_batch_and_get_batch_coverage_and_isolation(tmp_path):
+    service = _service(tmp_path / "out")
+    try:
+        # Before any batch: get_batch_coverage returns not_found; invalid batch args fail cleanly
+        assert service.get_batch_coverage(token_id="tok_a")["error"]["code"] == "not_found"
+        assert service.start_batch([], token_id="tok_a")["error"]["code"] == "invalid_ticker"
+        assert service.start_batch(["TCS", "../evil"], token_id="tok_a")["error"]["code"] == "invalid_ticker"
+        assert service.start_batch(["TCS"], fresh_hours=-1.0, token_id="tok_a")["error"]["code"] == "invalid_argument"
+
+        # Real offline batch across an industrial fixture + rejected insurer (exits 0: 1 ok, 1 rejected)
+        started = service.start_batch(["tatatech.ns", INSURER, "TATATECH"], token_id="tok_a")
+        assert started["ok"] and started["started"] is True
+        batch_id = started["job"]["job_id"]
+        assert started["job"]["kind"] == "batch" and started["job"]["ticker"] == "_BATCH"
+        assert started["job"]["tickers"] == ["TATATECH", INSURER]
+
+        done = service.jobs.wait(batch_id, 300)
+        assert (done.status, done.exit_code, done.report_stage) == ("done", 0, "draft"), done.log_tail
+
+        # Single-ticker resolvers reject a batch job_id with job_ticker_mismatch
+        assert service.get_research_pack(job_id=batch_id, token_id="tok_a")["error"]["code"] == "job_ticker_mismatch"
+        assert service.get_summary_and_files(job_id=batch_id, token_id="tok_a")["error"]["code"] == "job_ticker_mismatch"
+        assert service.get_research_pack("TATATECH", token_id="tok_a")["ok"]
+
+        # get_batch_coverage returns coverage.json, all 3 batch files, and base64 contents on request
+        cov_res = service.get_batch_coverage(
+            include_content=["coverage_json", "coverage_excel", "coverage_pdf", "nope", "../secret"],
+            token_id="tok_a",
+        )
+        assert cov_res["ok"] and cov_res["job"]["job_id"] == batch_id
+        cov = cov_res["coverage"]
+        assert cov["complete"] is True and cov["exit_code"] == 0
+        assert cov["counts"]["ok"] == 1 and cov["counts"]["rejected"] == 1 and cov["counts"]["failed"] == 0
+        assert cov["ranking"] == ["TATATECH"]
+        files = {f["key"]: f for f in cov_res["files"]}
+        assert set(files) == {"coverage_json", "coverage_excel", "coverage_pdf"}
+        for key, f in files.items():
+            assert f["download_path"] == f"/files/_batch/{key}"
+        c_json, c_xlsx, c_pdf, c_nope, c_esc = cov_res["contents"]
+        assert c_json["ok"] and json.loads(base64.b64decode(c_json["content_base64"])) == cov
+        assert c_xlsx["ok"] and base64.b64decode(c_xlsx["content_base64"]).startswith(b"PK")
+        assert c_pdf["ok"] and base64.b64decode(c_pdf["content_base64"]).startswith(b"%PDF")
+        assert not c_nope["ok"] and c_nope["error"]["code"] == "not_found"
+        assert not c_esc["ok"] and c_esc["error"]["code"] == "not_found"
+
+        # Inline size cap enforced on get_batch_coverage
+        old_cap = service.cfg.max_file_bytes
+        service.cfg.max_file_bytes = 200
+        try:
+            too_big = service.get_batch_coverage(include_content=["coverage_pdf"], token_id="tok_a")["contents"][0]
+        finally:
+            service.cfg.max_file_bytes = old_cap
+        assert not too_big["ok"] and too_big["error"]["code"] == "file_too_large"
+
+        # Cross-token isolation: tok_b cannot read tok_a's batch job or batch coverage
+        assert service.job_status(batch_id, token_id="tok_b")["error"]["code"] == "job_not_found"
+        assert service.get_batch_coverage(token_id="tok_b")["error"]["code"] == "not_found"
+    finally:
+        service.jobs.shutdown()
+
+
+def test_get_batch_coverage_refuses_while_batch_is_running(tmp_path):
+    import threading
+    from equity_agent.server.jobs import JobManager
+
+    release = threading.Event()
+
+    def runner(job, cmd, env, manager):
+        release.wait(30)
+        return 0, ""
+
+    cfg = ServerConfig(tokens=(TOKEN,), output_dir=tmp_path / "out", cache_dir=FIXTURES, offline=True).validate()
+    service = ToolService(cfg, JobManager(cfg, runner=runner))
+    try:
+        started = service.start_batch(["TCS", "RELIANCE"], token_id="tok_a")
+        assert started["ok"]
+        not_done = service.get_batch_coverage(token_id="tok_a")
+        assert not not_done["ok"] and not_done["error"]["code"] == "job_not_finished"
+        dup = service.start_batch(["MARUTI"], token_id="tok_a")
+        assert not dup["ok"] and dup["error"]["code"] == "job_already_running"
+        collide = service.start_draft("TCS", token_id="tok_a")
+        assert not collide["ok"] and collide["error"]["code"] == "job_already_running"
+    finally:
+        release.set()
         service.jobs.shutdown()

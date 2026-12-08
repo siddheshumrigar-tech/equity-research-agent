@@ -1,6 +1,7 @@
 """Input and access rules of the tool server. Standard library only.
 
 * ``normalise_ticker``  the strict symbol pattern (a ticker becomes part of a file name, a URL and a command line)
+* ``check_filing_urls`` ``https://`` ``.xml`` results-filing URLs on the allow-listed exchange hosts
 * ``confine``           resolve a path and refuse anything outside its base directory
 * ``TokenSet``          bearer tokens, compared in constant time
 * ``RateLimiter``       sliding-window limit on job starts, per token
@@ -15,8 +16,11 @@ import re
 import threading
 import time
 from collections import deque
-from pathlib import Path
-from typing import Callable, Deque, Dict, Iterable, Optional, Tuple
+from pathlib import Path, PurePosixPath
+from typing import Callable, Deque, Dict, Iterable, List, Optional, Tuple
+from urllib.parse import urlsplit
+
+from ..filings import ALLOWED_HOSTS
 
 
 class SecurityError(Exception):
@@ -53,6 +57,89 @@ def normalise_ticker(ticker) -> str:
                             "ticker must be an NSE symbol: 1-20 characters from A-Z, 0-9, & - _ . starting with a "
                             "letter or digit (for example TATATECH, M&M, BAJAJ-AUTO).")
     return sym
+
+
+check_ticker = normalise_ticker
+MAX_BATCH_TICKERS = 50
+
+
+def check_batch_tickers(tickers) -> List[str]:
+    """Validate ``tickers`` for ``start_batch``: 1-50 NSE symbols, validated and deduplicated preserving order."""
+    if isinstance(tickers, (str, bytes)) or not isinstance(tickers, (list, tuple)):
+        raise SecurityError("invalid_ticker",
+                            f"tickers must be a non-empty list of 1 to {MAX_BATCH_TICKERS} NSE symbols.")
+    if not 1 <= len(tickers) <= MAX_BATCH_TICKERS:
+        raise SecurityError("invalid_ticker",
+                            f"tickers must contain 1 to {MAX_BATCH_TICKERS} symbols (got {len(tickers)}).")
+    seen = set()
+    out: List[str] = []
+    for raw in tickers:
+        sym = check_ticker(raw)
+        if sym not in seen:
+            seen.add(sym)
+            out.append(sym)
+    return out
+
+
+def check_fresh_hours(fresh_hours) -> float:
+    """Validate ``fresh_hours`` for ``start_batch``: finite non-negative number."""
+    if isinstance(fresh_hours, bool) or not isinstance(fresh_hours, (int, float)):
+        raise SecurityError("invalid_argument", "fresh_hours must be a non-negative number.")
+    val = float(fresh_hours)
+    if not math.isfinite(val) or val < 0.0:
+        raise SecurityError("invalid_argument", "fresh_hours must be 0 or more.")
+    return val
+
+MAX_FILING_URLS = 10
+MAX_FILING_URL_LENGTH = 2048
+
+
+def check_filing_urls(filing_urls) -> List[str]:
+    """Validate optional ``filing_urls`` for ``start_draft``: at most 10 ``https://`` ``.xml`` URLs on
+    ``filings.ALLOWED_HOSTS`` (no local paths, arbitrary hosts, credentials, non-default ports, queries or flags)."""
+    if filing_urls is None:
+        return []
+    if isinstance(filing_urls, (str, bytes)) or not isinstance(filing_urls, (list, tuple)):
+        raise SecurityError("invalid_filing_url",
+                            "filing_urls must be a list of https:// .xml URLs on the exchange archive hosts.")
+    if len(filing_urls) > MAX_FILING_URLS:
+        raise SecurityError("invalid_filing_url",
+                            f"filing_urls accepts at most {MAX_FILING_URLS} URLs (got {len(filing_urls)}).")
+    seen = set()
+    out: List[str] = []
+    for raw in filing_urls:
+        if not isinstance(raw, str) or any(ch in raw for ch in ("\r", "\n", "\x00")):
+            raise SecurityError("invalid_filing_url", "Each filing URL must be a single-line https:// .xml URL.")
+        url = raw.strip()
+        if not url or len(url) > MAX_FILING_URL_LENGTH or url.startswith("-") or not url.startswith("https://"):
+            raise SecurityError("invalid_filing_url",
+                                f"Filing URL must start with https:// on {', '.join(ALLOWED_HOSTS)}.")
+        if any(ord(ch) <= 0x20 or ord(ch) == 0x7F for ch in url):
+            raise SecurityError("invalid_filing_url", "Filing URL must not contain whitespace or control characters.")
+        parsed = urlsplit(url)
+        if parsed.scheme != "https" or parsed.username is not None or parsed.password is not None:
+            raise SecurityError("invalid_filing_url",
+                                f"Filing URL must use https:// on {', '.join(ALLOWED_HOSTS)}.")
+        try:
+            port = parsed.port
+        except ValueError as exc:
+            raise SecurityError("invalid_filing_url", "Filing URL has an invalid port.") from exc
+        if port is not None or parsed.hostname not in ALLOWED_HOSTS or "@" in parsed.netloc:
+            raise SecurityError("invalid_filing_url",
+                                f"Filing URL host must be one of: {', '.join(ALLOWED_HOSTS)}.")
+        if parsed.query or parsed.fragment or not parsed.path.startswith("/"):
+            raise SecurityError("invalid_filing_url",
+                                "Filing URL must point directly to an .xml file without query or fragment.")
+        segments = parsed.path.split("/")
+        if ".." in segments or "." in segments:
+            raise SecurityError("invalid_filing_url", "Filing URL path must not contain '.' or '..'.")
+        filename = PurePosixPath(parsed.path).name
+        if not filename.lower().endswith(".xml") or len(filename) <= 4:
+            raise SecurityError("invalid_filing_url", "Filing URL must end in .xml.")
+        if url not in seen:
+            seen.add(url)
+            out.append(url)
+    return out
 
 
 # --------------------------------------------------------------------------- #
