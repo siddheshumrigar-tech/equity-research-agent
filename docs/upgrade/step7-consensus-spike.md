@@ -91,3 +91,20 @@ Observations on the four sector names:
   keeps all five comparison rows (`target`, `revenue_cr_fy1`, `eps_fy1`, `revenue_cr_fy2`, `eps_fy2`) with
   `recommendation: None`.
 
+## Addendum: live Scenarios sheet (closes Step 7)
+
+The last open Step 7 item ("done except a live Scenarios sheet") is closed: the industrial `Scenarios` sheet no
+longer stores grey bull / base / bear numbers. `Scenarios!B5:D16` are formulas over a self-contained calculation
+block per scenario below the reverse-DCF grid (`equity_agent/excel/scenarios.py`): per-year drivers read from the
+Drivers scenario columns (C / D / E) with the same path, glide, analyst-override and Revenue Build rules as Drivers;
+the 5-year forecast of `model_engine.run_forecast` (opening balances from the statement sheets); the 3-stage stub
+DCF with fade, RONIC and roll-forward; NTM P/E and peer EV/EBITDA; the positive-leg blend on the Valuation Summary
+weights, or the linked SOTP (segment NTM EBITDA x scenario multiple x stake + eliminations + net cash). The metals
+template replicates the Revenue Build price deck at +/- `price_deck_stress` per scenario, so its bull and bear move
+the deck, not a growth offset. One recalculation evaluates all three scenarios.
+
+Verified (recalculated with the `formulas` engine, `EQUITY_AGENT_REQUIRE_RECALC=1`): B5:D16 match
+`valuation.scenarios` to Rs 0.01 (rates 1e-9) for TATATECH, TCS, RELIANCE, ASIANPAINT, the TATATECH final report
+(linked SOTP) and the four real sector fixtures (SUNPHARMA, ULTRACEMCO, BEL, NATIONALUM); raising the equity risk
+premium on Drivers and recalculating without a rebuild moves all three columns while the live check stays 0.00 (OK).
+The probabilities are now input cells; the reverse-DCF grid remains a snapshot at build.

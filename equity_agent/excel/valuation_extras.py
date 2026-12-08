@@ -59,7 +59,7 @@ def write_valuation_extras(wb, ctx: Ctx):
     if v.scenarios:
         sc = ctx.rows[S_SCEN]["target"]
         bars.append(("Bear - bull scenarios", f"={q(S_SCEN)}!$D${sc}", f"={q(S_SCEN)}!$B${sc}", None,
-                     "Scenarios sheet (snapshot at build)"))
+                     "Scenarios sheet (live bear / base / bull)"))
     f0 = r + 1
     for j, (label, lo, hi, lab, note) in enumerate(bars):
         rr = f0 + j

@@ -470,3 +470,33 @@ def test_excel_recalculation_parity_across_sheets_and_scenarios(tpl, scenario, s
     assert set(statuses.values()) == {"OK"}, statuses
     assert master == "OK"
     assert vals[(S_DASH.upper(), "W7")] == "OK"
+
+
+# --------------------------------------------------------------------------- live Scenarios sheet
+@pytest.mark.parametrize("tpl", list(REAL_SECTORS))
+def test_scenarios_sheet_live_formulas_match_python_scenarios(tpl, suite):
+    """Scenarios!B5:D16 are live formulas (each scenario's own forecast, DCF and multiples; metals: its own price
+    deck through the Revenue Build replica) and recalculate to the Python bull / base / bear values."""
+    from equity_agent.excel.base import S_SCEN
+    from equity_agent.excel.scenarios import SCEN_ROWS
+
+    res = suite.run_with_inputs(tpl)
+    vals = suite.recalc_vals(tpl, "base")
+    ws = openpyxl.load_workbook(suite.xlsx_path(tpl))[S_SCEN]
+    rates = {"sales_growth", "ebitda_margin", "capex_pct", "ronic", "wacc", "terminal_growth", "expected_total_return"}
+    for i, key in enumerate(SCEN_ROWS[:-1]):
+        for col, s in zip("BCD", ("bull", "base", "bear")):
+            f = ws[f"{col}{5 + i}"].value
+            assert isinstance(f, str) and f.startswith("="), (tpl, key, s, f)
+            exp = getattr(res.valuation.scenarios[s], key)
+            got = vals[(S_SCEN.upper(), f"{col}{5 + i}")]
+            if exp is None:
+                assert got == "n/a", (tpl, key, s, got)
+            else:
+                assert got == pytest.approx(exp, abs=1e-9 if key in rates else 0.01), (tpl, key, s)
+    rt = 5 + SCEN_ROWS.index("target")
+    assert [vals[(S_SCEN.upper(), f"{c}{rt}")] for c in "BCD"] == pytest.approx(
+        [res.valuation.scenarios[s].target for s in ("bull", "base", "bear")], abs=0.01)
+    check = next(r for r in range(1, ws.max_row + 1)
+                 if ws.cell(r, 1).value == "Check: live value - stored value of the live scenario (must be 0)")
+    assert vals[(S_SCEN.upper(), f"C{check}")] == pytest.approx(0, abs=0.01)

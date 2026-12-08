@@ -42,9 +42,18 @@ Apply these whenever you edit the engine.
   or sourced `multiple_bull` / `multiple_bear`); with a SOTP target the target grid is multiple x EBITDA.
 * Scenarios stress growth, margin, capex, WACC, terminal growth and multiples. Bear must stay below base, base below
   bull.
+* The Scenarios sheet is live (industrial workbook): `Scenarios!B5:D16` (bull / base / bear) are formulas over one
+  calculation block per scenario below the reverse-DCF grid (`excel/scenarios.py`): per-year drivers from the
+  Drivers scenario columns (base C, bull D, bear E; paths, glides, analyst and Revenue Build overrides as on
+  Drivers), the forecast as `model_engine.run_forecast`, the 3-stage DCF, NTM P/E and EV/EBITDA, the positive-leg
+  blend or the linked SOTP. A price-deck template (metals) replicates the Revenue Build at the scenario's stress.
+  Only Drivers, Revenue Build, statement and valuation input cells are read (never column F or C4), so an edited
+  input moves all three columns; the check row compares column E (model sheets) with the active scenario's block.
+  Use only functions LibreOffice and the `formulas` package both evaluate (no `IFERROR(..., 0)`, XLOOKUP or
+  `_xlfn.`). Probabilities (B17:D17) are inputs. The reverse-DCF grid stays a snapshot.
 
 * Monte Carlo (`equity_agent/monte_carlo.py`) and consensus (`equity_agent/consensus.py`) are context only: they never
-  change the forecast, the target or the rating. The Monte Carlo sheet is a stored snapshot (as the Scenarios columns).
+  change the forecast, the target or the rating. The Monte Carlo sheet is a stored snapshot (as the reverse-DCF grid).
 
 ## Lenders (banks and NBFCs): `equity_agent/bank/`, formulas in `docs/upgrade/bank-model.md`
 

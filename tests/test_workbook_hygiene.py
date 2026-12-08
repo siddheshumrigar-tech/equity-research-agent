@@ -316,3 +316,20 @@ def test_cached_values_written(res_tata, tmp_path):
 def test_cached_values_off_by_default_in_tests(built_tata):
     vals = openpyxl.load_workbook(built_tata.xlsx_path, data_only=True)
     assert vals["Drivers"]["D4"].value is None  # conftest disables caching (speed); the CLI default is on
+
+
+def test_scenarios_sheet_is_live(wb):
+    """Bull / base / bear (Scenarios B5:D16) are live formulas, not grey snapshot numbers; the probabilities are the
+    one input style; the scenario blocks use no IFERROR, XLOOKUP or _xlfn functions."""
+    ws = wb[xw.S_SCEN]
+    for r in range(5, 5 + len(xw.SCEN_ROWS) - 1):
+        for col in "BCD":
+            c = ws[f"{col}{r}"]
+            assert isinstance(c.value, str) and c.value.startswith("="), (c.coordinate, c.value)
+            assert (c.font.color.rgb or "")[-6:] != xw.GREY, c.coordinate
+    rp = 5 + xw.SCEN_ROWS.index("probability")
+    for col in "BCD":
+        assert _is_input(ws[f"{col}{rp}"]) and not ws[f"{col}{rp}"].protection.locked
+    bad = [c.coordinate for row in ws.iter_rows() for c in row if isinstance(c.value, str) and c.value.startswith("=")
+           and any(f in c.value.upper() for f in ("IFERROR(", "XLOOKUP(", "_XLFN."))]
+    assert not bad, bad[:5]
