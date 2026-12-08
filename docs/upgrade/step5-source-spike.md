@@ -159,10 +159,21 @@ one segment and the KPIs their templates need (units, volume growth) are not in 
 The CCIL figure (7.30%) and the config's Trading Economics figure are the same series to within a few basis
 points on a given day (Trading Economics showed 7.35% intraday on 4 December; CCIL's row is the previous close).
 
-**Recommendation.** CCIL first, RBI second, never a guess. Built in `equity_agent/market_refresh.py`. A dry run
-and a write were tested live against a copy of the config (7.22% of 11 Nov to 7.30% of 3 Dec; risk-free rate
-5.35% to 5.43%); the repository config was not touched. Damodaran's table is not fetched: the refresh prints a
-reminder when the table named in the config is more than 200 days old.
+**Recommendation.** CCIL first, RBI second, never a guess. Built in `equity_agent/market_refresh.py` and wired
+into the CLI behind `--refresh-market` (also runnable standalone via `scripts/refresh_market_inputs.py`) and the
+low-severity model flag `DAMODARAN_STALE` (> 200 days or missing table date). A dry run and a write were tested
+live against a copy of the config on 4 December 2026 (7.22% of 11 Nov to 7.30% of 3 Dec; risk-free rate 5.35% to
+5.43%); the repository config was not touched.
+
+**Re-verified live on 8 December 2026** (`scripts/refresh_market_inputs.py`, dry run):
+* **CCIL** (`tenorwise-indicative-yields`): HTTP 200. Benchmark row `07-12-2026 / 9Y-10Y / 6.94% GS 2036` gave
+  `gsec_10y_yield = 0.0729` (7.29%, vs 0.0722 on 11 Nov 2026) and `risk_free_rate = 0.0542` (5.42% = 7.29% -
+  1.87% India default spread). `damodaran_note` flagged the `Jan 2026` country risk table at 341 days old.
+  Nothing was written to `config/market.json`.
+* **RBI Weekly Statistical Supplement** (`BS_NSDPDisplay.aspx?param=4`): HTTP 200, parsed cleanly (`7.32%` for
+  week ended `2026-11-27`, `10-Year G-Sec Par Yield (FBIL)`). Note that because the Friday WSS reports the prior
+  week's Friday, the quote was 11 days old on Tuesday 8 December (1 day past `MAX_AGE_DAYS = 10` when CCIL is
+  bypassed; CCIL's daily series is 1 day old and serves as primary).
 
 ## f. Promoter pledge
 
@@ -213,3 +224,23 @@ not wired in: the filing store accepts results filings only and the draft does n
   `scripts/refresh_market_inputs.py`, `scripts/trim_filing_sample.py`; `tests/fixtures/filings/` (15 trimmed real
   results filings and two shareholding patterns), `tests/fixtures/market/` (two trimmed pages).
 * No new dependency.
+
+## Non-lender financials verification
+
+Live check on 8 December 2026 via `ScreenerClient` and `pipeline.analyse(...)` (into a temporary cache, removed
+after the check) for four NSE-listed non-lender financial companies across exchanges, asset management and
+stockbroking (resolving the Step 1 open question in `ROADMAP.md`):
+
+| Symbol | Company | Screener `sector_path` (both views) | Statement layout | `unsupported_financial` | `analyse(...)` result |
+|---|---|---|---|---|---|
+| `BSE` | BSE Ltd | `Capital Markets` / `Exchange and Data Platform` | Standard industrial (`Sales`, `Operating Profit`, `Fixed Assets`; `is_bank_layout = False`) | `None` | Exit 0 (industrial model, consolidated; price Rs 4,056.90, target Rs 3,741.25, SELL) |
+| `MCX` | Multi Commodity Exchange of India Ltd | `Capital Markets` / `Exchange and Data Platform` | Standard industrial (`is_bank_layout = False`) | `None` | Exit 0 (industrial model, consolidated; price Rs 4,118.50, target Rs 6,061.80, BUY) |
+| `HDFCAMC` | HDFC Asset Management Company Ltd | `Capital Markets` / `Asset Management Company` | Standard industrial (`is_bank_layout = False`) | `None` | Exit 0 (industrial model, consolidated; price Rs 2,640.80, target Rs 1,720.21, SELL) |
+| `ANGELONE` | Angel One Ltd | `Capital Markets` / `Stockbroking & Allied` | Standard industrial (`is_bank_layout = False`) | `None` | Exit 0 (industrial model, consolidated; price Rs 387.00, target Rs 325.90, SELL) |
+
+All three sub-industries (`Exchange and Data Platform`, `Asset Management Company`, `Stockbroking & Allied`) sit
+under Screener's `Capital Markets` sector, report in the standard operating/industrial statement layout rather
+than the bank layout, and run end to end through the industrial 3-statement + DCF/multiples engine with exit code
+0. If Screener ever switched any of these `Capital Markets` paths to the bank statement layout,
+`bank.data.kind_from_path` rejects them cleanly with `BankNotSupported` (exit 3) instead of applying bank or NBFC
+weights.
