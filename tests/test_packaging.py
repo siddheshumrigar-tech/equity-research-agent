@@ -146,3 +146,27 @@ def test_market_config_is_found():
 
     assert config.CONFIG_PATH == ROOT / "config" / "market.json"
     assert '"share/equity-agent/config" = ["config/market.json"]' in PYPROJECT  # the wheel carries it
+
+
+def test_dockerfile_runs_as_non_root_and_dockerignore_excludes_workspaces():
+    dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    lines = [ln.strip() for ln in dockerfile.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+    assert "ENV HOME=/home/app" in lines
+    assert "USER app" in lines
+    user_idx = lines.index("USER app")
+    expose_idx = next(i for i, ln in enumerate(lines) if ln.startswith("EXPOSE "))
+    entry_idx = next(i for i, ln in enumerate(lines) if ln.startswith("ENTRYPOINT "))
+    assert user_idx < expose_idx < entry_idx
+    assert "useradd -r -m -d /home/app -s /usr/sbin/nologin app" in dockerfile
+    assert "/app/output" in dockerfile and "/app/cache" in dockerfile
+
+    dockerignore = {ln.strip() for ln in (ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()
+                    if ln.strip() and not ln.strip().startswith("#")}
+    required = {
+        ".git", ".github", ".worktrees", ".worktrees/", "wt/", ".agents", ".agents/",
+        ".venv", "venv", "memory/", "credentials.json",
+        "output", "output/", "**/output", "**/output/",
+        "cache", "cache/", "**/cache", "**/cache/",
+        "__pycache__/", "*.pyc", ".pytest_cache/",
+    }
+    assert required <= dockerignore

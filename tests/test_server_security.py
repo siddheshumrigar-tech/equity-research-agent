@@ -9,7 +9,8 @@ import pytest
 from equity_agent.server.config import ConfigError, ServerConfig
 from equity_agent.server.http import SCOPE_KEY, BearerAuth
 from equity_agent.server.security import (RateLimiter, SecurityError, TokenSet, check_size, confine,
-                                          normalise_ticker, parse_tokens, token_id)
+                                          normalise_ticker, normalise_token_id, parse_tokens, token_id,
+                                          token_workspace)
 
 TOKEN = "test-token-0123456789abcdef"
 OTHER = "other-token-0123456789abcdef"
@@ -113,10 +114,30 @@ def test_token_comparison_is_constant_time(monkeypatch):
 def test_token_set_rules():
     with pytest.raises(ValueError):
         TokenSet([])
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="at least 16"):
         TokenSet(["short"])
+    for low_entropy in ("a" * 24, "ab" * 12, "1234567" * 3):
+        with pytest.raises(ValueError, match="distinct|entropy|variety"):
+            TokenSet([low_entropy])
+    assert len(TokenSet(["01234567" * 2])) == 1  # 8 distinct chars and >= 16 length
     assert parse_tokens(f" {TOKEN} , {OTHER},, ") == (TOKEN, OTHER)
     assert parse_tokens(None) == ()
+
+
+def test_token_workspace_confines_and_normalises(tmp_path):
+    base = tmp_path / "out"
+    base.mkdir()
+    tid = token_id(TOKEN)
+    assert tid.startswith("tok-") and len(tid) == 16
+    assert normalise_token_id(None) == "default"
+    assert normalise_token_id("") == "default"
+    assert normalise_token_id(tid) == tid
+    assert token_workspace(base, tid) == base.resolve() / tid
+    assert token_workspace(base, None) == base.resolve() / "default"
+    for bad in ("../evil", "a/b", "a\\b", ".jobs", ".hidden", "..", "history", "a\x00b", 123):
+        with pytest.raises(SecurityError) as exc:
+            token_workspace(base, bad)
+        assert exc.value.code == "path_not_allowed"
 
 
 def test_size_cap():
@@ -138,7 +159,7 @@ def test_rate_limit_sliding_window_per_key():
     rl.hit("a")
     with pytest.raises(SecurityError) as exc:
         rl.hit("a")
-    assert exc.value.code == "rate_limited"
+    assert exc.value.code == "rate_limited" and exc.value.extra["retry_after"] == 60
     assert rl.retry_after("a") == pytest.approx(60)
     rl.hit("b")  # another token has its own allowance
     now[0] += 59
@@ -162,6 +183,8 @@ def test_refuses_to_start_without_token(tmp_path):
         _cfg(tmp_path, tokens=()).validate()
     with pytest.raises(ConfigError, match="at least 16"):
         _cfg(tmp_path, tokens=("short",)).validate()
+    with pytest.raises(ConfigError, match="distinct|entropy|variety"):
+        _cfg(tmp_path, tokens=("a" * 24,)).validate()
     with pytest.raises(ConfigError):
         ServerConfig.from_env({"EQUITY_AGENT_OUTPUT_DIR": str(tmp_path)}).validate()
 
@@ -198,6 +221,31 @@ def test_config_from_env_and_flags(tmp_path):
     assert (cfg.port, cfg.offline, cfg.rate_limit, cfg.behind_tls_proxy) == (9001, True, 3, True)
     assert cfg.tokens == (TOKEN, OTHER) and cfg.allowed_hosts == ("a.example", "b.example")
     assert cfg.output_dir == (tmp_path / "o").resolve() and cfg.output_dir.is_dir() and cfg.cache_dir.is_dir()
+    assert cfg.max_file_bytes == 1_048_576 and cfg.proxy_ips == "127.0.0.1"
+    assert cfg.max_request_bytes == 2 * cfg.max_input_bytes + 65536
+    assert (cfg.max_validates_per_hour, cfg.max_queued_per_token, cfg.max_queued) == (120, 5, 10)
+    cfg_proxy = ServerConfig.from_env({**env, "EQUITY_AGENT_SERVER_PROXY_IPS": "10.0.0.1, 172.17.0.0/16"}).validate()
+    assert cfg_proxy.proxy_ips == "10.0.0.1, 172.17.0.0/16"
+    assert ServerConfig.from_env(env, proxy_ips="192.168.1.1").proxy_ips == "192.168.1.1"
+    with pytest.raises(ConfigError, match="proxy_ips"):
+        _cfg(tmp_path, proxy_ips="   ").validate()
+    cfg_limits = ServerConfig.from_env({
+        **env,
+        "EQUITY_AGENT_SERVER_MAX_VALIDATES_PER_HOUR": "45",
+        "EQUITY_AGENT_SERVER_MAX_QUEUED_PER_TOKEN": "2",
+        "EQUITY_AGENT_SERVER_MAX_QUEUED": "4",
+    }).validate()
+    assert (cfg_limits.max_validates_per_hour, cfg_limits.max_queued_per_token, cfg_limits.max_queued) == (45, 2, 4)
+    for bad_kw in ({"max_validates_per_hour": 0}, {"max_queued_per_token": 0}, {"max_queued": 0}):
+        with pytest.raises(ConfigError):
+            _cfg(tmp_path, **bad_kw).validate()
+    cfg_in = ServerConfig.from_env({**env, "EQUITY_AGENT_SERVER_MAX_INPUT_BYTES": "1000"}).validate()
+    assert cfg_in.max_request_bytes == 2 * 1000 + 65536
+    cfg_req = ServerConfig.from_env({**env, "EQUITY_AGENT_SERVER_MAX_REQUEST_BYTES": "4096"}).validate()
+    assert cfg_req.max_request_bytes == 4096
+    assert ServerConfig.from_env(env, max_request_bytes=8192).max_request_bytes == 8192
+    with pytest.raises(ConfigError):
+        _cfg(tmp_path, max_request_bytes=0).validate()
     assert ServerConfig.from_env(env, port=9002).port == 9002  # a flag wins over the environment
     with pytest.raises(ConfigError):
         ServerConfig.from_env({**env, "EQUITY_AGENT_SERVER_PORT": "abc"})
@@ -233,12 +281,16 @@ def _request(app, path, token=None, method="GET", scheme="Bearer"):
 @pytest.fixture()
 def out(tmp_path):
     d = tmp_path / "out"
-    (d / "history").mkdir(parents=True)
-    (d / "TCS_summary.json").write_text('{"status": "ok"}')
-    (d / "TCS_Equity_Research_Report.pdf").write_bytes(b"%PDF-" + b"x" * 200_000)
-    (d / "TCS_private_notes.txt").write_text("not an output file")
-    (d / ".jobs").mkdir()
-    (d / ".jobs" / "abc.json").write_text("{}")
+    ws = d / token_id(TOKEN)
+    (ws / "history").mkdir(parents=True)
+    (ws / "TCS_summary.json").write_text('{"status": "ok"}')
+    (ws / "TCS_Equity_Research_Report.pdf").write_bytes(b"%PDF-" + b"x" * 200_000)
+    (ws / "TCS_private_notes.txt").write_text("not an output file")
+    (ws / ".jobs").mkdir()
+    (ws / ".jobs" / "abc.json").write_text("{}")
+    other_ws = d / token_id(OTHER)
+    other_ws.mkdir(parents=True)
+    (other_ws / "TCS_summary.json").write_text('{"status": "other_secret"}')
     (tmp_path / "secret.txt").write_text("secret")
     return d
 
@@ -261,20 +313,124 @@ def test_health_route_needs_no_token_and_says_nothing(out):
     assert status == 200 and json.loads(body) == {"status": "ok"} and seen == {}
 
 
-def test_download_route_serves_only_output_files(out):
-    app = lambda inner: BearerAuth(inner, TokenSet([TOKEN]), output_dir=out)  # noqa: E731
+def test_download_route_serves_only_output_files(out, monkeypatch):
+    import equity_agent.server.http as http_mod
+
+    to_thread_calls = []
+    real_to_thread = http_mod.asyncio.to_thread
+
+    async def tracked_to_thread(func, /, *args, **kwargs):
+        to_thread_calls.append(getattr(func, "__name__", str(func)))
+        return await real_to_thread(func, *args, **kwargs)
+
+    monkeypatch.setattr(http_mod.asyncio, "to_thread", tracked_to_thread)
+    ws = out / token_id(TOKEN)
+    app = lambda inner: BearerAuth(inner, TokenSet([TOKEN, OTHER]), output_dir=out)  # noqa: E731
     status, headers, body, _ = _request(app, "/files/TCS/pdf", TOKEN)
-    assert status == 200 and body == (out / "TCS_Equity_Research_Report.pdf").read_bytes()
+    assert status == 200 and body == (ws / "TCS_Equity_Research_Report.pdf").read_bytes()
     assert headers[b"content-type"] == b"application/pdf" and headers[b"content-length"] == str(len(body)).encode()
+    assert headers[b"cache-control"] == b"no-store"
+    assert headers[b"content-disposition"] == b'attachment; filename="TCS_Equity_Research_Report.pdf"'
+    assert headers[b"x-content-type-options"] == b"nosniff"
+    assert {"_resolve_download", "open", "read", "close"} <= set(to_thread_calls)
+    assert to_thread_calls.count("read") >= 4  # 200 KB+ streamed in 64 KiB worker-thread chunks
     status, _, body, _ = _request(app, "/files/tcs/TCS_summary.json", TOKEN)  # by file name; ticker is normalised
     assert status == 200 and json.loads(body) == {"status": "ok"}
+    # OTHER cannot download TOKEN's PDF, and gets only OTHER's own TCS_summary.json
+    status, _, body, _ = _request(app, "/files/TCS/pdf", OTHER)
+    assert status == 404 and b"%PDF" not in body
+    status, _, body, _ = _request(app, "/files/TCS/summary", OTHER)
+    assert status == 200 and json.loads(body) == {"status": "other_secret"}
     status, headers, body, _ = _request(app, "/files/TCS/pdf", TOKEN, method="HEAD")
     assert status == 200 and body == b"" and int(headers[b"content-length"]) > 200_000
     for path in ("/files/TCS/TCS_private_notes.txt", "/files/TCS/../secret.txt", "/files/TCS/..%2Fsecret.txt",
                  "/files/TCS/.jobs/abc.json", "/files/TCS/excel", "/files/TCS/", "/files/TCS", "/files/TCS/pdf/x",
-                 "/files/../TCS/pdf", "/files/..%2F/pdf", "/files/TCS//etc/passwd", "/files/NOPE/pdf"):
+                 "/files/../TCS/pdf", "/files/..%2F/pdf", "/files/TCS//etc/passwd", "/files/NOPE/pdf",
+                 f"/files/../{token_id(OTHER)}/TCS_summary.json"):
         status, _, body, _ = _request(app, path, TOKEN)
         assert status in (400, 404), path
-        assert b"secret" not in body and b"not an output file" not in body
+        assert b"secret" not in body and b"not an output file" not in body and b"other_secret" not in body
     assert _request(app, "/files/TCS/pdf", TOKEN, method="POST")[0] == 405
     assert _request(app, "/files/TCS/pdf")[0] == 401
+
+
+def test_request_body_limit_checks_content_length_and_streaming_chunks(out):
+    def run_asgi(headers, chunks, max_request_bytes=100, catch_in_inner=False):
+        seen = {"entered": False, "reads": 0, "parsed": False}
+        idx = [0]
+
+        async def inner(scope, receive, send):
+            seen["entered"] = True
+            buf = bytearray()
+            try:
+                while True:
+                    msg = await receive()
+                    buf.extend(msg.get("body") or b"")
+                    if not msg.get("more_body", False):
+                        break
+            except Exception:
+                if catch_in_inner:
+                    # Simulate Starlette's ServerErrorMiddleware attempting to emit a 500 before re-raising
+                    await send({"type": "http.response.start", "status": 500, "headers": []})
+                    await send({"type": "http.response.body", "body": b"Internal Server Error"})
+                raise
+            seen["parsed"] = True
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            await send({"type": "http.response.body", "body": bytes(buf)})
+
+        async def receive():
+            seen["reads"] += 1
+            if idx[0] >= len(chunks):
+                return {"type": "http.request", "body": b"", "more_body": False}
+            body, more = chunks[idx[0]]
+            idx[0] += 1
+            return {"type": "http.request", "body": body, "more_body": more}
+
+        sent = []
+
+        async def send(msg):
+            sent.append(msg)
+
+        auth = [(b"authorization", f"Bearer {TOKEN}".encode())] + list(headers)
+        scope = {"type": "http", "method": "POST", "path": "/mcp", "headers": auth}
+        app = BearerAuth(inner, TokenSet([TOKEN]), output_dir=out, max_request_bytes=max_request_bytes)
+        asyncio.run(app(scope, receive, send))
+        starts = [m for m in sent if m["type"] == "http.response.start"]
+        assert len(starts) == 1  # never double http.response.start
+        body = b"".join(m.get("body", b"") for m in sent if m["type"] == "http.response.body")
+        return starts[0]["status"], body, seen
+
+    # 1. Malformed Content-Length -> 400 before invoking downstream app
+    for bad_hdrs in (
+        [(b"content-length", b"abc")],
+        [(b"content-length", b"-5")],
+        [(b"content-length", b"1_000")],
+        [(b"content-length", b"10, 20")],
+        [(b"content-length", b"10"), (b"content-length", b"20")],
+    ):
+        status, body, seen = run_asgi(bad_hdrs, [(b"{}", False)])
+        assert status == 400 and not seen["entered"] and seen["reads"] == 0
+        assert json.loads(body)["ok"] is False
+
+    # 2. Oversized Content-Length -> 413 immediately without invoking downstream app or reading body
+    status, body, seen = run_asgi([(b"content-length", b"101")], [(b"x" * 101, False)], max_request_bytes=100)
+    assert status == 413 and not seen["entered"] and seen["reads"] == 0
+    payload = json.loads(body)
+    assert payload["ok"] is False and payload["error"] == "request_too_large"
+
+    # 3. Chunked / no Content-Length exceeding cap -> aborts further chunk reads and returns clean 413
+    chunks = [(b"a" * 60, True), (b"b" * 60, True), (b"c" * 60, False)]
+    for catch_in_inner in (False, True):
+        status, body, seen = run_asgi([], chunks, max_request_bytes=100, catch_in_inner=catch_in_inner)
+        assert status == 413 and seen["entered"] and not seen["parsed"] and seen["reads"] == 2
+        payload = json.loads(body)
+        assert payload["ok"] is False and payload["error"] == "request_too_large"
+
+    # 4. Inaccurate small Content-Length with larger streaming body -> still caught by receive byte counter
+    status, body, seen = run_asgi([(b"content-length", b"10")], [(b"x" * 101, False)], max_request_bytes=100)
+    assert status == 413 and not seen["parsed"] and json.loads(body)["error"] == "request_too_large"
+
+    # 5. Within limit -> passes through cleanly
+    status, body, seen = run_asgi([(b"content-length", b"50")], [(b"x" * 25, True), (b"y" * 25, False)],
+                                  max_request_bytes=100)
+    assert status == 200 and seen["parsed"] and body == b"x" * 25 + b"y" * 25

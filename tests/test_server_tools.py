@@ -37,7 +37,7 @@ def svc(tmp_path_factory):
 @pytest.fixture(scope="module")
 def draft(svc):
     """A finished TATATECH draft, started through the tool."""
-    r = svc.start_draft("tatatech.ns", token_id="tok-test")
+    r = svc.start_draft("tatatech.ns")
     assert r["ok"] and r["started"] and r["job"]["status"] in ("queued", "running") and r["job"]["exit_code"] is None
     job = svc.jobs.wait(r["job"]["job_id"], 300)
     assert job.status == "done", job.log_tail
@@ -101,7 +101,7 @@ def test_rate_limit_through_the_tool(tmp_path):
 # research pack
 # --------------------------------------------------------------------------- #
 def test_research_pack_by_ticker_and_by_job(svc, draft):
-    on_disk = json.loads((svc.out / "TATATECH_research_pack.json").read_text(encoding="utf-8"))
+    on_disk = json.loads((svc.workspace() / "TATATECH_research_pack.json").read_text(encoding="utf-8"))
     for r in (svc.get_research_pack("tatatech"), svc.get_research_pack(job_id=draft),
               svc.get_research_pack("TATATECH", draft)):
         assert r["ok"] and r["ticker"] == "TATATECH" and r["research_pack"] == on_disk
@@ -122,7 +122,8 @@ def test_research_pack_errors(svc, draft):
 # validate only
 # --------------------------------------------------------------------------- #
 def _outputs(svc):
-    return {p.name: (p.stat().st_mtime_ns, p.stat().st_size) for p in svc.out.iterdir() if p.is_file()}
+    ws = svc.workspace()
+    return {p.name: (p.stat().st_mtime_ns, p.stat().st_size) for p in ws.iterdir() if p.is_file()}
 
 
 def test_validate_valid_inputs_without_rendering(svc, draft):
@@ -232,12 +233,81 @@ def test_content_size_cap(tmp_path):
         service.jobs.shutdown()
 
 
+def test_validate_inputs_rate_limit_and_nonblocking_busy_guard(tmp_path):
+    import threading
+    import time
+
+    service = _service(tmp_path / "out", max_validates_per_hour=2)
+    try:
+        # 1. Per-token rate limit on validate_inputs returns rate_limited with retry_after
+        assert service.validate_inputs("TATATECH", NARRATIVE, token_id="tok-a")["ok"]
+        assert service.validate_inputs("TATATECH", NARRATIVE, token_id="tok-a")["ok"]
+        limited = service.validate_inputs("TATATECH", NARRATIVE, token_id="tok-a")
+        assert not limited["ok"] and limited["error"]["code"] == "rate_limited"
+        assert limited["error"]["retry_after"] >= 1
+        # Another token has its own validation allowance
+        assert service.validate_inputs("TATATECH", NARRATIVE, token_id="tok-b")["ok"]
+
+        # 2. Concurrent validation returns busy + retry_after=2 immediately without blocking threads
+        in_analyse = threading.Event()
+        release_analyse = threading.Event()
+        real_analyse = service._analyse
+
+        def slow_analyse(analyse_fn, sym, analyst_path):
+            in_analyse.set()
+            assert release_analyse.wait(10)
+            return real_analyse(analyse_fn, sym, analyst_path)
+
+        service._analyse = slow_analyse
+        holder_res = {}
+        t = threading.Thread(
+            target=lambda: holder_res.setdefault("r", service.validate_inputs("TATATECH", NARRATIVE, token_id="tok-c"))
+        )
+        t.start()
+        assert in_analyse.wait(5)
+        t0 = time.monotonic()
+        busy = service.validate_inputs("TATATECH", NARRATIVE, token_id="tok-d")
+        elapsed = time.monotonic() - t0
+        assert elapsed < 0.5
+        assert busy == {"ok": False, "error": {"code": "busy", "message": "Validation is currently busy; retry shortly.",
+                                               "retry_after": 2}}
+        # busy did NOT burn tok-d's validation allowance (max_validates_per_hour=2)
+        release_analyse.set()
+        t.join(10)
+        assert holder_res["r"]["ok"]
+        service._analyse = real_analyse
+        assert service.validate_inputs("TATATECH", NARRATIVE, token_id="tok-d")["ok"]
+        assert service.validate_inputs("TATATECH", NARRATIVE, token_id="tok-d")["ok"]
+    finally:
+        service.jobs.shutdown()
+
+
+def test_validate_inputs_sanitizes_unexpected_exceptions_and_paths(tmp_path, monkeypatch):
+    service = _service(tmp_path / "out")
+    try:
+        def crash_analyse(analyse_fn, sym, analyst_path):
+            raise RuntimeError(
+                "Traceback (most recent call last):\n"
+                '  File "/app/equity_agent/pipeline.py", line 99, in analyse\n'
+                f"OSError: cannot open {tmp_path / 'secret.db'} or /var/private/key.pem"
+            )
+
+        service._analyse = crash_analyse
+        r = service.validate_inputs("TATATECH", NARRATIVE, token_id="tok-err")
+        raw = json.dumps(r)
+        assert not r["ok"] and r["error"]["code"] == "engine_error" and r["error"]["exit_code"] == 1
+        assert "Traceback" not in raw and "/app/" not in raw and "/var/private" not in raw
+        assert str(tmp_path) not in raw and "\n" not in r["error"]["message"]
+    finally:
+        service.jobs.shutdown()
+
+
 # --------------------------------------------------------------------------- #
 # render, summary and files
 # --------------------------------------------------------------------------- #
 @pytest.fixture(scope="module")
 def render(svc, draft):
-    r = svc.start_render("TATATECH", NARRATIVE, ANALYST, token_id="tok-test")
+    r = svc.start_render("TATATECH", NARRATIVE, ANALYST)
     assert r["ok"] and r["started"]
     job = svc.jobs.wait(r["job"]["job_id"], 300)
     assert job.status == "done", job.log_tail
@@ -245,11 +315,12 @@ def render(svc, draft):
 
 
 def test_summary_and_files(svc, render):
+    ws = svc.workspace()
     r = svc.get_summary_and_files(job_id=render)
     assert r["ok"] and r["ticker"] == "TATATECH" and r["job"]["job_id"] == render
     s = r["summary"]
     assert s["status"] == "ok" and s["report_stage"] == "final" and s["valuation"]["rating"]
-    assert s == {**json.loads((svc.out / "TATATECH_summary.json").read_text(encoding="utf-8")),
+    assert s == {**json.loads((ws / "TATATECH_summary.json").read_text(encoding="utf-8")),
                  "files": s["files"], "analyst_inputs": s["analyst_inputs"]}
     assert s["files"]["excel"] == "TATATECH_Financial_Model.xlsx"  # names, not server paths
     assert s["analyst_inputs"] == "TATATECH_analyst_inputs.json"
@@ -257,7 +328,7 @@ def test_summary_and_files(svc, render):
     files = {f["key"]: f for f in r["files"]}
     assert {"excel", "pdf", "summary", "research_pack", "narrative", "analyst_inputs"} <= set(files)
     for f in files.values():
-        path = svc.out / f["name"]
+        path = ws / f["name"]
         assert f["bytes"] == path.stat().st_size and f["sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
         assert f["download_path"] == f"/files/TATATECH/{f['key']}"
     assert "contents" not in r
@@ -266,22 +337,32 @@ def test_summary_and_files(svc, render):
 
 
 def test_file_content_on_request_with_a_size_cap(svc, render):
-    r = svc.get_summary_and_files("TATATECH", include_content=["pdf", "TATATECH_Financial_Model.xlsx", "nope",
-                                                               "../secret", "/etc/passwd"])
-    pdf, xlsx, nope, escape, absolute = r["contents"]
-    data = base64.b64decode(pdf["content_base64"])
-    assert pdf["ok"] and data.startswith(b"%PDF") and hashlib.sha256(data).hexdigest() == pdf["sha256"]
-    assert data == (svc.out / "TATATECH_Equity_Research_Report.pdf").read_bytes()
+    ws = svc.workspace()
+    assert svc.cfg.max_file_bytes == 1_048_576  # 1 MB default cap (M4)
+    pdf_bytes = (ws / "TATATECH_Equity_Research_Report.pdf").read_bytes()
+    assert len(pdf_bytes) > svc.cfg.max_file_bytes  # full report PDF exceeds 1 MB default -> use GET /files/...
+    default_res = svc.get_summary_and_files("TATATECH", include_content=["pdf", "TATATECH_Financial_Model.xlsx",
+                                                                         "summary", "nope", "../secret", "/etc/passwd"])
+    pdf_def, xlsx, summ, nope, escape, absolute = default_res["contents"]
+    assert not pdf_def["ok"] and pdf_def["error"]["code"] == "file_too_large" and "content_base64" not in pdf_def
     assert xlsx["ok"] and base64.b64decode(xlsx["content_base64"]).startswith(b"PK")
+    assert summ["ok"] and json.loads(base64.b64decode(summ["content_base64"]))["symbol"] == "TATATECH"
     for bad in (nope, escape, absolute):
         assert not bad["ok"] and bad["error"]["code"] == "not_found" and "content_base64" not in bad
+
     old = svc.cfg.max_file_bytes
-    svc.cfg.max_file_bytes = 1000
+    svc.cfg.max_file_bytes = 4 * 1024 * 1024  # explicit higher limit allows >1 MB PDF inline
     try:
-        capped = svc.get_summary_and_files("TATATECH", include_content=["pdf"])["contents"][0]
+        pdf_ok = svc.get_summary_and_files("TATATECH", include_content=["pdf"])["contents"][0]
+        svc.cfg.max_file_bytes = 1000
+        capped_xlsx = svc.get_summary_and_files("TATATECH", include_content=["excel"])["contents"][0]
     finally:
         svc.cfg.max_file_bytes = old
-    assert not capped["ok"] and capped["error"]["code"] == "file_too_large" and "content_base64" not in capped
+    data = base64.b64decode(pdf_ok["content_base64"])
+    assert pdf_ok["ok"] and data.startswith(b"%PDF") and hashlib.sha256(data).hexdigest() == pdf_ok["sha256"]
+    assert data == pdf_bytes
+    assert not capped_xlsx["ok"] and capped_xlsx["error"]["code"] == "file_too_large"
+    assert "content_base64" not in capped_xlsx
 
 
 def test_summary_errors(svc, draft):
@@ -318,4 +399,77 @@ def test_running_job_is_not_served(tmp_path):
         assert again["started"] is False and again["job"]["job_id"] == job_id
     finally:
         release.set()
+        service.jobs.shutdown()
+
+
+def test_two_tokens_on_same_ticker_are_strictly_isolated(tmp_path):
+    from equity_agent.server.jobs import JobManager
+    from equity_agent.server.security import token_id
+
+    tok_a = token_id("token-alpha-0123456789abcdef")
+    tok_b = token_id("token-bravo-0123456789abcdef")
+
+    def runner(job, cmd, env, manager):
+        ws = manager.workspace(job.token_id)
+        ws.mkdir(parents=True, exist_ok=True)
+        (ws / f"{job.ticker}_research_pack.json").write_text(
+            json.dumps({"owner": job.token_id, "ticker": job.ticker})
+        )
+        (ws / f"{job.ticker}_summary.json").write_text(
+            json.dumps({"status": "ok", "owner": job.token_id,
+                        "report_stage": "final" if job.kind == "render" else "draft"})
+        )
+        (ws / f"{job.ticker}_Equity_Research_Report.pdf").write_bytes(f"%PDF-{job.token_id}".encode())
+        return 0, ""
+
+    cfg = ServerConfig(tokens=(TOKEN,), output_dir=tmp_path / "out", cache_dir=FIXTURES, offline=True).validate()
+    service = ToolService(cfg, JobManager(cfg, runner=runner))
+    try:
+        # 1. token_a finishes a TCS draft
+        da = service.start_draft("TCS", token_id=tok_a)
+        assert da["ok"] and da["started"]
+        job_a = da["job"]["job_id"]
+        service.jobs.wait(job_a, 10)
+
+        # 2. token_b cannot read token_a's job_status, research_pack, or summary_and_files (by ticker or job_id)
+        for bad in (
+            service.job_status(job_a, token_id=tok_b),
+            service.get_research_pack(job_id=job_a, token_id=tok_b),
+            service.get_summary_and_files(job_id=job_a, token_id=tok_b),
+        ):
+            assert not bad["ok"] and bad["error"]["code"] == "job_not_found"
+        for not_there in (
+            service.get_research_pack("TCS", token_id=tok_b),
+            service.get_summary_and_files("TCS", token_id=tok_b),
+        ):
+            assert not not_there["ok"] and not_there["error"]["code"] == "not_found"
+
+        # 3. token_b starting TCS does NOT reuse token_a's fresh draft
+        db = service.start_draft("TCS", token_id=tok_b)
+        assert db["ok"] and db["started"] is True and db["job"]["job_id"] != job_a
+        job_b = db["job"]["job_id"]
+        service.jobs.wait(job_b, 10)
+        assert service.get_research_pack("TCS", token_id=tok_a)["research_pack"]["owner"] == tok_a
+        assert service.get_research_pack("TCS", token_id=tok_b)["research_pack"]["owner"] == tok_b
+
+        # 4. token_a renders with narrative + analyst_inputs; token_b renders WITHOUT analyst_inputs
+        ra = service.start_render("TCS", {"symbol": "TCS", "client": "A"}, {"symbol": "TCS", "k": 1}, token_id=tok_a)
+        service.jobs.wait(ra["job"]["job_id"], 10)
+        rb = service.start_render("TCS", {"symbol": "TCS", "client": "B"}, None, token_id=tok_b)
+        service.jobs.wait(rb["job"]["job_id"], 10)
+
+        # token_a's narrative and analyst_inputs are untouched by token_b
+        sa = service.get_summary_and_files("TCS", include_content=["narrative", "analyst_inputs", "pdf"],
+                                           token_id=tok_a)
+        sb = service.get_summary_and_files("TCS", include_content=["narrative", "analyst_inputs", "pdf"],
+                                           token_id=tok_b)
+        contents_a = {c["key"]: c for c in sa["contents"]}
+        contents_b = {c["key"]: c for c in sb["contents"]}
+        assert json.loads(base64.b64decode(contents_a["narrative"]["content_base64"]))["client"] == "A"
+        assert json.loads(base64.b64decode(contents_a["analyst_inputs"]["content_base64"]))["k"] == 1
+        assert base64.b64decode(contents_a["pdf"]["content_base64"]) == f"%PDF-{tok_a}".encode()
+        assert json.loads(base64.b64decode(contents_b["narrative"]["content_base64"]))["client"] == "B"
+        assert not contents_b["analyst_inputs"]["ok"] and contents_b["analyst_inputs"]["error"]["code"] == "not_found"
+        assert base64.b64decode(contents_b["pdf"]["content_base64"]) == f"%PDF-{tok_b}".encode()
+    finally:
         service.jobs.shutdown()

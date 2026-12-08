@@ -82,8 +82,12 @@ def _session(base, fn, token=TOKEN):
 
 async def _call(session, name, **args):
     result = await session.call_tool(name, args)
-    assert not result.isError, result.content
-    return json.loads(result.content[0].text)
+    payload = json.loads(result.content[0].text)
+    if payload.get("ok") is False:
+        assert result.isError is True, (name, payload, result)
+    else:
+        assert not result.isError, (name, payload, result)
+    return payload
 
 
 def test_mcp_endpoint_refuses_requests_without_the_token(server):
@@ -113,6 +117,13 @@ def test_six_tools_are_listed(server):
     assert set(tools["start_draft"].inputSchema["properties"]) == {"ticker", "refresh"}
     assert set(tools["start_render"].inputSchema["properties"]) == {"ticker", "narrative", "analyst_inputs"}
     assert tools["start_render"].inputSchema["required"] == ["ticker", "narrative"]
+    for tool_name in ("start_render", "validate_inputs"):
+        props = tools[tool_name].inputSchema["properties"]
+        for param in ("narrative", "analyst_inputs"):
+            schema = props[param]
+            assert schema != {} and "anyOf" in schema, (tool_name, param, schema)
+            advertised = {branch.get("type") for branch in schema["anyOf"]}
+            assert {"object", "string"} <= advertised, (tool_name, param, schema)
 
 
 def test_two_step_report_through_tool_calls_only(server):
@@ -145,8 +156,9 @@ def test_two_step_report_through_tool_calls_only(server):
                              analyst_inputs=analyst)
         out["render"] = await poll(session, render["job"]["job_id"])
         out["result"] = await _call(session, "get_summary_and_files", job_id=render["job"]["job_id"],
-                                    include_content=["pdf"])
+                                    include_content=["pdf", "excel"])
         out["bad_ticker"] = await _call(session, "start_draft", ticker="../../etc/passwd")
+        out["unknown_job"] = await _call(session, "job_status", job_id="does-not-exist")
         out["bank"] = await poll(session, (await _call(session, "start_draft", ticker=INSURER))["job"]["job_id"])
         return out, started["job"]["job_id"]
 
@@ -159,25 +171,570 @@ def test_two_step_report_through_tool_calls_only(server):
     assert out["render"]["status"] == "done" and out["render"]["report_stage"] == "final"
     result = out["result"]
     assert result["summary"]["report_stage"] == "final" and result["summary"]["status"] == "ok"
-    pdf = base64.b64decode(result["contents"][0]["content_base64"])
-    assert pdf.startswith(b"%PDF") and len(pdf) == {f["key"]: f for f in result["files"]}["pdf"]["bytes"]
+    files_by_key = {f["key"]: f for f in result["files"]}
+    pdf_item, excel_item = result["contents"]
+    # 1 MB default cap (M4): >1 MB PDF returns file_too_large inline, while <1 MB XLSX returns base64
+    assert not pdf_item["ok"] and pdf_item["error"]["code"] == "file_too_large"
+    xlsx = base64.b64decode(excel_item["content_base64"])
+    assert excel_item["ok"] and xlsx.startswith(b"PK") and len(xlsx) == files_by_key["excel"]["bytes"]
     assert out["bad_ticker"] == {"ok": False, "error": out["bad_ticker"]["error"]}
     assert out["bad_ticker"]["error"]["code"] == "invalid_ticker"
+    assert out["unknown_job"]["ok"] is False and out["unknown_job"]["error"]["code"] == "job_not_found"
     assert out["bank"]["status"] == "failed" and out["bank"]["exit_code"] == 3
-    # the same file over the authenticated download route
+    # full binary PDF and Excel over the authenticated download route
     status, body = _http(f"{base}/files/TATATECH/pdf", TOKEN)
-    assert status == 200 and body == pdf
+    assert status == 200 and body.startswith(b"%PDF") and len(body) == files_by_key["pdf"]["bytes"]
+    status_xl, body_xl = _http(f"{base}/files/TATATECH/excel", TOKEN)
+    assert status_xl == 200 and body_xl == xlsx
     # the token that made the calls is what the rate limit counted
     assert {j.token_id for j in service.jobs.jobs()} == {"tok-" + __import__("hashlib").sha256(TOKEN.encode()).hexdigest()[:12]}
 
 
+def test_mcp_multi_token_isolation_on_tcs(tmp_path):
+    import uvicorn
+    from equity_agent.server.jobs import JobManager
+    from equity_agent.server.service import ToolService
+
+    tok_a = "token-alpha-0123456789abcdef"
+    tok_b = "token-bravo-0123456789abcdef"
+
+    def runner(job, cmd, env, manager):
+        ws = manager.workspace(job.token_id)
+        ws.mkdir(parents=True, exist_ok=True)
+        (ws / f"{job.ticker}_research_pack.json").write_text(json.dumps({"owner": job.token_id}))
+        (ws / f"{job.ticker}_summary.json").write_text(
+            json.dumps({"status": "ok", "owner": job.token_id,
+                        "report_stage": "final" if job.kind == "render" else "draft"})
+        )
+        (ws / f"{job.ticker}_Equity_Research_Report.pdf").write_bytes(f"%PDF-{job.token_id}".encode())
+        return 0, ""
+
+    cfg = ServerConfig(tokens=(tok_a, tok_b), output_dir=tmp_path / "out", cache_dir=FIXTURES,
+                       offline=True, rate_limit=100).validate()
+    service = ToolService(cfg, JobManager(cfg, runner=runner))
+    app, _ = build_app(cfg, service=service)
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    srv = uvicorn.Server(uvicorn.Config(app, log_level="warning", access_log=False))
+    thread = threading.Thread(target=lambda: srv.run(sockets=[sock]), daemon=True)
+    thread.start()
+    try:
+        end = time.time() + 20
+        while not srv.started and time.time() < end:
+            time.sleep(0.02)
+        assert srv.started
+        base = f"http://127.0.0.1:{port}"
+
+        async def run_a(session):
+            started = await _call(session, "start_draft", ticker="TCS")
+            assert started["ok"] and started["started"]
+            jid = started["job"]["job_id"]
+            for _ in range(200):
+                st = await _call(session, "job_status", job_id=jid)
+                if st["job"]["status"] == "done":
+                    break
+                await asyncio.sleep(0.02)
+            r = await _call(session, "start_render", ticker="TCS", narrative={"symbol": "TCS", "who": "A"},
+                            analyst_inputs={"symbol": "TCS", "v": 1})
+            rid = r["job"]["job_id"]
+            for _ in range(200):
+                st = await _call(session, "job_status", job_id=rid)
+                if st["job"]["status"] == "done":
+                    break
+                await asyncio.sleep(0.02)
+            return jid, rid
+
+        draft_a, render_a = _session(base, run_a, token=tok_a)
+
+        async def probe_from_b(session):
+            # token_b cannot see token_a's jobs or TCS outputs
+            s1 = await _call(session, "job_status", job_id=draft_a)
+            s2 = await _call(session, "job_status", job_id=render_a)
+            p1 = await _call(session, "get_research_pack", ticker="TCS")
+            p2 = await _call(session, "get_research_pack", job_id=draft_a)
+            f1 = await _call(session, "get_summary_and_files", ticker="TCS")
+            f2 = await _call(session, "get_summary_and_files", job_id=render_a)
+            # token_b starting TCS does NOT reuse token_a's fresh draft
+            db = await _call(session, "start_draft", ticker="TCS")
+            for _ in range(200):
+                if (await _call(session, "job_status", job_id=db["job"]["job_id"]))["job"]["status"] == "done":
+                    break
+                await asyncio.sleep(0.02)
+            # token_b renders without analyst_inputs
+            rb = await _call(session, "start_render", ticker="TCS", narrative={"symbol": "TCS", "who": "B"})
+            for _ in range(200):
+                if (await _call(session, "job_status", job_id=rb["job"]["job_id"]))["job"]["status"] == "done":
+                    break
+                await asyncio.sleep(0.02)
+            return s1, s2, p1, p2, f1, f2, db
+
+        # Before token_b runs TCS, /files/TCS/pdf returns 404 for token_b while returning 200 for token_a
+        assert _http(f"{base}/files/TCS/pdf", tok_b)[0] == 404
+        st_a, pdf_a = _http(f"{base}/files/TCS/pdf", tok_a)
+        assert st_a == 200 and b"PDF-tok-" in pdf_a
+
+        s1, s2, p1, p2, f1, f2, db = _session(base, probe_from_b, token=tok_b)
+        for bad in (s1, s2, p2, f2):
+            assert not bad["ok"] and bad["error"]["code"] == "job_not_found"
+        for missing in (p1, f1):
+            assert not missing["ok"] and missing["error"]["code"] == "not_found"
+        assert db["ok"] and db["started"] is True and db["job"]["job_id"] != draft_a
+
+        # token_a's narrative, analyst_inputs, and PDF were NOT overwritten by token_b
+        assert _http(f"{base}/files/TCS/pdf", tok_a)[1] != _http(f"{base}/files/TCS/pdf", tok_b)[1]
+        assert json.loads(_http(f"{base}/files/TCS/narrative", tok_a)[1])["who"] == "A"
+        assert json.loads(_http(f"{base}/files/TCS/analyst_inputs", tok_a)[1])["v"] == 1
+        assert json.loads(_http(f"{base}/files/TCS/narrative", tok_b)[1])["who"] == "B"
+        assert _http(f"{base}/files/TCS/analyst_inputs", tok_b)[0] == 404
+    finally:
+        srv.should_exit = True
+        thread.join(20)
+        service.jobs.shutdown()
+
+
+def test_mcp_rejects_oversized_content_length_and_chunked_bodies(tmp_path):
+    import http.client
+    import uvicorn
+
+    cfg = ServerConfig(tokens=(TOKEN,), output_dir=tmp_path / "out", cache_dir=FIXTURES,
+                       offline=True, max_request_bytes=512).validate()
+    app, service = build_app(cfg)
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    srv = uvicorn.Server(uvicorn.Config(app, log_level="warning", access_log=False))
+    thread = threading.Thread(target=lambda: srv.run(sockets=[sock]), daemon=True)
+    thread.start()
+    try:
+        end = time.time() + 20
+        while not srv.started and time.time() < end:
+            time.sleep(0.02)
+        assert srv.started
+        base = f"http://127.0.0.1:{port}"
+
+        # 1. Oversized Content-Length -> 413
+        status, body = _http(f"{base}/mcp", TOKEN, "POST", b"{" + b" " * 1024 + b"}")
+        assert status == 413
+        data = json.loads(body)
+        assert data["ok"] is False and data["error"] == "request_too_large"
+
+        # 2. Oversized chunked body (no Content-Length) -> 413
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        conn.putrequest("POST", "/mcp")
+        conn.putheader("Authorization", f"Bearer {TOKEN}")
+        conn.putheader("Content-Type", "application/json")
+        conn.putheader("Accept", "application/json, text/event-stream")
+        conn.putheader("Transfer-Encoding", "chunked")
+        conn.endheaders()
+        for chunk in (b'{"pad":"' + b"x" * 300, b"y" * 300 + b'"}'):
+            conn.send(f"{len(chunk):X}\r\n".encode("ascii") + chunk + b"\r\n")
+        conn.send(b"0\r\n\r\n")
+        resp = conn.getresponse()
+        raw = resp.read()
+        conn.close()
+        assert resp.status == 413
+        data = json.loads(raw)
+        assert data["ok"] is False and data["error"] == "request_too_large"
+    finally:
+        srv.should_exit = True
+        thread.join(20)
+        service.jobs.shutdown()
+
+
+def test_mcp_validate_limits_and_queue_caps(tmp_path):
+    import uvicorn
+    from equity_agent.server.jobs import JobManager
+    from equity_agent.server.service import ToolService
+
+    tok_a = "token-alpha-0123456789abcdef"
+    tok_b = "token-bravo-0123456789abcdef"
+    tok_c = "token-charlie-0123456789abcd"
+    narrative = (AGENT / "TATATECH_narrative.json").read_text(encoding="utf-8")
+
+    job_gate = threading.Event()
+    job_started = threading.Event()
+
+    def runner(job, cmd, env, manager):
+        job_started.set()
+        assert job_gate.wait(20)
+        return 0, ""
+
+    cfg = ServerConfig(tokens=(tok_a, tok_b, tok_c), output_dir=tmp_path / "out", cache_dir=FIXTURES,
+                       offline=True, max_parallel=1, max_queued_per_token=2, max_queued=3,
+                       max_validates_per_hour=1, rate_limit=10).validate()
+    service = ToolService(cfg, JobManager(cfg, runner=runner))
+    app, _ = build_app(cfg, service=service)
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    srv = uvicorn.Server(uvicorn.Config(app, log_level="warning", access_log=False))
+    thread = threading.Thread(target=lambda: srv.run(sockets=[sock]), daemon=True)
+    thread.start()
+    try:
+        end = time.time() + 20
+        while not srv.started and time.time() < end:
+            time.sleep(0.02)
+        assert srv.started
+        base = f"http://127.0.0.1:{port}"
+
+        # 1. Queue caps (per-token and global) and queue_position via MCP job_status
+        async def queue_a(session):
+            r0 = await _call(session, "start_draft", ticker="TCS")
+            for _ in range(100):
+                if (await _call(session, "job_status", job_id=r0["job"]["job_id"]))["job"]["status"] == "running":
+                    break
+                await asyncio.sleep(0.02)
+            r1 = await _call(session, "start_draft", ticker="RELIANCE")
+            r2 = await _call(session, "start_draft", ticker="MARUTI")
+            r_full = await _call(session, "start_draft", ticker="TATATECH")
+            s0 = await _call(session, "job_status", job_id=r0["job"]["job_id"])
+            s1 = await _call(session, "job_status", job_id=r1["job"]["job_id"])
+            s2 = await _call(session, "job_status", job_id=r2["job"]["job_id"])
+            return r0, r1, r2, r_full, s0, s1, s2
+
+        r0, r1, r2, r_full, s0, s1, s2 = _session(base, queue_a, token=tok_a)
+        assert s0["job"]["status"] == "running" and s0["job"]["queue_position"] is None
+        assert s1["job"]["status"] == "queued" and s1["job"]["queue_position"] == 1
+        assert s2["job"]["status"] == "queued" and s2["job"]["queue_position"] == 2
+        assert not r_full["ok"] and r_full["error"]["code"] == "queue_full"
+
+        async def queue_b(session):
+            rb = await _call(session, "start_draft", ticker="TCS")
+            sb = await _call(session, "job_status", job_id=rb["job"]["job_id"])
+            return rb, sb
+
+        rb, sb = _session(base, queue_b, token=tok_b)
+        assert sb["job"]["status"] == "queued" and sb["job"]["queue_position"] == 3
+
+        # Global queue cap (3 queued total) rejects tok_c
+        rc = _session(base, lambda s: _call(s, "start_draft", ticker="TCS"), token=tok_c)
+        assert not rc["ok"] and rc["error"]["code"] == "queue_full"
+
+        # 2. Concurrent validate_inputs returns busy + retry_after=2 over MCP without stalling job_status
+        assert service._validate_lock.acquire(blocking=False)
+        try:
+            busy = _session(base, lambda s: _call(s, "validate_inputs", ticker="TATATECH", narrative=narrative),
+                            token=tok_a)
+            assert not busy["ok"] and busy["error"]["code"] == "busy" and busy["error"]["retry_after"] == 2
+            st_check = _session(base, lambda s: _call(s, "job_status", job_id=r1["job"]["job_id"]), token=tok_a)
+            assert st_check["ok"] and st_check["job"]["queue_position"] == 1
+        finally:
+            service._validate_lock.release()
+
+        # 3. Per-token validate_inputs rate limit (max_validates_per_hour=1)
+        v1 = _session(base, lambda s: _call(s, "validate_inputs", ticker="TATATECH", narrative=narrative), token=tok_a)
+        assert v1["ok"] and v1["valid"]
+        v2 = _session(base, lambda s: _call(s, "validate_inputs", ticker="TATATECH", narrative=narrative), token=tok_a)
+        assert not v2["ok"] and v2["error"]["code"] == "rate_limited" and v2["error"]["retry_after"] >= 1
+        vb = _session(base, lambda s: _call(s, "validate_inputs", ticker="TATATECH", narrative=narrative), token=tok_b)
+        assert vb["ok"] and vb["valid"]
+
+        job_gate.set()
+        for jid in (r0["job"]["job_id"], r1["job"]["job_id"], r2["job"]["job_id"], rb["job"]["job_id"]):
+            assert service.jobs.wait(jid, 10).public()["queue_position"] is None
+    finally:
+        job_gate.set()
+        srv.should_exit = True
+        thread.join(20)
+        service.jobs.shutdown()
+
+
 def test_server_command_refuses_to_start_without_token_or_tls(monkeypatch, capsys, tmp_path):
     for var in ("EQUITY_AGENT_SERVER_TOKEN", "EQUITY_AGENT_SERVER_HOST", "EQUITY_AGENT_SERVER_BEHIND_TLS_PROXY",
-                "EQUITY_AGENT_SERVER_TLS_CERT", "EQUITY_AGENT_SERVER_TLS_KEY"):
+                "EQUITY_AGENT_SERVER_TLS_CERT", "EQUITY_AGENT_SERVER_TLS_KEY", "EQUITY_AGENT_SERVER_PROXY_IPS"):
         monkeypatch.delenv(var, raising=False)
     args = ["--output-dir", str(tmp_path / "o"), "--cache-dir", str(tmp_path / "c")]
     assert main(args) == 2
     assert "EQUITY_AGENT_SERVER_TOKEN" in capsys.readouterr().err
+    monkeypatch.setenv("EQUITY_AGENT_SERVER_TOKEN", "a" * 24)
+    assert main(args) == 2
+    assert "distinct" in capsys.readouterr().err
     monkeypatch.setenv("EQUITY_AGENT_SERVER_TOKEN", TOKEN)
     assert main(args + ["--host", "0.0.0.0"]) == 2
     assert "plain HTTP" in capsys.readouterr().err
+
+    # Verify uvicorn.run receives forwarded_allow_ips=cfg.proxy_ips (not "*") behind a TLS proxy (L1)
+    import uvicorn
+
+    captured = {}
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kw: captured.update(kw))
+    assert main(args + ["--host", "0.0.0.0", "--behind-tls-proxy"]) == 0
+    assert captured["proxy_headers"] is True and captured["forwarded_allow_ips"] == "127.0.0.1"
+    captured.clear()
+    assert main(args + ["--host", "0.0.0.0", "--behind-tls-proxy", "--proxy-ips", "10.0.0.5"]) == 0
+    assert captured["forwarded_allow_ips"] == "10.0.0.5"
+    captured.clear()
+    assert main(args) == 0
+    assert captured["proxy_headers"] is False and captured["forwarded_allow_ips"] is None
+
+
+def _write_self_signed_cert(cert_path: Path, key_path: Path) -> None:
+    """Generate a temporary self-signed TLS certificate + key with SAN IP:127.0.0.1,DNS:localhost."""
+    import datetime
+    import ipaddress
+    import subprocess
+
+    try:
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        from cryptography.x509.oid import NameOID
+
+        priv = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        subject = issuer = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "localhost")])
+        now = datetime.datetime.now(datetime.timezone.utc)
+        cert = (
+            x509.CertificateBuilder()
+            .subject_name(subject)
+            .issuer_name(issuer)
+            .public_key(priv.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now - datetime.timedelta(minutes=5))
+            .not_valid_after(now + datetime.timedelta(days=1))
+            .add_extension(
+                x509.SubjectAlternativeName([
+                    x509.DNSName("localhost"),
+                    x509.IPAddress(ipaddress.ip_address("127.0.0.1")),
+                ]),
+                critical=False,
+            )
+            .sign(priv, hashes.SHA256())
+        )
+        key_path.write_bytes(
+            priv.private_bytes(
+                serialization.Encoding.PEM,
+                serialization.PrivateFormat.TraditionalOpenSSL,
+                serialization.NoEncryption(),
+            )
+        )
+        cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    except ImportError:
+        subprocess.run([
+            "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+            "-keyout", str(key_path), "-out", str(cert_path), "-days", "1",
+            "-subj", "/CN=localhost",
+            "-addext", "subjectAltName=IP:127.0.0.1,DNS:localhost",
+        ], check=True, capture_output=True)
+
+
+def test_mcp_over_real_https_tls(tmp_path):
+    """M7(a): Real TLS server (ssl_certfile + ssl_keyfile) with MCP ClientSession and /files download over HTTPS."""
+    import ssl
+    import httpx
+    import uvicorn
+    from mcp import ClientSession
+    from mcp.client.streamable_http import streamablehttp_client
+    from equity_agent.server.jobs import JobManager
+    from equity_agent.server.service import ToolService
+
+    cert_path = tmp_path / "cert.pem"
+    key_path = tmp_path / "key.pem"
+    _write_self_signed_cert(cert_path, key_path)
+    ssl_ctx = ssl.create_default_context(cafile=str(cert_path))
+
+    def runner(job, cmd, env, manager):
+        ws = manager.workspace(job.token_id)
+        ws.mkdir(parents=True, exist_ok=True)
+        (ws / f"{job.ticker}_research_pack.json").write_text(
+            json.dumps({"ticker": job.ticker, "tls": True, "flags_to_answer": []})
+        )
+        (ws / f"{job.ticker}_summary.json").write_text(
+            json.dumps({"status": "ok", "report_stage": "draft"})
+        )
+        return 0, ""
+
+    cfg = ServerConfig(
+        tokens=(TOKEN,),
+        host="127.0.0.1",
+        tls_cert=str(cert_path),
+        tls_key=str(key_path),
+        output_dir=tmp_path / "out",
+        cache_dir=FIXTURES,
+        offline=True,
+        rate_limit=50,
+    ).validate()
+    assert cfg.tls and cfg.scheme == "https"
+    service = ToolService(cfg, JobManager(cfg, runner=runner))
+    app, _ = build_app(cfg, service=service)
+
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    srv = uvicorn.Server(uvicorn.Config(
+        app,
+        ssl_certfile=str(cert_path),
+        ssl_keyfile=str(key_path),
+        log_level="warning",
+        access_log=False,
+    ))
+    thread = threading.Thread(target=lambda: srv.run(sockets=[sock]), daemon=True)
+    thread.start()
+    try:
+        end = time.time() + 20
+        while not srv.started and time.time() < end:
+            time.sleep(0.02)
+        assert srv.started
+        base = f"https://127.0.0.1:{port}"
+
+        def tls_client_factory(headers=None, timeout=None, auth=None):
+            return httpx.AsyncClient(
+                headers=headers,
+                timeout=timeout,
+                auth=auth,
+                verify=ssl_ctx,
+                follow_redirects=True,
+            )
+
+        async def run_tls_flow():
+            async with streamablehttp_client(
+                f"{base}/mcp",
+                headers={"Authorization": f"Bearer {TOKEN}"},
+                httpx_client_factory=tls_client_factory,
+            ) as (r, w, _):
+                async with ClientSession(r, w) as session:
+                    await session.initialize()
+                    listed = await session.list_tools()
+                    started = await _call(session, "start_draft", ticker="TATATECH")
+                    jid = started["job"]["job_id"]
+                    for _ in range(200):
+                        st = await _call(session, "job_status", job_id=jid)
+                        if st["job"]["status"] == "done":
+                            break
+                        await asyncio.sleep(0.02)
+                    bad = await _call(session, "job_status", job_id="missing-id")
+                    return {t.name for t in listed.tools}, st, bad
+
+        tool_names, st, bad = asyncio.run(run_tls_flow())
+        assert tool_names == TOOLS
+        assert st["ok"] and st["job"]["status"] == "done"
+        assert not bad["ok"] and bad["error"]["code"] == "job_not_found"
+
+        # Untrusted default CA rejects the self-signed cert (proving real TLS verification is active)
+        with pytest.raises(httpx.HTTPError):
+            httpx.get(f"{base}/healthz", timeout=5)
+
+        # Trusted cert downloads /files/TATATECH/research_pack over HTTPS with security headers intact
+        with httpx.Client(verify=ssl_ctx, timeout=10) as client:
+            assert client.get(f"{base}/healthz").json() == {"status": "ok"}
+            assert client.get(f"{base}/files/TATATECH/research_pack").status_code == 401
+            dl = client.get(
+                f"{base}/files/TATATECH/research_pack",
+                headers={"Authorization": f"Bearer {TOKEN}"},
+            )
+            assert dl.status_code == 200
+            assert dl.headers["cache-control"] == "no-store"
+            assert dl.headers["x-content-type-options"] == "nosniff"
+            assert 'filename="TATATECH_research_pack.json"' in dl.headers["content-disposition"]
+            assert dl.json() == {"ticker": "TATATECH", "tls": True, "flags_to_answer": []}
+    finally:
+        srv.should_exit = True
+        thread.join(20)
+        service.jobs.shutdown()
+
+
+def test_behind_tls_proxy_allowed_hosts_and_public_bind_warning(tmp_path, caplog):
+    """M7(b) & L2: Public bind logs warning when allowed_hosts is empty, and enforces Host/Origin when set."""
+    import http.client
+    import logging
+    import uvicorn
+    from equity_agent.server.app import build_mcp
+    from equity_agent.server.service import ToolService
+
+    # 1. L2: Public bind without allowed_hosts logs a startup warning about DNS-rebinding & Origin checks
+    warn_cfg = ServerConfig(
+        tokens=(TOKEN,),
+        host="0.0.0.0",
+        behind_tls_proxy=True,
+        output_dir=tmp_path / "out_warn",
+        cache_dir=FIXTURES,
+        offline=True,
+    ).validate()
+    svc_warn = ToolService(warn_cfg)
+    try:
+        with caplog.at_level(logging.WARNING, logger="equity_agent.server.app"):
+            build_mcp(svc_warn, warn_cfg)
+        assert any("EQUITY_AGENT_SERVER_ALLOWED_HOSTS" in rec.message and "Origin" in rec.message
+                   for rec in caplog.records)
+    finally:
+        svc_warn.jobs.shutdown()
+
+    # 2. Loopback bind and public bind WITH allowed_hosts do NOT emit that warning
+    caplog.clear()
+    cfg = ServerConfig(
+        tokens=(TOKEN,),
+        host="0.0.0.0",
+        behind_tls_proxy=True,
+        allowed_hosts=("reports.example.com",),
+        output_dir=tmp_path / "out_proxy",
+        cache_dir=FIXTURES,
+        offline=True,
+    ).validate()
+    with caplog.at_level(logging.WARNING, logger="equity_agent.server.app"):
+        app, service = build_app(cfg)
+    assert not [r for r in caplog.records if "EQUITY_AGENT_SERVER_ALLOWED_HOSTS" in r.message]
+
+    # 3. Start uvicorn on 0.0.0.0 (connected via 127.0.0.1) and verify Host / Origin enforcement
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.bind(("0.0.0.0", 0))
+    port = sock.getsockname()[1]
+    srv = uvicorn.Server(uvicorn.Config(
+        app,
+        log_level="warning",
+        access_log=False,
+        proxy_headers=True,
+        forwarded_allow_ips=cfg.proxy_ips,
+    ))
+    thread = threading.Thread(target=lambda: srv.run(sockets=[sock]), daemon=True)
+    thread.start()
+    try:
+        end = time.time() + 20
+        while not srv.started and time.time() < end:
+            time.sleep(0.02)
+        assert srv.started
+
+        init_body = json.dumps({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-03-26",
+                "capabilities": {},
+                "clientInfo": {"name": "proxy-test", "version": "0"},
+            },
+        }).encode("utf-8")
+
+        def post_mcp(host_header: str, origin: str = None):
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            headers = {
+                "Host": host_header,
+                "Authorization": f"Bearer {TOKEN}",
+                "Content-Type": "application/json",
+                "Accept": "application/json, text/event-stream",
+                "X-Forwarded-Proto": "https",
+                "X-Forwarded-For": "203.0.113.10",
+            }
+            if origin is not None:
+                headers["Origin"] = origin
+            conn.request("POST", "/mcp", body=init_body, headers=headers)
+            resp = conn.getresponse()
+            data = resp.read()
+            conn.close()
+            return resp.status, data
+
+        # Disallowed Host headers are rejected (421 Invalid Host header)
+        for bad_host in ("evil.example.com", f"127.0.0.1:{port}", "localhost"):
+            st, data = post_mcp(bad_host)
+            assert st == 421, (bad_host, st, data)
+
+        # Allowed Host with disallowed Origin is rejected (403 Invalid Origin header)
+        st_orig, _ = post_mcp("reports.example.com", origin="https://evil.example.com")
+        assert st_orig == 403
+
+        # Allowed Host (and allowed Origin) succeeds (200 OK)
+        st_ok, body_ok = post_mcp("reports.example.com", origin="https://reports.example.com")
+        assert st_ok == 200 and b"equity-research-agent" in body_ok
+    finally:
+        srv.should_exit = True
+        thread.join(20)
+        service.jobs.shutdown()

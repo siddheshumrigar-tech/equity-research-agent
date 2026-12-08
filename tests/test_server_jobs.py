@@ -42,19 +42,21 @@ class Gate:
         assert self.release.wait(30)
         code = self.results.pop(0) if self.results else 0
         if code == 0:
-            (manager.out / f"{job.ticker}_research_pack.json").write_text("{}")
-            (manager.out / f"{job.ticker}_summary.json").write_text(json.dumps(
+            ws = manager.workspace(job.token_id)
+            ws.mkdir(parents=True, exist_ok=True)
+            (ws / f"{job.ticker}_research_pack.json").write_text("{}")
+            (ws / f"{job.ticker}_summary.json").write_text(json.dumps(
                 {"status": "ok", "report_stage": "final" if job.kind == RENDER else "draft"}))
         return code, "log line"
 
 
-def _wait_status(mgr, job_id, status, timeout=10):
+def _wait_status(mgr, job_id, status, timeout=10, token_id="default"):
     end = time.time() + timeout
     while time.time() < end:
-        if mgr.get(job_id).status == status:
+        if mgr.get(job_id, token_id=token_id).status == status:
             return
         time.sleep(0.01)
-    raise AssertionError(f"job did not reach {status}: {mgr.get(job_id).status}")
+    raise AssertionError(f"job did not reach {status}: {mgr.get(job_id, token_id=token_id).status}")
 
 
 @pytest.fixture()
@@ -151,7 +153,55 @@ def test_exit_code_becomes_structured_error(gated, code, name):
     job, _ = mgr.start_draft("TCS")
     done = mgr.wait(job.id, 10)
     assert done.status == FAILED and done.exit_code == code
-    assert done.error["code"] == name and done.error["exit_code"] == code and done.error["message"] == "log line"
+    assert done.error["code"] == name and done.error["exit_code"] == code
+    assert done.error["message"] == f"Engine exited with code {code}."
+    assert done.log_tail == "log line" and "log_tail" not in done.public()
+
+
+def test_failed_job_never_leaks_stderr_tracebacks_or_server_paths(tmp_path):
+    secret_trace = (
+        "Traceback (most recent call last):\n"
+        '  File "/app/equity_agent/internal/secret_module.py", line 42, in boom\n'
+        "    open('/var/secrets/private_token.txt')\n"
+        "FileNotFoundError: [Errno 2] No such file or directory: '/var/secrets/private_token.txt'\n"
+    )
+
+    def trace_runner(job, cmd, env, manager):
+        if job.ticker == "TCS":
+            return 1, secret_trace
+        if job.ticker == "RELIANCE":
+            ws = manager.workspace(job.token_id)
+            ws.mkdir(parents=True, exist_ok=True)
+            (ws / "RELIANCE_summary.json").write_text(json.dumps({
+                "status": "error",
+                "exit_code": 1,
+                "error_type": "FileNotFoundError",
+                "message": f"[Errno 2] No such file: '{ws / 'secret_internal.json'}' or '/etc/shadow'",
+            }))
+            return 1, secret_trace
+        raise OSError("/srv/secret/worker_crash.py: permission denied")
+
+    mgr = JobManager(_cfg(tmp_path / "out"), runner=trace_runner)
+    try:
+        j1, _ = mgr.start_draft("TCS")
+        d1 = mgr.wait(j1.id, 10)
+        assert d1.status == FAILED and d1.error["message"] == "Engine exited with code 1."
+        assert "secret_module" in d1.log_tail  # preserved server-side on Job
+        pub1 = json.dumps(d1.public())
+        assert "Traceback" not in pub1 and "/app/" not in pub1 and "/var/secrets" not in pub1
+
+        j2, _ = mgr.start_draft("RELIANCE")
+        d2 = mgr.wait(j2.id, 10)
+        assert d2.status == FAILED
+        pub2 = json.dumps(d2.public())
+        assert str(tmp_path) not in pub2 and "/etc/shadow" not in pub2 and "Traceback" not in pub2
+
+        j3, _ = mgr.start_draft("MARUTI")
+        d3 = mgr.wait(j3.id, 10)
+        assert d3.status == FAILED and d3.error["message"] == "Engine exited with code 1."
+        assert "/srv/secret" in d3.log_tail and "/srv/secret" not in json.dumps(d3.public())
+    finally:
+        mgr.shutdown()
 
 
 def test_timeout_is_reported(gated):
@@ -169,8 +219,9 @@ def test_command_line_is_built_from_validated_parts(gated):
     job, _ = mgr.start_draft("m&m.ns", refresh=True)
     mgr.wait(job.id, 10)
     cmd = gate.commands[0]
-    assert cmd[-6:] == ["--ticker=M&M", "--output-dir", str(mgr.out), "--cache-dir", str(FIXTURES), "--offline"] \
-        or cmd[-7:] == ["--ticker=M&M", "--output-dir", str(mgr.out), "--cache-dir", str(FIXTURES), "--offline",
+    ws = mgr.workspace()
+    assert cmd[-6:] == ["--ticker=M&M", "--output-dir", str(ws), "--cache-dir", str(FIXTURES), "--offline"] \
+        or cmd[-7:] == ["--ticker=M&M", "--output-dir", str(ws), "--cache-dir", str(FIXTURES), "--offline",
                         "--refresh"]
     assert "--refresh" in cmd and "--render" not in cmd
     for bad in ("../x", "--render", "A/B", ""):
@@ -180,23 +231,74 @@ def test_command_line_is_built_from_validated_parts(gated):
             mgr.start_render(bad, "{}")
     assert len(mgr.jobs()) == 1
     env = mgr.environment()
-    assert "EQUITY_AGENT_SERVER_TOKEN" not in env and Path(env["EQUITY_AGENT_RUN_LOG_DIR"]).parent == mgr.out
+    assert "EQUITY_AGENT_SERVER_TOKEN" not in env and Path(env["EQUITY_AGENT_RUN_LOG_DIR"]).parent == ws
 
 
 def test_render_inputs_are_written_as_content_inside_the_output_dir(gated):
     mgr, gate = gated
     gate.release.set()
-    (mgr.out / "TCS_analyst_inputs.json").write_text('{"old": true}')
+    ws = mgr.workspace()
+    ws.mkdir(parents=True, exist_ok=True)
+    (ws / "TCS_analyst_inputs.json").write_text('{"old": true}')
     job, _ = mgr.start_render("TCS", '{"symbol": "TCS"}', '{"symbol": "TCS", "x": 1}')
     done = mgr.wait(job.id, 10)
     assert done.status == DONE and done.report_stage == "final" and "--render" in gate.commands[0]
-    assert json.loads((mgr.out / "TCS_narrative.json").read_text()) == {"symbol": "TCS"}
-    assert json.loads((mgr.out / "TCS_analyst_inputs.json").read_text()) == {"symbol": "TCS", "x": 1}
+    assert json.loads((ws / "TCS_narrative.json").read_text()) == {"symbol": "TCS"}
+    assert json.loads((ws / "TCS_analyst_inputs.json").read_text()) == {"symbol": "TCS", "x": 1}
     # a render without analyst inputs applies none: the earlier file is removed
     job, _ = mgr.start_render("TCS", '{"symbol": "TCS"}')
     mgr.wait(job.id, 10)
-    assert not (mgr.out / "TCS_analyst_inputs.json").exists()
+    assert not (ws / "TCS_analyst_inputs.json").exists()
     assert sorted(p.name for p in mgr.dir.iterdir()) == sorted(f"{j.id}.json" for j in mgr.jobs())  # inputs cleaned
+
+
+def test_per_token_workspace_and_job_isolation(tmp_path):
+    gate = Gate()
+    out = tmp_path / "out"
+    mgr = JobManager(_cfg(out), runner=gate)
+    try:
+        # token_a starts TCS; token_b can also start TCS (scoped per token, not colliding)
+        ja, note_a = mgr.start_draft("TCS", token_id="token_a")
+        jb, note_b = mgr.start_draft("TCS", token_id="token_b")
+        assert note_a == "" and note_b == "" and ja.id != jb.id
+        # ownership checks on get() and status(): neither token sees the other's job
+        assert mgr.get(ja.id, token_id="token_a") is ja
+        assert mgr.get(ja.id, token_id="token_b") is None
+        assert mgr.get(jb.id, token_id="token_a") is None
+        assert mgr.status(ja.id, token_id="token_b") is None
+        assert mgr.status(ja.id, token_id="token_a")["job_id"] == ja.id
+        gate.release.set()
+        mgr.wait(ja.id, 10)
+        mgr.wait(jb.id, 10)
+        # fresh draft reuse is scoped per token: token_c starting TCS does NOT reuse token_a's draft
+        jc, note_c = mgr.start_draft("TCS", token_id="token_c")
+        assert note_c == "" and jc.id not in (ja.id, jb.id)
+        mgr.wait(jc.id, 10)
+        reuse_a, note_ra = mgr.start_draft("TCS", token_id="token_a")
+        assert reuse_a.id == ja.id and "fresh" in note_ra
+        # render inputs are isolated: token_b rendering without analyst_inputs leaves token_a's intact
+        ra, _ = mgr.start_render("TCS", '{"symbol": "TCS", "who": "a"}', '{"symbol": "TCS", "ai": 1}',
+                                 token_id="token_a")
+        mgr.wait(ra.id, 10)
+        rb, _ = mgr.start_render("TCS", '{"symbol": "TCS", "who": "b"}', None, token_id="token_b")
+        mgr.wait(rb.id, 10)
+        assert json.loads((mgr.workspace("token_a") / "TCS_narrative.json").read_text())["who"] == "a"
+        assert json.loads((mgr.workspace("token_a") / "TCS_analyst_inputs.json").read_text())["ai"] == 1
+        assert json.loads((mgr.workspace("token_b") / "TCS_narrative.json").read_text())["who"] == "b"
+        assert not (mgr.workspace("token_b") / "TCS_analyst_inputs.json").exists()
+    finally:
+        gate.release.set()
+        mgr.shutdown()
+
+    # restart reloads jobs from every output/<token_id>/.jobs/ and preserves ownership
+    mgr2 = JobManager(_cfg(out), runner=Gate())
+    try:
+        assert mgr2.get(ja.id, token_id="token_a").status == DONE
+        assert mgr2.get(ja.id, token_id="token_b") is None
+        assert mgr2.get(jb.id, token_id="token_b").status == DONE
+        assert mgr2.get(jb.id, token_id="token_a") is None
+    finally:
+        mgr2.shutdown()
 
 
 def test_rate_limit_on_job_starts_per_token(tmp_path):
@@ -218,6 +320,76 @@ def test_rate_limit_on_job_starts_per_token(tmp_path):
         assert c.id not in (a.id, b.id)
         assert len(mgr.jobs()) == 3
     finally:
+        mgr.shutdown()
+
+
+def test_queue_caps_per_token_and_global_and_queue_position(tmp_path):
+    block_events = {}
+    entered = {}
+    lock = threading.Lock()
+
+    def step_runner(job, cmd, env, manager):
+        with lock:
+            ev = block_events.setdefault(job.id, threading.Event())
+            st = entered.setdefault(job.id, threading.Event())
+        st.set()
+        assert ev.wait(30)
+        return 0, ""
+
+    cfg = _cfg(tmp_path / "out", max_parallel=1, max_queued_per_token=2, max_queued=3, rate_limit=4)
+    mgr = JobManager(cfg, runner=step_runner)
+    try:
+        # 1. Start running job for tok-a (max_parallel=1)
+        running, _ = mgr.start_draft("TCS", token_id="tok-a")
+        _wait_status(mgr, running.id, RUNNING, token_id="tok-a")
+        assert running.public()["queue_position"] is None
+
+        # 2. Queue 2 jobs for tok-a -> hits max_queued_per_token=2
+        q1, _ = mgr.start_draft("RELIANCE", token_id="tok-a")
+        q2, _ = mgr.start_draft("MARUTI", token_id="tok-a")
+        assert q1.status == QUEUED and q1.public()["queue_position"] == 1
+        assert q2.status == QUEUED and q2.public()["queue_position"] == 2
+
+        # 3. 3rd queued job for tok-a is rejected with queue_full without consuming the 4th rate_limit slot
+        assert len(mgr.limiter._events["tok-a"]) == 3
+        with pytest.raises(SecurityError) as exc:
+            mgr.start_draft("TATATECH", token_id="tok-a")
+        assert exc.value.code == "queue_full"
+        with pytest.raises(SecurityError) as exc:
+            mgr.start_render("TATATECH", "{}", token_id="tok-a")
+        assert exc.value.code == "queue_full"
+        assert len(mgr.limiter._events["tok-a"]) == 3  # no slot burned on queue_full
+
+        # Returning an already active job still works while the queue is full
+        same, note = mgr.start_draft("TCS", token_id="tok-a")
+        assert same.id == running.id and "already" in note
+
+        # 4. tok-b queues 1 job -> queue_position=3, hitting global max_queued=3
+        q3, _ = mgr.start_draft("TCS", token_id="tok-b")
+        assert q3.status == QUEUED and q3.public()["queue_position"] == 3
+
+        # 5. Global queue_full rejects tok-c WITHOUT consuming tok-c's rate_limit slot
+        with pytest.raises(SecurityError) as exc:
+            mgr.start_draft("TCS", token_id="tok-c")
+        assert exc.value.code == "queue_full"
+        assert len(mgr.limiter._events.get("tok-c", ())) == 0
+
+        # 6. Finish `running`: `q1` becomes RUNNING (queue_position=None), `q2` shifts to 1, `q3` shifts to 2
+        block_events[running.id].set()
+        mgr.wait(running.id, 10)
+        _wait_status(mgr, q1.id, RUNNING, token_id="tok-a")
+        assert q1.public()["queue_position"] is None
+        assert q2.public()["queue_position"] == 1
+        assert q3.public()["queue_position"] == 2
+
+        for j in (q1, q2, q3):
+            with lock:
+                block_events.setdefault(j.id, threading.Event()).set()
+        for j in (q1, q2, q3):
+            assert mgr.wait(j.id, 10).public()["queue_position"] is None
+    finally:
+        for ev in list(block_events.values()):
+            ev.set()
         mgr.shutdown()
 
 
@@ -303,15 +475,16 @@ def test_real_draft_then_render(real):
     assert note == ""
     done = real.wait(job.id, 300)
     assert (done.status, done.exit_code, done.error, done.report_stage) == (DONE, 0, None, "draft"), done.log_tail
+    ws = real.workspace()
     for name in ("TATATECH_Financial_Model.xlsx", "TATATECH_Equity_Research_Report.pdf", "TATATECH_summary.json",
                  "TATATECH_research_pack.json"):
-        assert (real.out / name).is_file(), name
+        assert (ws / name).is_file(), name
     render, note = real.start_render("TATATECH", (AGENT / "TATATECH_narrative.json").read_text(encoding="utf-8"),
                                      (AGENT / "TATATECH_analyst_inputs.json").read_text(encoding="utf-8"))
     assert note == ""
     done = real.wait(render.id, 300)
     assert (done.status, done.exit_code, done.report_stage) == (DONE, 0, "final"), done.log_tail
-    summary = json.loads((real.out / "TATATECH_summary.json").read_text(encoding="utf-8"))
+    summary = json.loads((ws / "TATATECH_summary.json").read_text(encoding="utf-8"))
     assert summary["report_stage"] == "final" and summary["status"] == "ok"
     assert not list(real.out.parent.glob("**/learnings.json"))  # history is off in tests
 

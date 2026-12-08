@@ -585,15 +585,16 @@ equity-agent-server                        # or: python -m equity_agent.server
 |---|---|---|
 | `start_draft` | `ticker`, `refresh` (optional) | A job id, at once. Step 1: data download, model, draft report, research pack |
 | `start_render` | `ticker`, `narrative`, `analyst_inputs` (optional) | A job id, at once. Step 2: final report from the cached data |
-| `job_status` | `job_id` | `queued`, `running`, `done` or `failed`, the CLI exit code and a structured error |
+| `job_status` | `job_id` | `queued` (with 1-based `queue_position`), `running`, `done` or `failed`, the CLI exit code and a structured error |
 | `get_research_pack` | `ticker` or `job_id` | `research_pack.json` of a finished draft |
 | `validate_inputs` | `ticker`, `narrative` and / or `analyst_inputs` | Every error and the narrative lint, without rendering |
 | `get_summary_and_files` | `ticker` or `job_id`, `include_content` (optional) | `summary.json`, the file list, and file content on request |
 
-Every tool returns JSON with `ok`. A refusal is `{"ok": false, "error": {"code": "...", "message": "..."}}` with a
-stable code (`invalid_ticker`, `rate_limited`, `content_too_large`, `invalid_json`, `missing_content`,
-`job_not_found`, `job_not_finished`, `not_found`, `draft_required`). A failed job carries the CLI exit code and its
-name:
+Every tool returns JSON with `ok`. A refusal (`ok: false`) is also marked `isError: true` in the MCP tool result
+while still carrying `{"ok": false, "error": {"code": "...", "message": "..."}}` in `content[0].text`, with a
+stable code (`invalid_ticker`, `rate_limited`, `busy`, `queue_full`, `content_too_large`, `invalid_json`,
+`missing_content`, `job_not_found`, `job_not_finished`, `not_found`, `draft_required`). A failed job carries the
+CLI exit code and its name:
 
 | Exit code | `error.code` |
 |---|---|
@@ -626,68 +627,98 @@ folder. No security rule was changed.
 
 Job rules:
 
-* One job per ticker at a time. A start for a ticker with a queued or running job returns that job with
-  `started: false` and a `note`; a render asked for while a draft runs is not started.
-* A draft finished less than 24 hours ago (and with its research pack still on disk) is returned instead of a new
-  run, unless `refresh` is true.
-* One job runs at a time by default; others wait in the queue. This keeps the Screener request rate at the CLI's.
-* Job state is written to `<output-dir>/.jobs/<job id>.json` on every change. After a restart finished jobs are
-  still there; jobs that were queued or running are marked `failed` with `interrupted: true`.
+* **Per-token workspace isolation.** Each bearer token gets its own directory `<output-dir>/<token_id>/` (including
+  its own `history/` and `.jobs/`), while the Screener HTTP cache stays shared. A token can inspect or download
+  only its own jobs and output files; asking for another token's `job_id` returns `job_not_found`.
+* One job per `(token_id, ticker)` at a time. A start for a ticker with a queued or running job for that token
+  returns that job with `started: false` and a `note`; a render asked for while a draft runs is not started.
+* A draft finished less than 24 hours ago for the same token (and with its research pack still on disk) is
+  returned instead of a new run, unless `refresh` is true.
+* One job runs at a time by default; others wait in the queue (`job_status` reports 1-based `queue_position` while
+  `queued`). The queue is capped at 5 waiting jobs per token and 10 waiting jobs across the server by default,
+  returning `queue_full` (without consuming a job-start rate-limit slot) when full.
+* Job state is written to `<output-dir>/<token_id>/.jobs/<job id>.json` on every change. After a restart finished
+  jobs are still there; jobs that were queued or running are marked `failed` with `interrupted: true`.
 * A render uses exactly the contents passed to `start_render`. Without `analyst_inputs`, none are applied and an
-  analyst-inputs file left by an earlier render is removed.
+  analyst-inputs file left by an earlier render in that token's workspace is removed.
 * A failed render leaves `summary.json` with `"status": "error"`, as the CLI does.
 
 ### Getting the files
 
 `get_summary_and_files` lists each output file with size, SHA-256 and modified time. Two ways to fetch one:
 
-* In the tool call: `include_content=["pdf", "excel"]` returns base64 content for files up to
-  `EQUITY_AGENT_SERVER_MAX_FILE_BYTES` (default 8 MB; a report PDF is about 1.3 MB). This needs nothing but MCP.
-* Over HTTP: `GET /files/<TICKER>/<key>` with the same `Authorization` header (keys: `excel`, `pdf`, `summary`,
-  `research_pack`, `narrative`, `analyst_inputs`, `history`). Better for large files and for handing a link to
-  another program.
+* Over HTTP (recommended first, especially for binary outputs such as `pdf` and `excel`): `GET /files/<TICKER>/<key>`
+  with the same `Authorization` header (keys: `excel`, `pdf`, `summary`, `research_pack`, `narrative`,
+  `analyst_inputs`, `history`). Streams the file without inflating the model's context window.
+* In the tool call: `include_content=[keys]` returns inline base64 content for small files up to
+  `EQUITY_AGENT_SERVER_MAX_FILE_BYTES` (default 1 MB / `1048576` bytes; a full report PDF is typically ~1.2-1.3 MB,
+  so fetch `pdf` and `excel` via `GET /files/<TICKER>/<key>`, or raise `EQUITY_AGENT_SERVER_MAX_FILE_BYTES` if an
+  MCP-only path is required).
 
 Both serve only the ticker's known output files; no other path can be named.
 
 ### Security
 
-* **Bearer token.** `EQUITY_AGENT_SERVER_TOKEN` is required (at least 16 characters; several tokens separated by
-  commas, one per client). The server does not start without it. Every request, including downloads, must send
-  `Authorization: Bearer <token>`; the comparison is constant-time. Only `GET /healthz` is open and returns
-  `{"status": "ok"}`.
-* **HTTPS only.** Give the server a certificate (`--tls-cert`, `--tls-key`) and it serves HTTPS itself. Or put it
-  behind a TLS-terminating proxy and say so with `EQUITY_AGENT_SERVER_BEHIND_TLS_PROXY=1`. Without either it
-  refuses any address except loopback (`127.0.0.1`, the default), where plain HTTP never leaves the machine.
-* **Files.** Tools read and write only inside the output directory (and the engine its cache directory). Paths are
-  resolved, symlinks included, and anything outside is refused.
+* **Bearer token (header-configured MCP clients only).** `EQUITY_AGENT_SERVER_TOKEN` is required (at least 16
+  characters and at least 8 distinct characters; several tokens separated by commas, one per client). The server
+  does not start without it. Every request, including downloads, must send `Authorization: Bearer <token>`; the
+  comparison is constant-time. Static bearer authentication supports header-configured MCP clients (such as Hermes,
+  Claude Code and Cursor configured with an `Authorization` header) and does **not** implement OAuth 2.1 dynamic
+  discovery or protected-resource metadata. Only `GET /healthz` is open and returns `{"status": "ok"}`.
+* **HTTPS, reverse-proxy trust and `ALLOWED_HOSTS`.** Give the server a certificate (`--tls-cert`, `--tls-key`)
+  and it serves HTTPS itself. Or put it behind a TLS-terminating proxy and say so with
+  `EQUITY_AGENT_SERVER_BEHIND_TLS_PROXY=1` (forwarded headers are trusted only from `EQUITY_AGENT_SERVER_PROXY_IPS`,
+  default `127.0.0.1`). Without either it refuses any address except loopback (`127.0.0.1`, the default), where
+  plain HTTP never leaves the machine. When binding to a non-loopback address, set
+  `EQUITY_AGENT_SERVER_ALLOWED_HOSTS` (for example `equity.example.com`) to enforce DNS-rebinding (`Host` and
+  `Origin` header) checks; leaving it unset on a non-loopback bind logs a start-up warning and disables those
+  header checks.
+* **Files and per-token isolation.** Tools and `GET /files/<TICKER>/<key>` read and write only inside the caller
+  token's `<output-dir>/<token_id>/` workspace (and the engine its shared cache directory). Paths are resolved,
+  symlinks included, and anything outside is refused.
 * **Ticker.** Checked against `[A-Z0-9][A-Z0-9&-_.]{0,19}` after upper-casing and dropping `.NS` / `.BO`; `..` is
   refused. The ticker becomes part of a file name, a URL and a command line.
-* **Content, not paths.** The narrative and analyst inputs are passed as JSON content (a string or an object),
-  each capped at `EQUITY_AGENT_SERVER_MAX_INPUT_BYTES` (default 512 KB). A file path is rejected as invalid JSON.
-* **Rate limit.** 20 new jobs per hour per token by default. Returning an existing job does not count.
-  `validate_inputs` never uses the network.
+* **Request and content size limits.** Raw HTTP request bodies (both `Content-Length` and chunked streams) are
+  capped before JSON parsing at `EQUITY_AGENT_SERVER_MAX_REQUEST_BYTES` (default `2 * max_input_bytes + 65536` =
+  1,114,112 bytes), returning HTTP 413 (`request_too_large`). The `narrative` and `analyst_inputs` arguments are
+  passed as JSON content (an object or JSON string), each capped at `EQUITY_AGENT_SERVER_MAX_INPUT_BYTES` (default
+  512 KB); file paths are rejected.
+* **Rate limits and concurrency guards.** 20 new jobs per hour per token by default (returning an existing job or
+  `queue_full` does not count). `validate_inputs` never uses the network, has its own limit of 120 calls per hour
+  per token (`rate_limited` with `retry_after`), and returns `busy` (`retry_after: 2`) immediately without
+  blocking worker threads if another validation is already running.
+* **Container hardening.** The `Dockerfile` runs as an unprivileged `USER app` (`HOME=/home/app`) with ownership
+  limited to `/app/output`, `/app/cache` and `/home/app`.
 
 ### Environment variables
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `EQUITY_AGENT_SERVER_TOKEN` | none (required) | Bearer token(s), comma-separated. Environment only, never a flag |
+| `EQUITY_AGENT_SERVER_TOKEN` | none (required) | Bearer token(s), comma-separated (>=16 chars, >=8 distinct chars). Environment only, never a flag |
 | `EQUITY_AGENT_SERVER_HOST` / `--host` | `127.0.0.1` | Bind address |
 | `EQUITY_AGENT_SERVER_PORT` / `--port` | `8765` | Port |
 | `EQUITY_AGENT_SERVER_TLS_CERT`, `EQUITY_AGENT_SERVER_TLS_KEY` / `--tls-cert`, `--tls-key` | none | Certificate and key files; the server then serves HTTPS |
 | `EQUITY_AGENT_SERVER_BEHIND_TLS_PROXY` / `--behind-tls-proxy` | off | A TLS proxy is in front: allow plain HTTP on a non-loopback address |
-| `EQUITY_AGENT_SERVER_ALLOWED_HOSTS` | none | Comma-separated `Host` header values to accept (DNS-rebinding check). On loopback only localhost names are accepted by default |
-| `EQUITY_AGENT_OUTPUT_DIR` / `--output-dir` | `./output` | Output folder; job state is in `.jobs/` inside it |
-| `EQUITY_AGENT_CACHE_DIR` / `--cache-dir` | `./cache` | Screener / yfinance cache |
+| `EQUITY_AGENT_SERVER_PROXY_IPS` / `--proxy-ips` | `127.0.0.1` | Trusted proxy IP(s) or CIDR(s) for forwarded headers when `--behind-tls-proxy` is set |
+| `EQUITY_AGENT_SERVER_ALLOWED_HOSTS` | none | Comma-separated `Host` header values to accept (DNS-rebinding and `Origin` check). Set this on non-loopback binds |
+| `EQUITY_AGENT_OUTPUT_DIR` / `--output-dir` | `./output` | Root output folder; each token writes inside `<output-dir>/<token_id>/` |
+| `EQUITY_AGENT_CACHE_DIR` / `--cache-dir` | `./cache` | Shared Screener / yfinance cache |
 | `EQUITY_AGENT_SERVER_OFFLINE` / `--offline` | off | Run the engine on cached data only |
 | `EQUITY_AGENT_SERVER_RATE_LIMIT`, `EQUITY_AGENT_SERVER_RATE_WINDOW` | `20`, `3600` | New jobs per window (seconds), per token |
+| `EQUITY_AGENT_SERVER_MAX_VALIDATES_PER_HOUR` / `--max-validates-per-hour` | `120` | `validate_inputs` calls per hour, per token |
 | `EQUITY_AGENT_SERVER_MAX_INPUT_BYTES` | `524288` | Size cap for the narrative and for the analyst inputs |
-| `EQUITY_AGENT_SERVER_MAX_FILE_BYTES` | `8388608` | Largest file returned as base64 |
+| `EQUITY_AGENT_SERVER_MAX_REQUEST_BYTES` / `--max-request-bytes` | `2 * max_input_bytes + 65536` | Raw HTTP request-body limit enforced before JSON parsing (413) |
+| `EQUITY_AGENT_SERVER_MAX_FILE_BYTES` | `1048576` | Largest file returned inline as base64 (`include_content`); use `GET /files/<TICKER>/<key>` for binary outputs |
 | `EQUITY_AGENT_SERVER_DRAFT_TTL` | `86400` | Seconds a finished draft counts as fresh |
 | `EQUITY_AGENT_SERVER_JOB_TIMEOUT` | `1800` | Seconds before a running job is stopped |
 | `EQUITY_AGENT_SERVER_MAX_PARALLEL` | `1` | Jobs running at once |
+| `EQUITY_AGENT_SERVER_MAX_QUEUED_PER_TOKEN` / `--max-queued-per-token` | `5` | Maximum waiting jobs per token |
+| `EQUITY_AGENT_SERVER_MAX_QUEUED` / `--max-queued` | `10` | Maximum waiting jobs across the server |
 
 ### Client configuration
+
+Bearer authentication is for **header-configured MCP clients** (clients that send a static `Authorization: Bearer ...`
+header on every request; OAuth 2.1 dynamic discovery is not used).
 
 Hermes (`~/.hermes/config.yaml`; key names as in the Hermes Agent MCP documentation at the time of writing, check
 your version):
@@ -738,12 +769,16 @@ The same image runs the tool server; override the entry point. Behind a TLS-term
 ```bash
 docker run -d -p 127.0.0.1:8765:8765 \
   -v "$PWD/output:/app/output" -v "$PWD/cache:/app/cache" \
-  -e EQUITY_AGENT_SERVER_TOKEN="$(openssl rand -hex 32)" -e EQUITY_AGENT_SERVER_BEHIND_TLS_PROXY=1 \
+  -e EQUITY_AGENT_SERVER_TOKEN="$(openssl rand -hex 32)" \
+  -e EQUITY_AGENT_SERVER_BEHIND_TLS_PROXY=1 \
+  -e EQUITY_AGENT_SERVER_ALLOWED_HOSTS="equity.example.com" \
   --entrypoint equity-agent-server equity-agent --host 0.0.0.0
 ```
 
-With its own certificate instead: mount it (`-v "$PWD/certs:/certs:ro"`), drop the proxy variable and add
-`--tls-cert /certs/fullchain.pem --tls-key /certs/privkey.pem`. Inside a container the server must bind to
+Set `EQUITY_AGENT_SERVER_PROXY_IPS` (default `127.0.0.1`) to the proxy container's IP or bridge CIDR when the
+reverse proxy reaches the container from a non-loopback address. With its own certificate instead: mount it
+(`-v "$PWD/certs:/certs:ro"`), drop `EQUITY_AGENT_SERVER_BEHIND_TLS_PROXY`, keep `EQUITY_AGENT_SERVER_ALLOWED_HOSTS`
+and add `--tls-cert /certs/fullchain.pem --tls-key /certs/privkey.pem`. Inside a container the server must bind to
 `0.0.0.0`, which it accepts only with one of the two.
 
 ## Tests

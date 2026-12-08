@@ -12,16 +12,35 @@ variable ``current_token_id`` for the rate limit.
 """
 from __future__ import annotations
 
+import asyncio
 import contextvars
 import json
 from typing import Optional
 
-from .security import SecurityError, TokenSet, normalise_ticker
+from .security import SecurityError, TokenSet, normalise_ticker, token_workspace
 from .service import output_file
 
 current_token_id: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("equity_agent_token_id", default=None)
 SCOPE_KEY = "equity_agent.token_id"
 CHUNK = 1 << 16
+DEFAULT_MAX_REQUEST_BYTES = 2 * 512 * 1024 + 65536
+
+
+class _RequestTooLarge(Exception):
+    """Raised internally when streaming request chunks exceed ``max_request_bytes``."""
+
+
+def _parse_content_length(scope) -> Optional[int]:
+    raw_values = [v.decode("latin-1") for k, v in (scope.get("headers") or ()) if k.lower() == b"content-length"]
+    if not raw_values:
+        return None
+    parts = [p.strip() for raw in raw_values for p in raw.split(",")]
+    if not parts or any(not (p.isascii() and p.isdigit()) for p in parts):
+        raise ValueError("Malformed Content-Length header.")
+    values = {int(p) for p in parts}
+    if len(values) != 1:
+        raise ValueError("Conflicting Content-Length headers.")
+    return values.pop()
 
 
 async def _send_json(send, status: int, body: dict, headers=()) -> None:
@@ -39,13 +58,23 @@ def _header(scope, name: bytes) -> Optional[str]:
     return None
 
 
-class BearerAuth:
-    """ASGI middleware: bearer check, health route and the authenticated download route."""
+def _resolve_download(output_dir, tid: str, sym: str, key_or_name: str):
+    ws = token_workspace(output_dir, tid)
+    found = output_file(ws, sym, key_or_name)
+    if found is None:
+        return None
+    path, name, media = found
+    return path, name, media, path.stat().st_size
 
-    def __init__(self, app, tokens: TokenSet, output_dir=None):
+
+class BearerAuth:
+    """ASGI middleware: bearer check, request-body cap, health route and the authenticated download route."""
+
+    def __init__(self, app, tokens: TokenSet, output_dir=None, max_request_bytes: int = DEFAULT_MAX_REQUEST_BYTES):
         self.app = app
         self.tokens = tokens
         self.output_dir = output_dir
+        self.max_request_bytes = int(max_request_bytes)
 
     async def __call__(self, scope, receive, send):
         kind = scope["type"]
@@ -63,16 +92,66 @@ class BearerAuth:
             return await _send_json(send, 401, {"error": "unauthorized",
                                                 "message": "Send 'Authorization: Bearer <token>'."},
                                     headers=[(b"www-authenticate", b'Bearer realm="equity-agent"')])
+        try:
+            content_length = _parse_content_length(scope)
+        except ValueError:
+            return await _send_json(send, 400, {"ok": False, "error": "invalid_content_length",
+                                                "message": "Malformed Content-Length header."})
+        if content_length is not None and content_length > self.max_request_bytes:
+            return await _send_json(
+                send, 413,
+                {"ok": False, "error": "request_too_large",
+                 "message": f"Request body ({content_length:,} bytes) exceeds the {self.max_request_bytes:,}-byte limit."},
+                headers=[(b"connection", b"close")],
+            )
         scope[SCOPE_KEY] = tid
         reset = current_token_id.set(tid)
         try:
             if path.startswith("/files/") and self.output_dir is not None:
-                return await self._download(scope, send)
-            return await self.app(scope, receive, send)
+                return await self._download(scope, send, tid)
+            return await self._forward_limited(scope, receive, send)
         finally:
             current_token_id.reset(reset)
 
-    async def _download(self, scope, send):
+    async def _forward_limited(self, scope, receive, send):
+        received = 0
+        too_large = False
+        response_started = False
+
+        async def limited_receive():
+            nonlocal received, too_large
+            if too_large:
+                raise _RequestTooLarge()
+            msg = await receive()
+            if msg.get("type") == "http.request":
+                received += len(msg.get("body") or b"")
+                if received > self.max_request_bytes:
+                    too_large = True
+                    raise _RequestTooLarge()
+            return msg
+
+        async def guarded_send(msg):
+            nonlocal response_started
+            if too_large:
+                return
+            if msg.get("type") == "http.response.start":
+                response_started = True
+            await send(msg)
+
+        try:
+            await self.app(scope, limited_receive, guarded_send)
+        except BaseException as exc:
+            if isinstance(exc, (KeyboardInterrupt, SystemExit, asyncio.CancelledError)) or not too_large:
+                raise
+        if too_large and not response_started:
+            await _send_json(
+                send, 413,
+                {"ok": False, "error": "request_too_large",
+                 "message": f"Request body exceeds the {self.max_request_bytes:,}-byte limit."},
+                headers=[(b"connection", b"close")],
+            )
+
+    async def _download(self, scope, send, tid: str):
         if scope.get("method") not in ("GET", "HEAD"):
             return await _send_json(send, 405, {"error": "method_not_allowed"}, headers=[(b"allow", b"GET, HEAD")])
         parts = scope["path"][len("/files/"):].split("/")
@@ -80,15 +159,14 @@ class BearerAuth:
             if len(parts) != 2 or not parts[1]:
                 raise SecurityError("not_found", "Use /files/<TICKER>/<key>.")
             sym = normalise_ticker(parts[0])
-            found = output_file(self.output_dir, sym, parts[1])
+            found = await asyncio.to_thread(_resolve_download, self.output_dir, tid, sym, parts[1])
         except SecurityError as exc:
             status = 404 if exc.code == "not_found" else 400
             return await _send_json(send, status, {"error": exc.code, "message": exc.message})
         if found is None:
             return await _send_json(send, 404, {"error": "not_found",
                                                 "message": "Not one of this ticker's output files."})
-        path, name, media = found
-        size = path.stat().st_size
+        path, name, media, size = found
         filename = name.rsplit("/", 1)[-1].replace('"', "")
         await send({"type": "http.response.start", "status": 200,
                     "headers": [(b"content-type", media.encode()), (b"content-length", str(size).encode()),
@@ -96,13 +174,18 @@ class BearerAuth:
                                 (b"cache-control", b"no-store"), (b"x-content-type-options", b"nosniff")]})
         if scope.get("method") == "HEAD":
             return await send({"type": "http.response.body", "body": b""})
-        sent = 0
-        with path.open("rb") as fh:
+        if size == 0:
+            return await send({"type": "http.response.body", "body": b"", "more_body": False})
+        fh = await asyncio.to_thread(path.open, "rb")
+        try:
+            sent = 0
             while sent < size:
-                chunk = fh.read(min(CHUNK, size - sent))
+                chunk = await asyncio.to_thread(fh.read, min(CHUNK, size - sent))
                 if not chunk:
                     break
                 sent += len(chunk)
                 await send({"type": "http.response.body", "body": chunk, "more_body": sent < size})
-        if sent < size:  # the file shrank while it was being sent: close the body
-            await send({"type": "http.response.body", "body": b"", "more_body": False})
+            if sent < size:  # the file shrank while it was being sent: close the body
+                await send({"type": "http.response.body", "body": b"", "more_body": False})
+        finally:
+            await asyncio.to_thread(fh.close)
