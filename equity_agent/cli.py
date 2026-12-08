@@ -107,6 +107,9 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--refresh", action="store_true",
                     help="Ignore the cache and download fresh data (coverage mode: also re-run tickers whose "
                          "result is still fresh)")
+    ap.add_argument("--refresh-market", action="store_true",
+                    help="Refresh the 10-year G-sec yield and derived INR risk-free rate in config/market.json "
+                         "(CCIL, then RBI) before running; cannot be combined with --offline")
     ap.add_argument("--offline", action="store_true", help="Use cached data only (no network)")
     ap.add_argument("--monte-carlo", action="store_true",
                     help="Add the Monte Carlo distribution of the target (stored snapshot; same as "
@@ -136,6 +139,29 @@ def build_parser() -> argparse.ArgumentParser:
     return ap
 
 
+def _refresh_market(args) -> "int | None":
+    """Update ``config/market.json`` in place when ``--refresh-market`` is given; return exit code on error."""
+    from . import config as config_mod, market_refresh
+    from .errors import NetworkError
+
+    try:
+        if args.offline:
+            raise NetworkError("--offline cannot be combined with --refresh-market: refreshing G-sec yields requires "
+                               "network access.")
+        prop = market_refresh.refresh(config_mod.CONFIG_PATH, write=True)
+    except EquityAgentError as exc:
+        if args.ticker is not None:
+            out = Path(args.output_dir)
+            out.mkdir(parents=True, exist_ok=True)
+            _write_error(out, _symbol(args.ticker), exc.__class__.__name__, str(exc), exc.exit_code)
+        print(f"ERROR ({exc.__class__.__name__}): {exc}", file=sys.stderr)
+        return exc.exit_code
+    state = "updated" if prop.changed else "unchanged"
+    print(f"Market inputs {state} ({prop.quote.as_of}: 10Y G-sec {prop.new['gsec_10y_yield']:.2%}, "
+          f"Rf {prop.new['risk_free_rate']:.2%})", file=sys.stderr)
+    return None
+
+
 def main(argv=None) -> int:
     ap = build_parser()
     args = ap.parse_args(argv)
@@ -147,10 +173,18 @@ def main(argv=None) -> int:
             if value:
                 ap.error(f"{flag} works with --ticker only: coverage mode (--tickers / --watchlist) produces "
                          f"drafts; render each final report with --ticker <SYMBOL> --render.")
+        if args.refresh_market:
+            err = _refresh_market(args)
+            if err is not None:
+                return err
         return _run_coverage(ap, args)
+    if args.refresh_if_new_results and args.render:
+        ap.error("--refresh-if-new-results re-runs a draft with fresh data; it cannot be combined with --render.")
+    if args.refresh_market:
+        err = _refresh_market(args)
+        if err is not None:
+            return err
     if args.refresh_if_new_results:
-        if args.render:
-            ap.error("--refresh-if-new-results re-runs a draft with fresh data; it cannot be combined with --render.")
         return _run_if_new_results(args)
     return _run_single(args)
 
