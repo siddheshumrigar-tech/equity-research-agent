@@ -10,8 +10,287 @@ from reportlab.platypus import Paragraph, Spacer
 
 from ..common import R
 from ..layout import section_title
-from ..styles import CONTENT_W, data_table, fmt_pct
+from ..styles import CONTENT_W, RS, data_table, fmt_num, fmt_pct, fmt_pp, fmt_rs
 from ...drivers import DRIVER_ORDER
+
+_OUTCOME_LABELS = {
+    "met": "Met",
+    "beaten": "Beaten",
+    "missed": "Missed",
+    "not_scored": "Not scored",
+}
+
+
+def _cr_text(v: float) -> str:
+    d = 2 if 0 < abs(v) < 10 and round(v, 2) != round(v, 0) else 0
+    v = 0.0 if round(v, d) == 0 else v
+    s = f"{abs(v):,.{d}f}"
+    return f"-{RS}{s}" if v < 0 else f"{RS}{s}"
+
+
+def _other_val(v: float) -> str:
+    v = 0.0 if abs(v) < 1e-12 else v
+    return f"{v:,.0f}" if v == round(v) else f"{v:,.2f}".rstrip("0").rstrip(".")
+
+
+def _gval(v, unit: str, unit_label: str) -> str:
+    if v is None:
+        return "n/a"
+    fv = float(v)
+    if unit == "pct":
+        return fmt_pct(fv, 1)
+    if unit == "pct_of_revenue":
+        return f"{fmt_pct(fv, 1)} of rev."
+    if unit == "cr":
+        return f"{_cr_text(fv)} Cr"
+    s = _other_val(fv)
+    return f"{s} {escape(unit_label)}".strip() if unit_label else s
+
+
+def _guided_text(e: dict) -> str:
+    unit = str(e.get("unit") or "").strip()
+    unit_label = str(e.get("unit_label") or unit).strip()
+    if e.get("value") is not None:
+        return _gval(e["value"], unit, unit_label)
+    if e.get("low") is not None and e.get("high") is not None:
+        lo, hi = float(e["low"]), float(e["high"])
+        if unit == "pct":
+            return f"{fmt_pct(lo, 1)} to {fmt_pct(hi, 1)}"
+        if unit == "pct_of_revenue":
+            return f"{fmt_pct(lo, 1)} to {fmt_pct(hi, 1)} of rev."
+        if unit == "cr":
+            return f"{_cr_text(lo)} to {_cr_text(hi)} Cr"
+        base = f"{_other_val(lo)} to {_other_val(hi)}"
+        return f"{base} {escape(unit_label)}".strip() if unit_label else base
+    return "n/a"
+
+
+def _variance_text(e: dict) -> str:
+    status = e.get("status") or "not_scored"
+    if status == "not_scored":
+        return escape(str(e.get("reason") or "Not yet scored."))
+    unit = str(e.get("unit") or "").strip()
+    diff = e.get("difference")
+    dpct = e.get("difference_pct")
+    direction = e.get("direction")
+    two_sided = e.get("metric") in ("capex", "tax_rate")
+    if unit in ("pct", "pct_of_revenue"):
+        d_str = fmt_pp(diff, 1, signed=True)
+        if status == "met" and e.get("value") is None:
+            txt = "Within guided range"
+        elif status == "met":
+            txt = f"{d_str} (within tolerance)"
+        elif two_sided and direction in ("above", "below"):
+            txt = f"{d_str} ({direction} guidance)"
+        else:
+            txt = d_str
+    elif unit == "cr":
+        if status == "met" and e.get("value") is None:
+            txt = "Within guided range"
+        else:
+            dv = 0.0 if diff is None or round(float(diff), 0) == 0 else float(diff)
+            sgn = "+" if dv > 0 else ("-" if dv < 0 else "")
+            cr_s = f"{sgn}{RS}{abs(dv):,.0f} Cr"
+            pct_s = f" ({fmt_pct(dpct, 1, signed=True)})" if dpct is not None else ""
+            if status == "met":
+                txt = f"{cr_s}{pct_s} (within tolerance)"
+            elif two_sided and direction in ("above", "below"):
+                txt = f"{cr_s}{pct_s} ({direction} guidance)"
+            else:
+                txt = f"{cr_s}{pct_s}"
+    else:
+        txt = escape(str(direction or ""))
+    if e.get("actual_period"):
+        txt += f" ({escape(str(e['actual_period']))})"
+    return txt
+
+
+def guidance_scorecard(r: R) -> list:
+    """Exhibit table scoring recorded management guidance against reported Screener actuals."""
+    gs = getattr(r.res, "guidance_scoring", None)
+    entries = list((gs or {}).get("entries") or [])
+    if not entries:
+        return []
+    w = CONTENT_W
+    rows = [[r.P("Period", "thl"), r.P("Metric", "thl"), r.P("Guided", "th"), r.P("Reported Actual", "th"),
+             r.P("Outcome", "thl"), r.P("Variance / Reason", "thl")]]
+    for e in entries:
+        unit = str(e.get("unit") or "").strip()
+        unit_label = str(e.get("unit_label") or unit).strip()
+        status = e.get("status") or "not_scored"
+        metric_lbl = escape(str(e.get("label") or (e.get("metric") or "").replace("_", " ").capitalize()))
+        period_lbl = escape(str(e.get("period") or "n/a"))
+        actual_lbl = _gval(e.get("actual"), unit, unit_label) if e.get("actual") is not None else "n/a"
+        outcome_lbl = _OUTCOME_LABELS.get(status, "Not scored")
+        outcome_style = "tdlb" if status in ("met", "beaten", "missed") else "tdl"
+        rows.append([
+            r.P(period_lbl, "tdl"),
+            r.P(metric_lbl, "tdl"),
+            r.P(_guided_text(e), "td"),
+            r.P(actual_lbl, "td"),
+            r.P(outcome_lbl, outcome_style),
+            r.P(_variance_text(e), "small"),
+        ])
+    tr = (gs or {}).get("track_record") or {}
+    met_n = tr.get("met", sum(1 for x in entries if x.get("status") == "met"))
+    beat_n = tr.get("beaten", sum(1 for x in entries if x.get("status") == "beaten"))
+    miss_n = tr.get("missed", sum(1 for x in entries if x.get("status") == "missed"))
+    unscored_n = tr.get("not_scored", sum(1 for x in entries if x.get("status") == "not_scored"))
+    caption = f"Scorecard: {met_n} met, {beat_n} beaten, {miss_n} missed, {unscored_n} not yet scored"
+    extras = []
+    if tr.get("hit_rate") is not None:
+        extras.append(f"hit rate {fmt_pct(tr['hit_rate'], 0)}")
+    if tr.get("average_miss_pp") is not None:
+        extras.append(f"avg miss {fmt_pp(tr['average_miss_pp'], 1, signed=False)}")
+    if tr.get("average_miss_pct") is not None:
+        extras.append(f"avg miss {fmt_pct(tr['average_miss_pct'], 1)}")
+    caption += f" ({'; '.join(extras)})." if extras else "."
+    widths = [w * 0.10, w * 0.20, w * 0.16, w * 0.14, w * 0.11]
+    widths.append(w - sum(widths))
+    t = data_table(r.theme, rows, widths)
+    keep = len(entries) <= 8
+    ex = r.ex.make(
+        "Management guidance scorecard: guided vs reported actuals",
+        [t, Spacer(1, 2), r.P(caption, "small")],
+        "Screener.in reported figures, analyst_inputs.json and report history (no effect on the model)",
+        keep=keep,
+    )
+    return [ex] if keep else ex
+
+
+def _market_series_for_track_record(res):
+    md = getattr(res, "market", None)
+    if md is None:
+        return [], [], "no cached market data"
+    dates = list(getattr(md, "price_dates", None) or [])
+    unadj = list(getattr(md, "price_close_unadj", None) or [])
+    if dates and len(unadj) == len(dates):
+        return dates, unadj, "traded closes"
+    closes = list(getattr(md, "price_close", None) or [])
+    if dates and len(closes) == len(dates):
+        return dates, closes, "dividend-adjusted closes"
+    return [], [], "no cached price history"
+
+
+def _fmt_rev_val(key: str, val) -> str:
+    if val is None:
+        return "n/a"
+    if key == "rating" or isinstance(val, str):
+        return escape(str(val))
+    if key in ("eps", "bvps"):
+        return fmt_rs(float(val), 2)
+    if key == "target":
+        return fmt_rs(float(val), 0)
+    return f"{_cr_text(float(val))} Cr"
+
+
+def prior_report_track_record(r: R) -> list:
+    """Compact Prior Report Revision & Track Record summary/table in the appendix when prior reports exist."""
+    from ... import track_record as tr_mod
+    from ...history import per_date
+
+    res = r.res
+    est_changes = list(getattr(res, "estimate_changes", None) or [])
+    alt_changes = getattr(res, "changes", None)
+    if not est_changes and isinstance(alt_changes, list):
+        est_changes = list(alt_changes)
+    cur = getattr(res, "history_record", None)
+    prev = getattr(res, "history_previous", None)
+    cur_date = cur.get("date") if isinstance(cur, dict) else None
+    hist_records = list(getattr(res, "history", None) or [])
+    prior_recs = [rec for rec in per_date(hist_records) if not cur_date or rec.get("date", "") < cur_date]
+
+    tr = getattr(res, "track_record", None)
+    if tr is None and prior_recs:
+        dates, closes, basis = _market_series_for_track_record(res)
+        tr = tr_mod.evaluate(prior_recs, dates, closes, basis)
+
+    tr_rows = list((tr or {}).get("reports") or [])
+    has_dict_changes = isinstance(alt_changes, dict) and bool(alt_changes)
+    if not est_changes and not has_dict_changes and not tr_rows:
+        return []
+
+    w = CONTENT_W
+    notes: List[str] = []
+    if est_changes:
+        prev_date = prev.get("date") if isinstance(prev, dict) else None
+        by_key = {row.get("key"): row for row in est_changes}
+        parts = []
+        r_row = by_key.get("rating")
+        if r_row and r_row.get("old") is not None:
+            parts.append(f"rating {escape(str(r_row['old']))} to {escape(str(r_row['new']))} ({r_row.get('change')})")
+        t_row = by_key.get("target")
+        if t_row and t_row.get("old") is not None:
+            ch = f" ({fmt_pct(t_row['change'], 1, signed=True)})" if isinstance(t_row.get("change"), (int, float)) else ""
+            parts.append(f"12m target {_fmt_rev_val('target', t_row['old'])} to {_fmt_rev_val('target', t_row['new'])}{ch}")
+        head = f"Revision vs {escape(str(prev_date))}" if prev_date else "Revision vs prior report"
+        if parts:
+            notes.append(f"{head}: {'; '.join(parts)}.")
+    elif has_dict_changes and alt_changes.get("text"):
+        notes.append(f"Revision vs {escape(str(alt_changes.get('previous_date') or 'prior report'))}: "
+                     f"{escape(str(alt_changes['text']))}.")
+
+    if tr_rows:
+        line = tr_mod.one_line(tr)
+        hit = (f" (directional hit rate {fmt_pct(tr['hit_rate'], 0)}"
+               + (f", closes as of {escape(str(tr['as_of']))}" if tr.get("as_of") else "") + ")"
+               if tr.get("hit_rate") is not None else "")
+        if line:
+            notes.append(f"Track record: {escape(line)}{hit}.")
+        rows = [[r.P("Report Date", "thl"), r.P("Rating", "thl"), r.P("Report Price", "th"),
+                 r.P("12m Target", "th"), r.P("Latest Close", "th"), r.P("Return Since", "th"),
+                 r.P("Outcome", "thl")]]
+        for row in tr_rows:
+            ret = fmt_pct(row["return_since"], 1, signed=True) if row.get("return_since") is not None else "n/a"
+            dm = row.get("direction_matched")
+            tr_hit = row.get("target_reached")
+            if dm is True:
+                outcome = "Direction matched" + ("; target reached" if tr_hit is True
+                                                 else "; target not reached" if tr_hit is False else "")
+            elif dm is False:
+                outcome = "Direction missed" + ("; target reached" if tr_hit is True else "")
+            else:
+                outcome = escape(str(row.get("note") or "Pending"))
+            rows.append([
+                r.P(escape(str(row.get("date") or "n/a")), "tdl"),
+                r.P(escape(str(row.get("rating") or "n/a")), "tdlb"),
+                r.P(fmt_rs(row.get("price"), 0), "td"),
+                r.P(fmt_rs(row.get("target"), 0), "td"),
+                r.P(fmt_rs(row.get("price_now"), 0), "td"),
+                r.P(ret, "td"),
+                r.P(outcome, "small"),
+            ])
+        widths = [w * 0.13, w * 0.10, w * 0.12, w * 0.12, w * 0.12, w * 0.12]
+        widths.append(w - sum(widths))
+        t = data_table(r.theme, rows, widths)
+        n_rows = len(tr_rows)
+    else:
+        rows = [[r.P("Item", "thl"), r.P("Prior", "th"), r.P("Current", "th"), r.P("Revision", "th")]]
+        for row in est_changes:
+            k = str(row.get("key") or "")
+            ch = row.get("change")
+            ch_txt = escape(ch) if isinstance(ch, str) else (fmt_pct(ch, 1, signed=True) if ch is not None else "n/a")
+            bold = k in ("target", "rating")
+            rows.append([
+                r.P(escape(str(row.get("item") or "")), "tdlb" if bold else "tdl"),
+                r.P(_fmt_rev_val(k, row.get("old")), "td"),
+                r.P(_fmt_rev_val(k, row.get("new")), "tdb" if bold else "td"),
+                r.P(ch_txt, "tdb" if bold else "td"),
+            ])
+        widths = [w * 0.40, w * 0.20, w * 0.20, w * 0.20]
+        t = data_table(r.theme, rows, widths)
+        n_rows = len(est_changes)
+
+    sym = res.fin.symbol
+    body = [t] + ([Spacer(1, 2), r.P(" ".join(notes), "small")] if notes else [])
+    keep = n_rows <= 8
+    ex = r.ex.make(
+        "Prior report revision and track record",
+        body,
+        f"Report history (output/history/{sym}.jsonl) and cached market closes ({sym}.NS); dividends excluded",
+        keep=keep,
+    )
+    return [Paragraph("Prior Report Revision &amp; Track Record", r.st["h2"])] + ([ex] if keep else ex)
 
 
 def assumptions(r: R, num: int) -> list:
@@ -74,6 +353,7 @@ def assumptions(r: R, num: int) -> list:
                              data_table(r.theme, rows, [w * 0.26, w * 0.14, w * 0.12, w * 0.28, w * 0.2]),
                              "analyst_inputs.json; full references on the Sources page. Guidance is stored with each "
                              "final report and scored against reported figures once they are published."))
+    out += guidance_scorecard(r)
     return out
 
 
@@ -134,6 +414,7 @@ def data_notes(r: R, num: int) -> list:
         out.append(Paragraph("Analyst input sources (analyst_inputs.json)", st["h2"]))
         for s in srcs:
             out.append(Paragraph(linked(s, col), left))
+    out += prior_report_track_record(r)
     out.append(Paragraph("Methodology", st["h2"]))
     meth = [
         "Forecast: 3-statement model. FY1 revenue = year to date + last year's remaining quarters x (1 + year-to-date "

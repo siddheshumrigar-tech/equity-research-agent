@@ -13,6 +13,7 @@ from equity_agent.financials import build_financials
 from equity_agent.screener_client import ScreenerClient, parse_company_page
 
 from conftest import FIXTURES, ROOT
+from lender_utils import LENDER_FIXTURES, LENDERS
 
 NON_FINANCIAL = ("TCS", "TATATECH", "MARUTI", "ASIANPAINT", "RELIANCE")
 PEER_ROW = ('<table><tr data-row-company-id="1"><td><a href="/company/INFY/consolidated/">Infosys</a></td></tr>'
@@ -21,6 +22,10 @@ PEER_ROW = ('<table><tr data-row-company-id="1"><td><a href="/company/INFY/conso
 
 def page(symbol="TCS"):
     return (FIXTURES / symbol / "consolidated" / "page.html").read_text(encoding="utf-8")
+
+
+def lender_page(symbol="HDFCBANK", view="consolidated"):
+    return (LENDER_FIXTURES / symbol / view / "page.html").read_text(encoding="utf-8")
 
 
 def edit(html, fn):
@@ -141,7 +146,75 @@ def test_top_ratios_company_id_and_bank_layout():
     no_id = lc.check_page(edit(page(), drop_id), "TCS", False)
     assert len(no_id) == 1 and "data-company-id" in no_id[0].message and "layout may have changed" in no_id[0].message
     bank = lc.check_page(page("HDFCBANK"), "HDFCBANK", False)
-    assert len(bank) == 1 and "bank statement layout" in bank[0].message
+    assert lc.errors(bank) == []  # auto-detected lender layout; missing Promoters row is optional (warning only)
+    assert [(p.level, p.where, p.what) for p in bank] == [("warning", "table 'shareholding'", "Promoters")]
+    forced_ind = lc.check_page(page("HDFCBANK"), "HDFCBANK", False, layout="industrial")
+    assert any(p.level == "error" and p.what == "Operating Profit" for p in forced_ind)
+
+
+# --------------------------------------------------------------------------- #
+# lender layout checks (offline against all 5 lender fixtures)
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("symbol", LENDERS)
+def test_lender_fixture_pages_and_live_flow_have_zero_errors(symbol):
+    problems = lc.check_page(lender_page(symbol), symbol, expect_embedded_peers=True)
+    assert lc.errors(problems) == [], problems
+    alone = lc.check_page(lender_page(symbol, "standalone"), symbol, expect_embedded_peers=False)
+    assert lc.errors(alone) == [], alone
+
+    lender_cli = ScreenerClient(cache_dir=LENDER_FIXTURES, offline=True)
+    live_problems = lc.check_live(symbol, lender_cli, expect_embedded_peers=True)
+    assert lc.errors(live_problems) == [], live_problems
+
+
+def test_lender_missing_financing_profit_and_funding_rows():
+    # Missing required lender P&L row: Financing Profit
+    no_fp = lc.check_page(edit(lender_page("HDFCBANK"), drop_row("profit-loss", "Financing Profit")),
+                          "HDFCBANK", expect_embedded_peers=False)
+    errs = lc.errors(no_fp)
+    assert [(p.level, p.where, p.what) for p in errs] == [("error", "table 'profit-loss'", "Financing Profit")]
+    assert errs[0].message.startswith("HDFCBANK: table 'profit-loss' has no 'Financing Profit' row; rows found: ")
+
+    # Dropping Deposits alone on HDFCBANK still passes because Borrowing is present
+    only_borrow = lc.check_page(edit(lender_page("HDFCBANK"), drop_row("balance-sheet", "Deposits")),
+                                "HDFCBANK", expect_embedded_peers=False)
+    assert lc.errors(only_borrow) == []
+
+    # Dropping both Deposits and Borrowing produces a clear named error
+    neither = edit(edit(lender_page("HDFCBANK"), drop_row("balance-sheet", "Deposits")),
+                   drop_row("balance-sheet", "Borrowing"))
+    no_funding = lc.check_page(neither, "HDFCBANK", expect_embedded_peers=False)
+    f_errs = lc.errors(no_funding)
+    assert [(p.level, p.where, p.what) for p in f_errs] == [
+        ("error", "table 'balance-sheet'", "Deposits / Borrowing")
+    ]
+    assert "neither 'Deposits' nor 'Borrowing' / 'Borrowings'" in f_errs[0].message
+
+    # NBFC fixture (BAJFINANCE has Borrowing, no Deposits): dropping Borrowing fails the funding check
+    nbfc_no_borrow = lc.check_page(edit(lender_page("BAJFINANCE"), drop_row("balance-sheet", "Borrowing")),
+                                   "BAJFINANCE", expect_embedded_peers=False)
+    assert [(p.level, p.where, p.what) for p in lc.errors(nbfc_no_borrow)] == [
+        ("error", "table 'balance-sheet'", "Deposits / Borrowing")
+    ]
+
+
+def test_lender_schedule_items_checked():
+    from equity_agent.bank.data import fetch_lender
+
+    lr = fetch_lender(ScreenerClient(cache_dir=LENDER_FIXTURES, offline=True), "SBIN")
+    assert lc.check_company(lr) == []
+    parent = lr.primary.tables["profit-loss"].schedules["Net Profit"]
+    saved = dict(lr.primary.schedules["profit-loss"][parent])
+    try:
+        lr.primary.schedules["profit-loss"][parent] = {
+            k: v for k, v in saved.items() if not k.startswith("Profit for EPS")
+        }
+        problems = lc.check_company(lr)
+        assert [(p.level, p.where, p.what) for p in problems] == [
+            ("warning", "schedule 'Net Profit' of table 'profit-loss'", "Profit for EPS")
+        ]
+    finally:
+        lr.primary.schedules["profit-loss"][parent] = saved
 
 
 def test_schedule_items_are_checked(client):
@@ -199,18 +272,25 @@ def _canary():
 
 
 def test_canary_exit_codes_and_messages(tmp_path):
+    import shutil
     from coverage_helpers import copy_fixture
 
     canary = _canary()
-    assert canary.DEFAULT_TICKERS == ("TCS", "RELIANCE")
+    assert canary.DEFAULT_TICKERS == ("TCS", "RELIANCE", "HDFCBANK", "BAJFINANCE")
+    assert canary.LENDER_TICKERS == ("HDFCBANK", "BAJFINANCE")
     for sym in ("TCS", "RELIANCE"):
         dst = copy_fixture(sym, tmp_path)
         (dst / "consolidated" / "page.html").write_text(with_peers(page(sym)), encoding="utf-8")
+    for sym in ("HDFCBANK", "BAJFINANCE"):
+        shutil.copytree(LENDER_FIXTURES / sym, tmp_path / sym)
     client = ScreenerClient(cache_dir=tmp_path, offline=True)
     lines = []
-    assert canary.run(["TCS", "RELIANCE"], client, out=lines.append) == 0
-    assert lines == ["TCS: ok (every table and row the parser needs is present)",
-                     "RELIANCE: ok (every table and row the parser needs is present)"]
+    assert canary.run(list(canary.DEFAULT_TICKERS), client, out=lines.append) == 0
+    assert any(line == "TCS: ok (every table and row the parser needs is present)" for line in lines)
+    assert any(line.startswith("HDFCBANK: ok (every table and row the parser needs is present") for line in lines)
+    assert any(line == "BAJFINANCE: ok (every table and row the parser needs is present)" for line in lines)
+    assert canary.main(["--cache-dir", str(tmp_path), "--lenders"]) == 0
+    assert canary.main(["--cache-dir", str(tmp_path)]) == 0
     (tmp_path / "TCS" / "consolidated" / "page.html").write_text(
         edit(with_peers(page()), drop_row("profit-loss", "Net Profit")), encoding="utf-8")
     lines.clear()

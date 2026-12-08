@@ -1,11 +1,13 @@
-"""Layout canary: fetch two live tickers from Screener.in and check every table and row the parser depends on.
+"""Layout canary: fetch live industrial and lender tickers from Screener.in and check every table and row the
+parsers depend on.
 
-    python scripts/canary.py                      # TCS and RELIANCE
-    python scripts/canary.py MARUTI ASIANPAINT    # other non-financial tickers
+    python scripts/canary.py                      # TCS, RELIANCE, HDFCBANK and BAJFINANCE
+    python scripts/canary.py MARUTI ASIANPAINT    # specific NSE tickers (industrial or lender)
+    python scripts/canary.py --lenders            # lender canary tickers only (HDFCBANK, BAJFINANCE)
     python scripts/canary.py --strict             # optional rows count as failures too
 
 Run it daily (cron), or before a batch: a Screener layout change is then found here, with a message naming the
-table and the row that moved, and not half-way through a watchlist. It needs the network (about 12 requests per
+table and the row that moved, and not half-way through a watchlist. It needs the network (about 8-12 requests per
 ticker, one per second) and is NOT part of the test suite; the checks themselves (equity_agent/layout_check.py)
 are tested offline against the fixtures. Fresh pages go to a temporary folder: the report cache is not touched.
 
@@ -24,7 +26,9 @@ from equity_agent.errors import EquityAgentError, NetworkError  # noqa: E402
 from equity_agent.layout_check import ERROR, check_live, errors  # noqa: E402
 from equity_agent.screener_client import ScreenerClient  # noqa: E402
 
-DEFAULT_TICKERS = ("TCS", "RELIANCE")  # a services company and a goods company with every schedule
+INDUSTRIAL_TICKERS = ("TCS", "RELIANCE")  # a services company and a goods company with every schedule
+LENDER_TICKERS = ("HDFCBANK", "BAJFINANCE")  # a private bank (0% promoters) and an NBFC (no Deposits row)
+DEFAULT_TICKERS = INDUSTRIAL_TICKERS + LENDER_TICKERS
 
 
 def run(tickers, client, strict: bool = False, out=print) -> int:
@@ -58,12 +62,14 @@ def run(tickers, client, strict: bool = False, out=print) -> int:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("tickers", nargs="*", default=list(DEFAULT_TICKERS), help="non-financial NSE symbols (default: "
-                    + " ".join(DEFAULT_TICKERS) + ")")
+    ap.add_argument("tickers", nargs="*", help="NSE symbols to check (default: " + " ".join(DEFAULT_TICKERS) + ")")
+    ap.add_argument("--lenders", action="store_true", help="check the default lender tickers only ("
+                    + " ".join(LENDER_TICKERS) + ")")
     ap.add_argument("--strict", action="store_true", help="optional rows count as failures")
     ap.add_argument("--cache-dir", help="check the pages cached here, offline (default: fetch live)")
     args = ap.parse_args(argv)
-    tickers = [t.strip().upper() for t in args.tickers if t.strip()]
+    chosen = args.tickers if args.tickers else (list(LENDER_TICKERS) if args.lenders else list(DEFAULT_TICKERS))
+    tickers = [t.strip().upper() for t in chosen if t.strip()]
     if args.cache_dir:
         return run(tickers, ScreenerClient(cache_dir=args.cache_dir, offline=True), args.strict)
     with tempfile.TemporaryDirectory(prefix="equity-agent-canary-") as tmp:

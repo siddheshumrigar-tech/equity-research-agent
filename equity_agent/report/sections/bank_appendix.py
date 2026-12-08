@@ -12,7 +12,7 @@ from ...bank.data import KIND_LABELS
 from ...bank.valuation import LEGS
 from ..common import R
 from ..layout import section_title
-from .appendix import analyst_sources, linked
+from .appendix import analyst_sources, guidance_scorecard, linked, prior_report_track_record
 
 
 def methodology(res) -> list:
@@ -91,6 +91,8 @@ def data_notes(r: R, num: int) -> list:
         out.append(Paragraph("Analyst input sources (analyst_inputs.json)", st["h2"]))
         for s in srcs:
             out.append(Paragraph(linked(s, col), left))
+    out += guidance_scorecard(r)
+    out += prior_report_track_record(r)
     out.append(Paragraph("Methodology", st["h2"]))
     for s in methodology(res):
         out.append(Paragraph(s, st["bul"], bulletText="-"))
