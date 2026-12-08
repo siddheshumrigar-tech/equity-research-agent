@@ -7,8 +7,8 @@ from equity_agent.bank.build import detect_group, make_build, parse_lender_input
 from equity_agent.bank.forecast import run_bank_forecast
 from equity_agent.bank.valuation import compute_bank_valuation, core_paths, residual_income
 from equity_agent.errors import DataValidationError, InputValidationError
-from lender_utils import (SRC, analyse_with, lender_cfg, lender_raw, lender_result, standalone_fin, synthetic_build,
-                          synthetic_group)
+from lender_utils import (LENDER_FIXTURES, SRC, analyse_real, analyse_with, lender_cfg, lender_raw, lender_result,
+                          real_inputs, standalone_fin, synthetic_build, synthetic_group)
 
 HIST = [f"FY{y}" for y in range(15, 27)]
 FC = ["FY27", "FY28", "FY29", "FY30", "FY31"]
@@ -240,7 +240,11 @@ def test_sum_of_the_parts_values_the_bank_on_standalone_plus_subsidiaries(hdfc_s
     assert "BANK_GROUP_NO_SOTP" not in {x.code for x in res.flags}
     gross = 0.50 * 150000 + 0.90 * 60000
     assert g.gross_value_cr == pytest.approx(gross) and g.value_cr == pytest.approx(gross * 0.80)
-    assert v.subsidiaries_value == pytest.approx(gross * 0.80 / f.shares_cr)
+    # review L1: today's value rolled forward 12 months with the residual-income factor (1 + Ke base - yield)
+    roll = 1 + v.roll_rate
+    assert v.group["subsidiaries_value_per_share_today"] == pytest.approx(gross * 0.80 / f.shares_cr)
+    assert v.subsidiaries_value == pytest.approx(gross * 0.80 / f.shares_cr * roll)
+    assert v.group["subsidiaries_value_per_share"] == pytest.approx(v.subsidiaries_value)
     assert v.target_method == "sotp" and v.target_price == pytest.approx(v.core_value + v.subsidiaries_value)
     assert v.core_value == pytest.approx(sum(w * v.method_values[m] for m, w in v.weights.items()))
     # the investment at cost is out of net worth in every year, the dividends (after tax) out of profit
@@ -251,12 +255,20 @@ def test_sum_of_the_parts_values_the_bank_on_standalone_plus_subsidiaries(hdfc_s
     ta = f.lines["total_assets"]
     ratio = 1500 / ((ta[-1] + ta[-2]) / 2)
     tax = res.drivers.value("tax_rate")
-    assert removed == pytest.approx([ratio * a * (1 - tax) for a in F["avg_assets"]])
+    assert removed == pytest.approx([min(ratio * a, max(0.0, oi)) * (1 - tax)
+                                     for a, oi in zip(F["avg_assets"], F["other_income"])])
     assert profit == pytest.approx([p - r for p, r in zip(F["profit_attributable"], removed)])
     assert v.ri.book0 == pytest.approx(book[0]) and v.ri.profit == pytest.approx(profit)
     # multiples of the bank alone: scaled by (1 - subsidiaries' share of market value) x book (profit) ratio
     sigma = g.value_cr / f.market_cap
-    b0, p0 = f.lines["total_equity"][-1], f.lines["profit_for_pe"][-1]
+    # review L2: the current P/B's book (book date) and the current P/E's earnings (TTM when positive)
+    from equity_agent.bank.valuation import current_book
+    from datetime import date
+    b0 = current_book(f, date.fromisoformat(res.cfg["valuation_date"]))
+    ttm = f.ttm.get("profit_for_pe")
+    p0 = ttm if ttm and ttm > 0 else f.lines["profit_for_pe"][-1]
+    assert v.pb_current == pytest.approx(f.market_cap / b0 * v.group["pb_multiple_factor"])
+    assert v.group["book_for_factor"] == pytest.approx(b0) and v.group["earnings_for_factor"] == pytest.approx(p0)
     assert v.group["pb_multiple_factor"] == pytest.approx((1 - sigma) * b0 / (b0 - 12000))
     assert v.group["pe_multiple_factor"] == pytest.approx((1 - sigma) * p0 / (p0 - 1500 * (1 - tax)))
     plain = compute_bank_valuation(f, res.drivers, res.forecast, res.market, res.cfg, peers=res.peers)
@@ -388,3 +400,155 @@ def test_build_and_group_together_use_the_standalone_basis(tmp_path):
     with pytest.raises(InputValidationError, match="basis is 'consolidated'"):
         analyse_with("HDFCBANK", _inputs("HDFCBANK", bank_group=synthetic_group(),
                                          bank_build=synthetic_build(fin, basis="consolidated")), tmp_path)
+
+
+# ---- review L3: dividend removal capped at the forecast other income --------------------------------------- #
+def test_dividend_removal_never_exceeds_forecast_other_income(hdfc_sotp):
+    res = hdfc_sotp
+    from equity_agent.bank.build import make_group
+
+    huge = make_group(synthetic_group(dividends=1e6))  # far above any year's other income
+    book, profit, removed = core_paths(res.fin, res.drivers, res.forecast, huge)
+    F = res.forecast.lines
+    tax = res.drivers.value("tax_rate")
+    assert removed == pytest.approx([oi * (1 - tax) for oi in F["other_income"]])
+    assert all(r <= oi for r, oi in zip(removed, F["other_income"]))
+
+
+# ---- Step 4: listed subsidiaries by NSE symbol (market cap from Screener) ---------------------------------- #
+PAGE = """<html><body><div data-company-id="9999"></div><h1>Tiny Listed Sub Ltd</h1><ul id="top-ratios">
+<li><span class="name">Market Cap</span><span class="value">₹ 1,23,456 Cr.</span></li>
+<li><span class="name">Current Price</span><span class="value">₹ 100</span></li></ul></body></html>"""
+
+
+def _symbol_group(sym="TINYSUB", **extra):
+    g = synthetic_group()
+    g["subsidiaries"][0] = {"name": "Tiny listed sub", "stake": 0.50, "listed": True, "symbol": sym,
+                            "source": dict(SRC), **extra}
+    return g
+
+
+def _cache_with_page(tmp_path, sym="TINYSUB"):
+    import shutil
+
+    d = tmp_path / "cache"
+    shutil.copytree(LENDER_FIXTURES / "HDFCBANK", d / "HDFCBANK")
+    (d / sym / "standalone").mkdir(parents=True)
+    (d / sym / "standalone" / "page.html").write_text(PAGE, encoding="utf-8")
+    return d
+
+
+def _run(tmp_path, cache, inputs):
+    import json
+
+    from equity_agent.bank.pipeline import analyse_lender
+
+    p = tmp_path / "HDFCBANK_analyst_inputs.json"
+    p.write_text(json.dumps(inputs), encoding="utf-8")
+    return analyse_lender("HDFCBANK", cache_dir=cache, offline=True, cfg=lender_cfg(), analyst_inputs_path=p)
+
+
+def test_listed_subsidiary_market_cap_resolved_from_a_cached_screener_page(tmp_path):
+    from equity_agent.bank.build import resolve_listed_values, screener_market_cap
+    from equity_agent.screener_client import ScreenerClient
+
+    cache = _cache_with_page(tmp_path)
+    client = ScreenerClient(cache_dir=cache, offline=True)
+    assert screener_market_cap(client, "tinysub") == pytest.approx(123456.0)
+    block = _symbol_group()
+    out = resolve_listed_values(block, client)
+    assert "value_cr" not in block["subsidiaries"][0]  # the input block is not changed
+    assert out["subsidiaries"][0]["value_cr"] == pytest.approx(123456.0)
+    res = _run(tmp_path, cache, _inputs("HDFCBANK", bank_group=_symbol_group()))
+    row = res.group.rows[0]
+    assert row["value_cr"] == pytest.approx(123456.0) and row["symbol"] == "TINYSUB"
+    assert row["source_text"].endswith("(fetched market cap \u20b9123,456 Cr for TINYSUB)")
+    assert res.group.gross_value_cr == pytest.approx(0.5 * 123456 + 0.9 * 60000)
+    entry = [e for e in res.analyst.entries() if e["item"] == "Bank group: Tiny listed sub"][0]
+    assert entry["value"] == pytest.approx(123456.0) and "fetched market cap" in entry["source"]
+    # a value_cr given with the symbol is used as sourced; nothing is fetched (no page needed)
+    res2 = _run(tmp_path, cache, _inputs("HDFCBANK", bank_group=_symbol_group(sym="NOPAGE", value_cr=1000.0)))
+    assert res2.group.rows[0]["value_cr"] == 1000.0 and "fetched" not in res2.group.rows[0]["source_text"]
+
+
+def test_listed_subsidiary_symbol_uncached_offline_is_rejected(tmp_path):
+    from equity_agent.errors import NetworkError
+
+    cache = _cache_with_page(tmp_path)
+    with pytest.raises(NetworkError, match="market cap of listed subsidiary NOPAGE could not be read"):
+        _run(tmp_path, cache, _inputs("HDFCBANK", bank_group=_symbol_group(sym="NOPAGE")))
+
+
+def test_symbol_validation():
+    from equity_agent.bank.build import validate_bank_group
+
+    assert validate_bank_group(_symbol_group()) == []
+    bad = _symbol_group()
+    bad["subsidiaries"][1]["symbol"] = "HDFCERGO"  # unlisted
+    assert any("only for a listed subsidiary" in e for e in validate_bank_group(bad))
+    bad = _symbol_group(sym="")
+    assert any("symbol must be" in e for e in validate_bank_group(bad))
+    bad = _symbol_group()
+    del bad["subsidiaries"][0]["symbol"]
+    assert any("value_cr" in e and "'symbol'" in e for e in validate_bank_group(bad))
+
+
+# ---- review M3: real, sourced inputs (tests/fixtures/lenders_real) ------------------------------------------ #
+def _check_real_sotp(res, mcaps):
+    f, v, g = res.fin, res.valuation, res.group
+    assert not f.consolidated and v.target_method == "sotp"
+    assert "BANK_GROUP_NO_SOTP" not in {x.code for x in res.flags}
+    rows = {r["name"]: r for r in g.rows}
+    for name, mcap in mcaps.items():
+        assert rows[name]["value_cr"] == pytest.approx(mcap) and "fetched market cap" in rows[name]["source_text"]
+    assert g.value_cr == pytest.approx(0.8 * sum(r["stake"] * r["value_cr"] for r in g.rows))
+    roll = 1 + v.roll_rate
+    assert v.subsidiaries_value == pytest.approx(g.value_cr / f.shares_cr * roll)
+    assert v.target_price == pytest.approx(v.core_value + v.subsidiaries_value)
+    assert 0 < v.group["share_of_market_value"] < 0.25
+    assert 0.8 < v.group["pb_multiple_factor"] < 1 and 0.8 < v.group["pe_multiple_factor"] < 1
+    F = res.forecast.lines
+    assert all(0 < r < oi for r, oi in zip(v.group["profit_removed_cr"], F["other_income"]))
+    assert v.scenarios["bear"].target < v.scenarios["base"].target < v.scenarios["bull"].target
+    return rows
+
+
+def test_real_hdfcbank_sotp():
+    res = analyse_real("HDFCBANK", "HDFCBANK_sotp_inputs.json")
+    rows = _check_real_sotp(res, {"HDFC Life Insurance": 127202, "HDFC Asset Management": 113508,
+                                  "HDB Financial Services": 41547})
+    g = res.group
+    assert g.cost_cr == 13348.72 and g.dividends_cr == 2242.21
+    assert rows["HDB Financial Services"]["stake"] == 0.7412 and rows["HDFC Life Insurance"]["stake"] == 0.5021
+    assert res.fin.lines["net_profit"][-1] == 74671  # FY26 standalone, as the annual report
+    assert res.valuation.target_price == pytest.approx(830.93, abs=0.01)
+
+
+def test_real_sbin_sotp():
+    res = analyse_real("SBIN", "SBIN_sotp_inputs.json")
+    rows = _check_real_sotp(res, {"SBI Life Insurance": 183025, "SBI Funds Management (SBI Mutual Fund)": 105406,
+                                  "SBI Cards and Payment Services": 53849, "Yes Bank (associate)": 55500})
+    assert res.group.cost_cr == 17516.78 and res.group.dividends_cr == 4957.74
+    assert rows["SBI General Insurance"]["stake"] == 0.7387
+    # H2: the standalone page builds on the kept years; the sum of the parts lands within 5% of the consolidated view
+    assert res.valuation.target_price == pytest.approx(1119.81, abs=0.01)
+    assert res.valuation.target_price == pytest.approx(lender_result("SBIN").valuation.target_price, rel=0.05)
+
+
+def test_real_hdfcbank_bank_build_reconciles_to_fy26():
+    res = analyse_real("HDFCBANK", "HDFCBANK_sotp_inputs.json", "HDFCBANK_build_inputs.json")
+    b, f = res.build, res.fin
+    rec = b.reconciliation
+    assert b.basis == "standalone" and b.base_year == "FY26" and res.forecast.with_build
+    assert b.advances_base == 2937166.26 and 0.6 < b.advances_share < 0.75
+    assert 0.85 < rec["nim_calibration"] < 0.92  # NIM on interest-earning assets, a little above NII / total assets
+    assert abs(rec["ppop_gap"]) < 0.001  # opex and provisions from the FY26 results tie to Screener's figures
+    assert rec["net_interest_income_reported_cr"] == f.lines["nii"][-1] == 128686
+    assert rec["implied_provisions_cr"] == pytest.approx(23390, rel=0.002)
+    assert res.valuation.target_price == pytest.approx(877.73, abs=0.01)
+    # the build is standalone: without the bank_group the model is consolidated and the build is refused
+    import tempfile
+    from pathlib import Path
+
+    with pytest.raises(InputValidationError, match="basis is 'standalone'"):
+        analyse_with("HDFCBANK", real_inputs("HDFCBANK_build_inputs.json"), Path(tempfile.mkdtemp()))

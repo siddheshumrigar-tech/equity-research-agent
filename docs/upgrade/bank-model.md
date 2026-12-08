@@ -102,7 +102,8 @@ Bank: consolidated stops in FY17), then standalone. With a sourced `bank_group`:
 Classification (`classify_lender`): any level of Screener's path equal to "Banks" (or an industry ending in
 "Bank") -> bank; an industry containing NBFC / "Non Banking Financial" / "Housing Finance" / "Financial
 Institution" / "Microfinance" -> NBFC; empty path -> the other view's path; both empty -> Deposits row present
--> bank, else NBFC (warning). Disagreement between industry and Deposits row -> warning, the industry decides.
+-> bank (warning), else exit 3 (`BankNotSupported`: with no industry and no Deposits row it may be a holding or
+investment company; NBFC weights are only given for a lender industry, review L4). Disagreement between industry and Deposits row -> warning, the industry decides.
 Insurers and holding / investment companies -> exit 3 before anything else; any other industry in the financial
 layout (brokers, exchanges) -> exit 3.
 
@@ -313,17 +314,48 @@ With `bank_group` (also accepted when not detected) the model runs on Screener's
     C     = investment_in_subsidiaries_cost_cr                    (sourced)
     d     = subsidiary_dividends_cr / AA_0                        (sourced dividends of FY0, share of average assets)
     B'_t  = B_t - C                       t = 0..5                (net worth of the bank alone)
-    A'_t  = A_t - d x AA_t x (1 - tax_rate_t)                     (profit without the subsidiaries' dividends)
+    A'_t  = A_t - MIN(d x AA_t, MAX(0, OI_t)) x (1 - tax_rate_t)   (profit without the subsidiaries' dividends;
+                                                                   capped at the year's forecast other income, L3)
     subs  = SUM(stake_i x value_cr_i) x (1 - holding_company_discount)
     sigma = subs / market cap
-    P/B band x (1 - sigma) x B_0 / B'_0;  P/E band x (1 - sigma) x profit_for_pe_0 / (profit_for_pe_0 - d x AA_0 x (1 - tax))
-    legs on B', A' as in section 6;  target = core_value + subs / shares
+    B_cur = net worth of the current P/B (latest half-year balance sheet on or before the valuation date, else FY0)
+    E_cur = earnings of the current P/E (TTM profit for PE when positive, else FY0)
+    P/B band x (1 - sigma) x B_cur / (B_cur - C);  P/E band x (1 - sigma) x E_cur / (E_cur - dividends_0 x (1 - tax_FY1))
+    subs_ps_today = subs / shares;  subs_ps = subs_ps_today x (1 + Ke_base - dividend yield)   (12 months, L1)
+    legs on B', A' as in section 6;  target = core_value + subs_ps
 
-`value_cr` is the value of 100% of a subsidiary: its market capitalisation when listed (a sourced input in this
-version, not fetched), a sourced estimate with `method` when unlisted. The multiples are scaled because the
-price in the bank's own P/B and P/E history includes the subsidiaries; without the scaling they would be counted
-in the multiple and again as parts. The legs fall away (weights renormalise) when sigma >= 1 or C / dividends
-exceed standalone book / profit. The subsidiaries are added at today's value, not rolled forward 12 months.
+`value_cr` is the value of 100% of a subsidiary: its market capitalisation when listed, a sourced estimate with
+`method` when unlisted. A listed subsidiary may give its NSE `symbol` (e.g. `"HDFCLIFE"`) and omit `value_cr`:
+`bank.build.resolve_listed_values` reads `Market Cap` from the top ratios of its Screener page (the same on the
+industrial and the bank layout, no model is run) through the run's `ScreenerClient` (cache first, live when
+online), writes it into `value_cr` (an editable input cell on the Valuation Summary as usual) and appends
+`(fetched market cap ₹... Cr for <SYM>)` to the source text. Offline with the page not cached the run stops with
+`NetworkError` (exit 5); a page without a market cap is exit 6. Nothing is guessed. A `value_cr` given next to a
+`symbol` is used as sourced and nothing is fetched.
+
+The multiples are scaled because the price in the bank's own P/B and P/E history includes the subsidiaries;
+without the scaling they would be counted in the multiple and again as parts. The factors use the same
+denominators as the current multiples they scale (review L2) and the FY1 tax rate of the forecast. The legs fall
+away (weights renormalise) when sigma >= 1 or C / dividends exceed current book / earnings. The subsidiaries are
+rolled forward 12 months with the residual-income factor (review L1) because the legs are 12-month values; the
+Valuation Summary shows `grp_ps_today` and `grp_ps` (= `grp_ps_today` x Cost of Equity `roll`). The dividend
+removal can never exceed the year's forecast other income (review L3); the Residual Income row `g_removed` is
+`MIN(g_ratio x AA_t, MAX(0, other income_t)) x (1 - tax_t)`.
+
+Real, sourced inputs (review M3, `tests/fixtures/lenders_real/`; listed subsidiaries by `symbol`, captured
+Screener pages of 2026-12-08 in `screener/`):
+
+| File | Inputs (FY26, March 31, 2026 unless stated) | Target (fixtures, valuation date 2026-12-04) |
+|---|---|---|
+| `HDFCBANK_sotp_inputs.json` | cost Rs 13,348.72 Cr (Schedule 8), dividends Rs 2,242.21 Cr (Schedule 14); HDFC Life 50.21%, HDFC AMC 52.4%, HDB Financial 74.12% (by symbol), HDFC ERGO 50.3% (Rs 810 Cr PAT x 33.6x), HDFC Securities 94.01% (Rs 930 Cr PAT x 29.05x), other subsidiaries at 1.0x net assets; 20% discount | Rs 830.93 (REDUCE; sigma 11.7%, factors 0.904) |
+| `HDFCBANK_build_inputs.json` | standalone build: advances, NIM on interest-earning assets 3.53%, cost to income 38.0% (opex Rs 72,660.33 Cr), credit cost 0.84% (provisions Rs 23,390 Cr incl. Rs 9,000 Cr floating); PPOP gap 0.0%, NIM calibration 0.88. Standalone basis: run it with the SOTP file | Rs 877.73 with the SOTP |
+| `SBIN_sotp_inputs.json` | cost Rs 17,516.78 Cr, dividends Rs 4,957.74 Cr; SBI Life 55.33%, SBI Funds 55.46% (after the July 2026 IPO), SBI Cards 68.58%, Yes Bank 10.78% (by symbol), SBI General 73.87% (Rs 553 Cr PAT x 33.6x), overseas banking subsidiaries at carrying cost; 20% discount | Rs 1,119.81 (REDUCE; sigma 17.1%) |
+
+The stakes are the latest disclosed (the annual reports as of March 31, 2026, SBI Funds after its IPO), not the
+pre-IPO FY25 figures (HDB Financial 94.3%, SBI Funds 62%). Workbook parity of the SBIN case is tested in base,
+bull and bear (`Drivers!C4` = 1, 2, 3). A live run (2026-12-08, `--no-pdf`, a fresh cache in
+`/tmp/live_lender_check`) of BAJFINANCE (draft, automatic core) and of HDFCBANK with the SOTP file (market caps
+fetched live by symbol) both exited 0 (HDFCBANK Rs 834.60 at a live price of Rs 872.50).
 
 Identity tests (`tests/test_bank_build.py`):
 
@@ -445,7 +477,7 @@ reported year, then one column per year (reported, then FY1..FY5); Drivers G:K =
 | Bank Build (with a build) | `advances`, `loan_growth`, `adv_share`, `nim`, `nii_ratio`, `cost_to_income`, `credit_cost`; `avg_advances`, `operating_income`, `opex`, `ppop`, `provisions`; reconciliation `calibration`, `ppop_build`, `ppop_reported`, `ppop_gap` (column B) | Section 5 |
 | Cost of Equity | `ke_base`, `g_base`, `ke_off`, `ke`, `g`, `dy`, `roll`, `s`, `roll_stub` (column C) | Section 6: Ke, g, roll, roll^(1 - s) |
 | Residual Income | table B:K (5 explicit, 5 fade): `book_open`, `profit`, `capital_charge`, `ri`, `growth_fade`, `factor_fade`, `df`, `pv`; column B: `share`, `sum_e`, `sum_f`, `tv`, `pv_tv`, `book0`, `equity`, `v_fy0`, `v_now`, `v_12m`, `tv_share`, `book_share`; with a sum of the parts `g_cost`, `g_ratio`, `g_book`, `g_profit`, `g_removed` | Section 6.1; section 7 (B', A') |
-| Valuation Summary | section 0 (sum of the parts): `grp_gross`, `grp_disc`, `grp_value`, `grp_ps`, `grp_cost`, `grp_div`, `grp_ratio`, `grp_sigma`, `grp_pb_factor`, `grp_pe_factor` | Section 7 |
+| Valuation Summary | section 0 (sum of the parts): `grp_gross`, `grp_disc`, `grp_value`, `grp_ps_today`, `grp_ps` (12 months), `grp_cost`, `grp_div`, `grp_ratio`, `grp_sigma`, `grp_pb_factor`, `grp_pe_factor` | Section 7 |
 | Valuation Summary | sections 1 and 2, per `pb` / `pe`: history rows `_price`, `_den`, `_shares`, `_mult`, `_kept`; `_median`, `_mean`, `_sd`, `_current`, `_base`, `_bear`, `_bull`, `_base_used` (scaled in a sum of the parts); `bvps_12m`, `ntm_eps`, `pb_value`, `pe_value`, `_low`, `_high` (column C) | Sections 6.2 and 6.3 |
 | Valuation Summary | section 3: `m_ri`, `m_pb`, `m_pe` (value B, weight C, weight used D, contribution E), `blend`, `subs` (E), `target`, `upside`, `etr`, `rating`, `weighted` (C) | Section 6.4 |
 | Valuation Summary | section 4: `pc_pb`, `pc_roe`, `pc_co_roe`, `pc_implied`, `pc_own`, `pc_ratio`, `pc_max`, `pc_status` | Section 6.2 peer cross-check (medians on the Peers sheet) |

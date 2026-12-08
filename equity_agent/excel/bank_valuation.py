@@ -13,7 +13,7 @@ from ..valuation import _MONTH
 
 from .base import (F_EPS, F_NUM, F_PCT, F_RS, F_X, F_X1, GREY, S_BS, S_IS, S_PEERS, S_SCEN, S_VAL, _fill, _head_row,
                    _label, _put, _section, _title, mark_input, q)
-from .bank_base import S_RI, SCEN_ROWS, BankCtx
+from .bank_base import COE_ROWS, S_COE, S_RI, SCEN_ROWS, BankCtx
 from .valuation_summary import _rating_formula
 
 F_PCT2 = '0.00%'
@@ -200,16 +200,15 @@ def _group_block(ws, ctx: BankCtx, R: Dict[str, int], r: int) -> int:
         r += 1
     last = n - 1
     bs = lambda key, i: ctx.cell(S_BS, key, i)
-    tax0 = f"Drivers!$C${ctx.drow['tax_rate']}"
-    p0 = ctx.cell(S_IS, "profit_for_pe", last)
-    b0 = bs("total_equity", last)
     ok = detail.get("pb_multiple_factor") is not None
+    roll = f"{q(S_COE)}!$C${COE_ROWS['roll']}"
     rows = [
         ("grp_gross", "Subsidiaries, attributable value (₹ Cr)", f"=SUM(D{s0}:D{r - 1})", F_NUM, None),
         ("grp_disc", "Holding-company discount", g.discount, F_PCT, g.sources.get("holding_company_discount", "")),
         ("grp_value", "Subsidiaries after the discount (₹ Cr)", "=C{grp_gross}*(1-C{grp_disc})", F_NUM, None),
-        ("grp_ps", "Subsidiaries per share (₹) -> added to the target at today's value", f"=C{{grp_value}}/{D['shares']}",
-         F_RS, None),
+        ("grp_ps_today", "Subsidiaries per share today (₹)", f"=C{{grp_value}}/{D['shares']}", F_RS, None),
+        ("grp_ps", "Subsidiaries per share in 12 months (₹) = today x roll-forward (1 + Ke base - dividend yield; "
+                   "Cost of Equity sheet) -> added to the target", f"=C{{grp_ps_today}}*{roll}", F_RS, None),
         ("grp_cost", "Investment in subsidiaries at cost (₹ Cr): removed from net worth in every year", g.cost_cr,
          F_NUM, g.sources.get("investment_in_subsidiaries_cost_cr", "")),
         ("grp_div", f"Dividends from subsidiaries in {ctx.fin.year_labels[-1].rstrip('A')} (₹ Cr, pre-tax)",
@@ -217,10 +216,12 @@ def _group_block(ws, ctx: BankCtx, R: Dict[str, int], r: int) -> int:
         ("grp_ratio", "Dividends / average total assets (held; removed from profit after tax in every year)",
          f"=C{{grp_div}}/{bs('avg_assets', last)}", '0.0000%', None),
         ("grp_sigma", "Subsidiaries' share of today's market value", f"=C{{grp_value}}/{D['mcap']}", F_PCT, None),
-        ("grp_pb_factor", "Factor on the P/B band = (1 - share) x net worth / (net worth - cost)",
-         f"=(1-C{{grp_sigma}})*{b0}/({b0}-C{{grp_cost}})" if ok else "n/a", '0.0000', None),
-        ("grp_pe_factor", "Factor on the P/E band = (1 - share) x earnings / (earnings - dividends after tax)",
-         f"=(1-C{{grp_sigma}})*{p0}/({p0}-C{{grp_div}}*(1-{tax0}))" if ok else "n/a", '0.0000', None),
+        # the two factors are written once the bands exist: they use the current P/B and P/E denominators
+        ("grp_pb_factor", "Factor on the P/B band = (1 - share) x current net worth / (current net worth - cost) "
+                          "(the current P/B's net worth, section 1)", "n/a", '0.0000', None),
+        ("grp_pe_factor", "Factor on the P/E band = (1 - share) x current earnings / (current earnings - dividends "
+                          f"after tax at the {ctx.forecast.year_labels[0]} tax rate) (the current P/E's earnings, "
+                          "section 2)", "n/a", '0.0000', None),
     ]
     for key, _label_, _f, _fmt, _src in rows:
         R[key] = r
@@ -304,6 +305,12 @@ def write_bank_valuation_summary(wb, ctx: BankCtx):
               lambda k: ctx.cell(S_IS, "profit_for_pe", k), cur_label, cur_value,
               float(rel["pe_reversion"]), float(rel["pe_outlier_multiple"]), "relative.pe_outlier_multiple",
               f"C{R['grp_pe_factor']}" if grouped else None, ok, F_X1, v.pe_source)
+    if ok:
+        tax1 = ctx.dy("tax_rate", n)  # the FY1 forecast column, as drivers.value("tax_rate", "base", 0)
+        b_cur, p_cur = f"C{R['pb_cur_den']}", f"C{R['pe_cur_den']}"
+        ws.cell(R["grp_pb_factor"], 3).value = f"=(1-C{R['grp_sigma']})*{b_cur}/({b_cur}-C{R['grp_cost']})"
+        ws.cell(R["grp_pe_factor"], 3).value = (f"=(1-C{R['grp_sigma']})*{p_cur}/({p_cur}-C{R['grp_div']}"
+                                                f"*(1-{tax1}))")
     items = [
         ("ntm_eps", f"NTM EPS (₹) = weight x {fy1} + (1 - weight) x {fy2} attributable profit"
                     + (" of the bank alone" if grouped else "") + " / shares",

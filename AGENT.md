@@ -315,10 +315,14 @@ work as usual; for a lender only `net_profit` and `tax_rate` guidance is scored.
   `investment_in_subsidiaries_cost_cr`, `subsidiary_dividends_cr` (the last reported year) and
   `holding_company_discount`, each `{"value", "source"}`, and `subsidiaries[]` with `name`, `stake` (0-1),
   `listed`, `value_cr` (the value of 100% of the subsidiary: its market capitalisation on the valuation date when
-  listed, which you look up and source, because the engine does not fetch it; a sourced estimate with `method`
-  when unlisted) and `source`. The bank is then valued on Screener's STANDALONE figures: the cost comes out of net
-  worth, the dividends out of profit, the bank's own multiples are scaled to the bank alone, and the subsidiaries
-  are added at stake x value x (1 - discount). A `bank_build` supplied with a `bank_group` must be on the
+  listed; a sourced estimate with `method` when unlisted) and `source`. For a listed subsidiary you may give its
+  NSE `symbol` (e.g. `"HDFCLIFE"`, `"SBILIFE"`) instead of `value_cr`: the engine reads the market cap from its
+  Screener page (cache, or live; offline with no cached page the run stops with exit 5, it never guesses) and
+  notes it in the source. The bank is then valued on Screener's STANDALONE figures: the cost comes out of net
+  worth, the dividends out of profit (never more than the year's forecast other income), the bank's own multiples
+  are scaled to the bank alone (on the current P/B's net worth and the current P/E's earnings), and the
+  subsidiaries are added at stake x value x (1 - discount), rolled forward 12 months with the residual-income
+  factor (1 + Ke - dividend yield). Worked, sourced examples: `tests/fixtures/lenders_real/`. A `bank_build` supplied with a `bank_group` must be on the
   `standalone` basis and its history years are checked against the standalone view's kept years (pre-window
   Screener years outside the trailing 5-year window that fail accounting identities, such as SBIN standalone
   FY17-FY18, are dropped automatically with a warning).

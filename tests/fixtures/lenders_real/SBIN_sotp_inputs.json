@@ -1,0 +1,115 @@
+{
+  "symbol": "SBIN",
+  "prepared_by": "Banyan bank review (real sourced inputs, review M3)",
+  "as_of": "2026-12-08",
+  "bank_group": {
+    "investment_in_subsidiaries_cost_cr": {
+      "value": 17516.78,
+      "note": "Schedule 8 I(v) Rs 11,836.56 Cr (subsidiaries, joint ventures and associates in India) + II(ii) Rs 5,680.22 Cr (abroad); FY26, before the July 2026 SBI Funds IPO",
+      "source": {
+        "type": "annual_report",
+        "title": "State Bank of India Annual Report 2025-26, standalone Schedule 8 - Investments, March 31, 2026",
+        "url": "https://nsearchives.nseindia.com/annual_reports/AR_29279_SBIN_2025_2026_A_22551017_26052026223038.pdf",
+        "page": 204,
+        "date": "2026-05-26"
+      }
+    },
+    "subsidiary_dividends_cr": {
+      "value": 4957.74,
+      "note": "Schedule 14 VI, dividends from subsidiaries / companies and / or joint ventures (Rs 1,863.32 Cr in FY25)",
+      "source": {
+        "type": "annual_report",
+        "title": "State Bank of India Annual Report 2025-26, standalone Schedule 14 - Other income, VI, FY 2025-26",
+        "url": "https://nsearchives.nseindia.com/annual_reports/AR_29279_SBIN_2025_2026_A_22551017_26052026223038.pdf",
+        "page": 208,
+        "date": "2026-05-26"
+      }
+    },
+    "holding_company_discount": {
+      "value": 0.2,
+      "source": {
+        "type": "other",
+        "title": "Analyst judgement: 20% holding-company discount on the subsidiaries, the usual convention in sum-of-the-parts valuations of Indian bank groups (no control premium, tax leakage on upstreaming, illiquidity of the parent's stake)",
+        "document": "docs/upgrade/bank-model.md (section 7)",
+        "date": "2026-12-08"
+      }
+    },
+    "subsidiaries": [
+      {
+        "name": "SBI Life Insurance",
+        "stake": 0.5533,
+        "listed": true,
+        "symbol": "SBILIFE",
+        "source": {
+          "type": "annual_report",
+          "title": "State Bank of India Annual Report 2025-26, Schedule 18 note 1.1: group's stake in SBI Life 55.33% (March 31, 2026)",
+          "url": "https://nsearchives.nseindia.com/annual_reports/AR_29279_SBIN_2025_2026_A_22551017_26052026223038.pdf",
+          "date": "2026-05-26"
+        }
+      },
+      {
+        "name": "SBI Funds Management (SBI Mutual Fund)",
+        "stake": 0.5546,
+        "listed": true,
+        "symbol": "SBIFUNDS",
+        "source": {
+          "type": "news",
+          "title": "Business Standard: SBI holds 55.46% of SBI Funds Management after the July 2026 IPO (61.86% on March 31, 2026)",
+          "url": "https://www.business-standard.com/companies/news/no-further-dilution-by-sbi-in-sbi-funds-management-chairman-c-s-setty-126072101326_1.html",
+          "date": "2026-07-21"
+        }
+      },
+      {
+        "name": "SBI Cards and Payment Services",
+        "stake": 0.6858,
+        "listed": true,
+        "symbol": "SBICARD",
+        "source": {
+          "type": "annual_report",
+          "title": "State Bank of India Annual Report 2025-26, Schedule 18 note 1.1: group's stake in SBI Cards 68.58% (March 31, 2026)",
+          "url": "https://nsearchives.nseindia.com/annual_reports/AR_29279_SBIN_2025_2026_A_22551017_26052026223038.pdf",
+          "date": "2026-05-26"
+        }
+      },
+      {
+        "name": "SBI General Insurance",
+        "stake": 0.7387,
+        "listed": false,
+        "value_cr": 18580.8,
+        "method": "FY26 profit after tax Rs 553 Cr x ICICI Lombard P/E 33.6x (Screener.in, 2026-12-08) = Rs 18,581 Cr",
+        "source": {
+          "type": "annual_report",
+          "title": "State Bank of India Annual Report 2025-26, Schedule 18: 73.87% after buying 4.925% on August 19, 2025; FY26 profit after tax Rs 553 Cr (Business Standard, 2026-04-24)",
+          "url": "https://nsearchives.nseindia.com/annual_reports/AR_29279_SBIN_2025_2026_A_22551017_26052026223038.pdf",
+          "date": "2026-05-26"
+        }
+      },
+      {
+        "name": "Yes Bank (associate)",
+        "stake": 0.1078,
+        "listed": true,
+        "symbol": "YESBANK",
+        "source": {
+          "type": "annual_report",
+          "title": "State Bank of India Annual Report 2025-26, Schedule 18: 10.78% in Yes Bank on March 31, 2026 after selling 13.18% on September 17, 2025; still an associate",
+          "url": "https://nsearchives.nseindia.com/annual_reports/AR_29279_SBIN_2025_2026_A_22551017_26052026223038.pdf",
+          "date": "2026-05-26"
+        }
+      },
+      {
+        "name": "Overseas banking subsidiaries (UK, Canada, California, Mauritius, Indonesia, Moscow, Brazil)",
+        "stake": 1.0,
+        "listed": false,
+        "value_cr": 5680.22,
+        "method": "1.0x carrying cost: Schedule 8 II(ii) subsidiaries / joint ventures abroad",
+        "source": {
+          "type": "annual_report",
+          "title": "State Bank of India Annual Report 2025-26, standalone Schedule 8 II(ii), March 31, 2026",
+          "url": "https://nsearchives.nseindia.com/annual_reports/AR_29279_SBIN_2025_2026_A_22551017_26052026223038.pdf",
+          "page": 204,
+          "date": "2026-05-26"
+        }
+      }
+    ]
+  }
+}

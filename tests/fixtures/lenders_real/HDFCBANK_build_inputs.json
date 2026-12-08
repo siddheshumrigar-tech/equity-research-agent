@@ -1,0 +1,91 @@
+{
+  "symbol": "HDFCBANK",
+  "prepared_by": "Banyan bank review (real sourced inputs, review M3)",
+  "as_of": "2026-12-08",
+  "bank_build": {
+    "basis": "standalone",
+    "rationale": "HDFC Bank on standalone figures (with the sourced bank_group): history reported, forecast an analyst view (see the forecast source)",
+    "kpis": {
+      "advances": {
+        "history": {
+          "FY24": 2484861.5,
+          "FY25": 2619608.61,
+          "FY26": 2937166.26
+        },
+        "growth": {
+          "FY27": 0.12,
+          "FY28": 0.13,
+          "FY29": 0.13,
+          "FY30": 0.13,
+          "FY31": 0.13
+        },
+        "source": {
+          "type": "exchange_filing",
+          "title": "HDFC Bank standalone and consolidated financial results for the quarter and year ended March 31, 2026 (Form 6-K exhibit 99, board meeting of April 18, 2026); advances Rs 29,37,166.26 Cr (FY26), Rs 26,19,608.61 Cr (FY25), Rs 24,84,861.5 Cr (FY24, March 2024 results); growth: analyst forecast",
+          "url": "https://www.sec.gov/Archives/edgar/data/1144967/000119312526162748/d133399dex99.htm",
+          "date": "2026-04-18"
+        }
+      },
+      "net_interest_margin": {
+        "history": {
+          "FY24": 0.0363,
+          "FY25": 0.0365,
+          "FY26": 0.0353
+        },
+        "forecast": {
+          "FY27": 0.0355,
+          "FY28": 0.0357,
+          "FY29": 0.0359,
+          "FY30": 0.036,
+          "FY31": 0.036
+        },
+        "source": {
+          "type": "exchange_filing",
+          "title": "HDFC Bank standalone and consolidated financial results for the quarter and year ended March 31, 2026 (Form 6-K exhibit 99, board meeting of April 18, 2026); core NIM on interest-earning assets, Q4: 3.53% (FY26), 3.65% (FY25 core), 3.63% (FY24); forecast: analyst",
+          "url": "https://www.sec.gov/Archives/edgar/data/1144967/000119312526162748/d133399dex99.htm",
+          "date": "2026-04-18"
+        }
+      },
+      "cost_to_income": {
+        "history": {
+          "FY24": 0.40175,
+          "FY25": 0.40507,
+          "FY26": 0.37998
+        },
+        "forecast": {
+          "FY27": 0.38,
+          "FY28": 0.378,
+          "FY29": 0.376,
+          "FY30": 0.375,
+          "FY31": 0.375
+        },
+        "source": {
+          "type": "exchange_filing",
+          "title": "HDFC Bank standalone and consolidated financial results for the quarter and year ended March 31, 2026 (Form 6-K exhibit 99, board meeting of April 18, 2026); operating expenses / (net interest income + other income): FY26 72,660.33 / 1,91,219; FY25 68,174.89 / 1,68,302; FY24 63,386 / 1,57,774; forecast: analyst",
+          "url": "https://www.sec.gov/Archives/edgar/data/1144967/000119312526162748/d133399dex99.htm",
+          "date": "2026-04-18"
+        }
+      },
+      "credit_cost": {
+        "history": {
+          "FY24": 0.0115,
+          "FY25": 0.00456,
+          "FY26": 0.00842
+        },
+        "forecast": {
+          "FY27": 0.0055,
+          "FY28": 0.0055,
+          "FY29": 0.005,
+          "FY30": 0.005,
+          "FY31": 0.005
+        },
+        "source": {
+          "type": "exchange_filing",
+          "title": "HDFC Bank standalone and consolidated financial results for the quarter and year ended March 31, 2026 (Form 6-K exhibit 99, board meeting of April 18, 2026); provisions and contingencies / average advances: FY26 Rs 23,390 Cr (incl. Rs 9,000 Cr floating), FY25 Rs 11,649 Cr, FY24 Rs 23,492 Cr (incl. Rs 10,900 Cr floating); forecast: analyst",
+          "url": "https://www.sec.gov/Archives/edgar/data/1144967/000119312526162748/d133399dex99.htm",
+          "date": "2026-04-18"
+        }
+      }
+    }
+  }
+}

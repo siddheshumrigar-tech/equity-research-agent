@@ -159,7 +159,8 @@ def expected_cells(res, cmap, scenario="base"):
     if v.group is not None:
         g = v.group
         for key, k2 in (("grp_gross", "subsidiaries_value_gross_cr"), ("grp_value", "subsidiaries_value_after_discount_cr"),
-                        ("grp_ps", "subsidiaries_value_per_share"), ("grp_ratio", "dividend_share_of_average_assets"),
+                        ("grp_ps", "subsidiaries_value_per_share"),
+                        ("grp_ps_today", "subsidiaries_value_per_share_today"), ("grp_ratio", "dividend_share_of_average_assets"),
                         ("grp_sigma", "share_of_market_value"), ("grp_pb_factor", "pb_multiple_factor"),
                         ("grp_pe_factor", "pe_multiple_factor")):
             add(S_VAL, f"C{V[key]}", g[k2], f"sum of the parts {k2}")
@@ -289,8 +290,8 @@ def _inputs(sym, **blocks):
 @functools.lru_cache(maxsize=None)
 def case_result(case):
     """A lender result by case name: a fixture symbol (automatic core), 'LIC_BUILD' (LICHSGFIN with a synthetic
-    bank build) or 'HDFC_GROUP_BUILD' (HDFCBANK with a synthetic sum of the parts, a bank build on the standalone
-    figures and a sourced terminal growth)."""
+    bank build), 'HDFC_GROUP_BUILD' (HDFCBANK with a synthetic sum of the parts, a bank build on the standalone
+    figures and a sourced terminal growth) or 'SBIN_REAL_SOTP' (SBIN with the real sourced sum of the parts)."""
     from lender_utils import SRC, analyse_with, lender_result, standalone_fin, synthetic_build, synthetic_group
 
     if case == "LIC_BUILD":
@@ -302,6 +303,10 @@ def case_result(case):
         return analyse_with("HDFCBANK", _inputs(
             "HDFCBANK", bank_group=synthetic_group(), bank_build=synthetic_build(fin),
             terminal={"growth": 0.045, "rationale": "synthetic test input", "source": SRC}), _tmp())
+    if case == "SBIN_REAL_SOTP":  # real sourced sum of the parts (tests/fixtures/lenders_real), review M3
+        from lender_utils import analyse_real
+
+        return analyse_real("SBIN", "SBIN_sotp_inputs.json")
     return lender_result(case)
 
 

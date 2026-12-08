@@ -304,7 +304,8 @@ def scenario_ke(ke_base: float, g: float, scenario: str, cfg: dict):
 def core_paths(fin: BankFinancials, drivers: BankDrivers, fc: BankForecast, group=None):
     """(net worth FY0..FY5, attributable profit FY1..FY5) used by every leg. With a sum of the parts the
     investment in subsidiaries at cost comes out of net worth in every year and the subsidiaries' dividends, after
-    tax, out of profit (dividends = their FY0 share of average total assets x the year's average assets)."""
+    tax, out of profit (dividends = their FY0 share of average total assets x the year's average assets, capped
+    at that year's forecast other income so the removal never exceeds what the forecast holds; review L3)."""
     F = fc.lines
     book = [fin.lines["total_equity"][-1]] + list(F["total_equity"])
     profit = list(F["profit_attributable"])
@@ -312,8 +313,8 @@ def core_paths(fin: BankFinancials, drivers: BankDrivers, fc: BankForecast, grou
     if group is not None:
         ta = fin.lines["total_assets"]
         ratio = group.dividends_cr / ((ta[-1] + ta[-2]) / 2)
-        removed = [ratio * F["avg_assets"][t] * (1 - drivers.value("tax_rate", fc.scenario, t))
-                   for t in range(len(profit))]
+        removed = [min(ratio * F["avg_assets"][t], max(0.0, F["other_income"][t]))
+                   * (1 - drivers.value("tax_rate", fc.scenario, t)) for t in range(len(profit))]
         book = [b - group.cost_cr for b in book]
         profit = [p - r for p, r in zip(profit, removed)]
     return book, profit, removed
@@ -362,14 +363,19 @@ def compute_bank_valuation(fin: BankFinancials, drivers: BankDrivers, forecast: 
     pe_b = pe_band(pe_hist, pe_cur, float(rel["pe_reversion"]), float(rel["pe_outlier_multiple"]))
     subs_ps, group_detail = 0.0, None
     if group is not None:
-        subs_ps = group.value_cr / shares
+        # Review L1: the target is 12 months out, so the subsidiaries roll forward with the residual-income factor.
+        subs_ps_today = group.value_cr / shares
+        subs_ps = subs_ps_today * roll
         sigma = group.value_cr / fin.market_cap  # share of today's market value that is the subsidiaries
-        book_fy0, profit_fy0 = fin.lines["total_equity"][-1], fin.lines["profit_for_pe"][-1]
+        # Review L2: the factors use the same denominators as the current P/B (book at the book date) and the
+        # current P/E (trailing-twelve-month earnings when positive, else FY0).
+        ttm_pe = fin.ttm.get("profit_for_pe")
+        profit_cur = float(ttm_pe) if ttm_pe and ttm_pe > 0 else fin.lines["profit_for_pe"][-1]
         ta = fin.lines["total_assets"]
         div_at = group.dividends_cr * (1 - drivers.value("tax_rate", "base", 0))
-        ok = sigma < 1 and book_fy0 > group.cost_cr and profit_fy0 > div_at
-        pb_factor = (1 - sigma) * book_fy0 / (book_fy0 - group.cost_cr) if ok else None
-        pe_factor = (1 - sigma) * profit_fy0 / (profit_fy0 - div_at) if ok else None
+        ok = sigma < 1 and book_now > group.cost_cr and profit_cur > div_at
+        pb_factor = (1 - sigma) * book_now / (book_now - group.cost_cr) if ok else None
+        pe_factor = (1 - sigma) * profit_cur / (profit_cur - div_at) if ok else None
         if not ok:
             warnings.append("Sum of the parts: the subsidiaries' value is not below the market value, or their cost "
                             "/ dividends exceed standalone book / profit; the P/B and P/E legs are left out.")
@@ -377,7 +383,9 @@ def compute_bank_valuation(fin: BankFinancials, drivers: BankDrivers, forecast: 
             pe_b = pe_band({}, None)
         else:
             pb_b, pe_b = scale_band(pb_b, pb_factor), scale_band(pe_b, pe_factor)
-        group_detail = {**group.to_dict(), "subsidiaries_value_per_share": subs_ps,
+        group_detail = {**group.to_dict(), "subsidiaries_value_per_share_today": subs_ps_today,
+                        "subsidiaries_value_per_share": subs_ps, "book_for_factor": book_now,
+                        "earnings_for_factor": profit_cur,
                         "share_of_market_value": sigma, "pb_multiple_factor": pb_factor,
                         "pe_multiple_factor": pe_factor,
                         "dividend_share_of_average_assets": group.dividends_cr / ((ta[-1] + ta[-2]) / 2)}
