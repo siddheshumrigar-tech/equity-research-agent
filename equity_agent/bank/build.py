@@ -196,6 +196,7 @@ class LenderInputs:
     common: AnalystInputs  # terminal growth, catalysts, guidance, promoter pledge (the shared blocks)
     bank_build: Optional[dict] = None
     bank_group: Optional[dict] = None
+    consensus: Optional[dict] = None
     path: str = ""
 
     @property
@@ -248,6 +249,17 @@ class LenderInputs:
                         "unit": f"Rs Cr for 100%; stake {s['stake']:.1%}",
                         "rationale": "market value (listed)" if s["listed"] else s.get("method", ""),
                         "source": source_text(s["source"]) + (f" {s['value_note']}" if s.get("value_note") else "")})
+        if self.consensus:
+            c = self.consensus
+            tgt = c.get("target_price") if c.get("target_price") is not None else c.get("target")
+            n_a = c.get("analyst_count") if c.get("analyst_count") is not None else c.get("analysts")
+            val_txt = f"Rs {float(tgt):,.0f}" if tgt is not None else "estimates only"
+            note_bits = [f"{n_a} analysts" if n_a else "", f"as of {c['as_of']}" if c.get("as_of") else "",
+                         "comparison only; changes no model number"]
+            out.append({"item": "Street consensus", "value": val_txt, "model": None,
+                        "unit": "Rs / share & estimates",
+                        "rationale": "; ".join(x for x in note_bits if x),
+                        "source": source_text(c["source"]), "changes_model": False, "kind": "consensus"})
         for e in out:
             e.setdefault("changes_model", True)
             e.setdefault("kind", "input")
@@ -282,7 +294,12 @@ def parse_lender_inputs(data, symbol: str, hist_labels: List[str], fc_labels: Li
         errs += validate_bank_build(data["bank_build"], hist_labels, fc_labels, min_history)
     if data.get("bank_group") is not None:
         errs += validate_bank_group(data["bank_group"])
-    shared = {k: v for k, v in data.items() if k not in ("bank_build", "bank_group") and k not in NOT_FOR_LENDERS}
+    if data.get("consensus") is not None:
+        from .consensus import validate_lender_consensus
+
+        errs += validate_lender_consensus(data["consensus"])
+    shared = {k: v for k, v in data.items()
+              if k not in ("bank_build", "bank_group", "consensus") and k not in NOT_FOR_LENDERS}
     try:
         common = parse_analyst_inputs(shared, symbol, path)
     except InputValidationError as exc:
@@ -291,7 +308,8 @@ def parse_lender_inputs(data, symbol: str, hist_labels: List[str], fc_labels: Li
     if errs:
         raise InputValidationError("analyst_inputs.json failed validation:\n  - " + "\n  - ".join(errs))
     return LenderInputs(symbol=symbol.upper(), common=common, bank_build=data.get("bank_build"),
-                        bank_group=data.get("bank_group"), path=path)
+                        bank_group=data.get("bank_group"),
+                        consensus=dict(data["consensus"]) if data.get("consensus") else None, path=path)
 
 
 # --------------------------------------------------------------------------- #

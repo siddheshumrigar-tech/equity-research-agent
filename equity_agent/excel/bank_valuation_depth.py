@@ -1,20 +1,144 @@
-"""Lender valuation depth sheets and blocks: Monte Carlo snapshot sheet (and Model vs Consensus in step 7).
+"""Lender valuation depth sheets and blocks: Model vs Consensus and the Monte Carlo snapshot sheet.
 
-Neither feeds a model cell. The Monte Carlo sheet is a stored snapshot of the Python simulation around the base
-case (written only when ``ctx.monte_carlo`` is present), with live target and price checks that flag when any
-driver, scenario or price input has moved since the build.
+Neither feeds a model cell. Consensus figures are typed values labelled by source (market data / analyst input)
+with live links to the lender forecast and target; the comparison block appears on ``Valuation Summary`` whenever
+consensus data is present, and also on ``Analyst Inputs`` when a sourced consensus block is supplied. The Monte
+Carlo sheet is a stored snapshot of the Python simulation around the base case (written only when
+``ctx.monte_carlo`` is present), with live target and price checks that flag when any input has moved.
 """
 from __future__ import annotations
 
-from openpyxl.styles import Font
+from typing import Dict
+
+from openpyxl.styles import Alignment, Font
 
 from .bank_base import BankCtx
-from .base import F_PCT, F_RS, GREY, S_MC, _head_row, _label, _put, _title, q
+from .base import F_EPS, F_NUM, F_PCT, F_RS, GREY, S_AI, S_IS, S_MC, S_VAL, _head_row, _label, _put, _section, _title, q
+
+F_DIFF = '+0.0%;-0.0%;0.0%'
 
 
 def write_bank_valuation_depth(wb, ctx: BankCtx):
+    if ctx.consensus:
+        _write_bank_consensus_val(wb[S_VAL], ctx)
+        raw_ai = getattr(ctx.res, "analyst", None) if ctx.res is not None else None
+        if raw_ai is not None and getattr(raw_ai, "consensus", None) is not None:
+            _write_bank_consensus_ai(wb[S_AI], ctx)
     if ctx.monte_carlo is not None:
         _write_bank_monte_carlo(wb, ctx)
+
+
+def _live_model_refs(ctx: BankCtx) -> Dict[str, str]:
+    n = ctx.n_act
+    live = {"target": f"={ctx.refs['target']}"}
+    for t in (0, 1):
+        if t < ctx.n_fc:
+            live[f"nii_cr_fy{t + 1}"] = f"={ctx.cell(S_IS, 'nii', n + t)}"
+            live[f"net_profit_cr_fy{t + 1}"] = f"={ctx.cell(S_IS, 'profit_attributable', n + t)}"
+            live[f"eps_fy{t + 1}"] = f"={ctx.cell(S_IS, 'eps', n + t)}"
+    return live
+
+
+def _write_bank_consensus_val(ws, ctx: BankCtx):
+    """Model vs consensus on Valuation Summary below peer cross-check; keeps all existing row keys intact."""
+    cmp, pal = ctx.consensus, ctx.palette
+    R = ctx.rows[S_VAL]
+    sec_num = 5 if "pc_status" in R else 4
+    r = ws.max_row + 2
+    _section(ws, r, f"{sec_num}. Model vs consensus: comparison only, consensus changes no model number", pal, 8)
+    r += 1
+    _head_row(ws, r, ["Item", "Consensus (value)", "Unit", "Model (live)", "Model vs consensus", "Source", "", "",
+                      "Detail"], pal)
+    live = _live_model_refs(ctx)
+    for row in cmp["rows"]:
+        r += 1
+        R[f"cons_{row['key']}"] = r
+        fmt = F_NUM if row["unit"] == "Rs Cr" else F_EPS
+        _label(ws, r, 1, row["item"])
+        _put(ws, r, 2, float(row["consensus"]), fmt, color=GREY)
+        ws.cell(r, 3, "₹ Cr" if row["unit"] == "Rs Cr" else "₹ per share")
+        _put(ws, r, 4, live.get(row["key"], row["model"]), fmt)
+        _put(ws, r, 5, f"=D{r}/B{r}-1", F_DIFF, bold=row["key"] == "target")
+        ws.cell(r, 6, row["source"]).font = Font(bold=True)
+        ws.cell(r, 9, row.get("detail", "")).font = Font(size=9, color=GREY)
+    if "cons_target" in R:
+        t = R["cons_target"]
+        r += 1
+        R["cons_upside"] = r
+        _label(ws, r, 1, "Upside to consensus target at current price")
+        _put(ws, r, 2, f"=B{t}/{ctx.drv['price']}-1", F_DIFF, color=GREY)
+        _put(ws, r, 4, f"={ctx.refs['upside']}", F_DIFF)
+        ws.cell(r, 9, "Model: upside to the model target").font = Font(size=9, color=GREY)
+    if cmp.get("recommendation") or cmp.get("analysts"):
+        r += 1
+        R["cons_rec"] = r
+        _label(ws, r, 1, "Consensus recommendation")
+        ws.cell(r, 2, str(cmp.get("recommendation") or "n/a")).font = Font(color=GREY)
+        _put(ws, r, 4, f"={ctx.refs['rating']}", None)
+        ws.cell(r, 6, str(cmp.get("target_source") or ""))
+        ws.cell(
+            r, 9,
+            (f"{cmp['analysts']} analysts; " if cmp.get("analysts") else "")
+            + "model: rating on expected total return",
+        ).font = Font(size=9, color=GREY)
+    for label, text in cmp["sources"].items():
+        r += 1
+        _label(ws, r, 1, f"Source, {label}").font = Font(size=9, color=GREY)
+        ws.cell(r, 9, text).font = Font(size=9, color=GREY)
+    for note in [cmp["statement"]] + list(cmp.get("notes", [])):
+        r += 1
+        _label(ws, r, 1, "Note").font = Font(size=9, color=GREY)
+        ws.cell(r, 9, note).font = Font(size=9, color=GREY)
+
+
+def _write_bank_consensus_ai(ws, ctx: BankCtx):
+    """Model vs consensus on Analyst Inputs when a sourced consensus block is supplied."""
+    cmp, pal = ctx.consensus, ctx.palette
+    r = ws.max_row + 2
+    _section(ws, r, "Model vs consensus: comparison only, consensus changes no model number", pal, 7)
+    r += 1
+    _head_row(ws, r, ["Item", "Consensus (value)", "Unit", "Model (live)", "Detail", "Source", "Model vs consensus"],
+              pal)
+    live = _live_model_refs(ctx)
+    rows = {}
+    for row in cmp["rows"]:
+        r += 1
+        rows[row["key"]] = r
+        fmt = F_NUM if row["unit"] == "Rs Cr" else F_EPS
+        _label(ws, r, 1, row["item"])
+        _put(ws, r, 2, float(row["consensus"]), fmt, color=GREY)
+        ws.cell(r, 3, "₹ Cr" if row["unit"] == "Rs Cr" else "₹ per share")
+        _put(ws, r, 4, live.get(row["key"], row["model"]), fmt)
+        ws.cell(r, 5, row.get("detail", "")).alignment = Alignment(wrap_text=True)
+        ws.cell(r, 6, row["source"]).font = Font(bold=True)
+        _put(ws, r, 7, f"=D{r}/B{r}-1", F_DIFF, bold=row["key"] == "target")
+    if "target" in rows:
+        t = rows["target"]
+        r += 1
+        _label(ws, r, 1, "Upside to the consensus target at the current price")
+        _put(ws, r, 2, f"=B{t}/{ctx.drv['price']}-1", F_DIFF, color=GREY)
+        _put(ws, r, 4, f"={ctx.refs['upside']}", F_DIFF)
+        ws.cell(r, 5, "Model: upside to the model target")
+    if cmp.get("recommendation") or cmp.get("analysts"):
+        r += 1
+        _label(ws, r, 1, "Consensus recommendation")
+        ws.cell(r, 2, str(cmp.get("recommendation") or "n/a"))
+        ws.cell(r, 4, f"={ctx.refs['rating']}")
+        ws.cell(
+            r, 5,
+            (f"{cmp['analysts']} analysts; " if cmp.get("analysts") else "")
+            + "model: rating on expected total return",
+        )
+        ws.cell(r, 6, str(cmp.get("target_source") or ""))
+    for label, text in cmp["sources"].items():
+        r += 1
+        _label(ws, r, 1, f"Source, {label}").font = Font(size=9, color=GREY)
+        ws.cell(r, 2, text).font = Font(size=9, color=GREY)
+    for note in [cmp["statement"]] + list(cmp.get("notes", [])):
+        r += 1
+        _label(ws, r, 1, "Note").font = Font(size=9, color=GREY)
+        ws.cell(r, 2, note).font = Font(size=9, color=GREY)
+    ctx.rows.setdefault(S_AI, {}).update({f"cons_{k}": v for k, v in rows.items()})
 
 
 def _write_bank_monte_carlo(wb, ctx: BankCtx):

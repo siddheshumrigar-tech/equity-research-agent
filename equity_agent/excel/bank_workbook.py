@@ -37,7 +37,7 @@ def build_lender_workbook(res, flag_responses: Optional[dict] = None) -> Workboo
     ctx = BankCtx(fin=res.fin, drivers=res.drivers, forecast=res.forecast, val=res.valuation, palette=res.palette,
                   cfg=with_defaults(res.cfg), md=res.market, peers=res.peers, analyst=analyst_shim(res.analyst),
                   flags=list(res.flags or []), snapshot=res.snapshot, flag_responses=dict(flag_responses or {}),
-                  monte_carlo=getattr(res, "monte_carlo", None),
+                  monte_carlo=getattr(res, "monte_carlo", None), consensus=getattr(res, "consensus", None),
                   res=res, build=res.build, group=res.group, warnings=list(res.warnings or []))
     build_lender_layouts(ctx)
     quarterly_layout(ctx)
