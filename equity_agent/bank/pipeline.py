@@ -63,6 +63,7 @@ class LenderResult:
     summary_path: Optional[str] = None
     pack_path: Optional[str] = None
     guidance_scoring: Optional[dict] = None  # lender_guidance_scoring: recorded guidance vs reported figures
+    monte_carlo: object = None  # bank.monte_carlo.LenderMonteCarloResult (stored snapshot; changes no number) or None
     is_lender: bool = True
     # the PDF report (as on pipeline.RunResult)
     report_exhibits: List[str] = field(default_factory=list)
@@ -87,7 +88,8 @@ class LenderResult:
 
 def analyse_lender(symbol: str, cache_dir: str | Path = "cache", offline: bool = False, refresh: bool = False,
                    cfg: Optional[dict] = None, client: Optional[ScreenerClient] = None,
-                   analyst_inputs_path: Optional[str | Path] = None, frozen_cache: bool = False) -> LenderResult:
+                   analyst_inputs_path: Optional[str | Path] = None, frozen_cache: bool = False,
+                   monte_carlo: bool = False) -> LenderResult:
     """Analyse a bank or an NBFC. Insurers and financial holding / investment companies raise ``BankNotSupported``
     (exit 3) before anything is modelled; missing or inconsistent data raises ``DataValidationError`` (exit 4);
     analyst inputs that fail validation or reconciliation raise ``InputValidationError`` (exit 6)."""
@@ -168,6 +170,11 @@ def analyse_lender(symbol: str, cache_dir: str | Path = "cache", offline: bool =
                                high_52=snap.high_52, low_52=snap.low_52) if snap.closes else None)
     flags = run_bank_checks(fin, drivers, forecast, val, md, cfg, peers=peers, snapshot=snap, analyst=analyst,
                             detection=detection)
+    from . import monte_carlo as bank_mc
+
+    mc = bank_mc.for_run(fin, drivers, val, md=md, cfg=cfg, group=group,
+                         terminal_growth=analyst.terminal_growth if analyst else None,
+                         monte_carlo=monte_carlo)
     palette = get_brand(fin.symbol, fin.logo_url, fin.website, client)
     scen = {s: (forecast if s == "base" else run_bank_forecast(fin, drivers, s, n_years))
             for s in ("base", "bull", "bear")}
@@ -179,7 +186,7 @@ def analyse_lender(symbol: str, cache_dir: str | Path = "cache", offline: bool =
                         market=md, cfg=cfg, detection=detection, palette=palette, peers=peers, technicals=tech,
                         snapshot=snap, flags=flags, analyst=analyst, build=build, group=group,
                         scenario_forecasts=scen, warnings=warnings,
-                        documents=list(getattr(raw, "documents", []) or []))
+                        documents=list(getattr(raw, "documents", []) or []), monte_carlo=mc)
 
 
 # --------------------------------------------------------------------------- #
@@ -294,6 +301,7 @@ def lender_summary_dict(res: LenderResult) -> dict:
     L = f.lines
     t = res.technicals
     shp = {k: vals[-1] for k, vals in f.shareholding.items() if vals}
+    mc_dict = res.monte_carlo.to_dict() if getattr(res, "monte_carlo", None) is not None else None
     return {
         "status": "ok",
         "company_type": "lender",
@@ -351,7 +359,9 @@ def lender_summary_dict(res: LenderResult) -> dict:
                               "residual_income_value_12m": round(sv.ri_value_12m, 2), "pb_value": _r(sv.pb_value, 2),
                               "pe_value": _r(sv.pe_value, 2)} for s, sv in v.scenarios.items()},
             "probability_weighted_value": _r(v.prob_weighted_value, 2),
+            "monte_carlo": mc_dict,
         },
+        "monte_carlo": mc_dict,
         "lender": _round(lender_block(res)),
         "flags": [fl.to_dict() for fl in res.flags],
         "flags_by_category": {"model": [fl.code for fl in model_flags(res.flags)],
@@ -647,6 +657,7 @@ def build_lender_pack(res: LenderResult) -> dict:
             "scenarios": {s: sv.__dict__ for s, sv in v.scenarios.items()},
             "probability_weighted_value": v.prob_weighted_value,
         },
+        "monte_carlo": res.monte_carlo.to_dict() if getattr(res, "monte_carlo", None) is not None else None,
         "lender": lender_block(res),
         "quarters": {"labels": f.quarter_labels, **f.quarters},
         "shareholding": {"labels": f.shareholding_labels, **f.shareholding},
