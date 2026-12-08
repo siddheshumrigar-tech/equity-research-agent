@@ -76,7 +76,14 @@ DEFAULTS = {
                    "npa_rise_high_pp": 1.0, "npa_rising_quarters_high": 4, "roe_below_coe_years": 3,
                    "anchor_gap_max": 0.25, "anchor_gap_high": 0.50, "anchor_gap_abs_high": 0.0050,
                    "anchor_ratio_gap_max": 0.25, "anchor_ratio_gap_abs_min": 0.0035,
-                   "anchor_ratio_gap_high": 0.40, "anchor_ratio_gap_abs_high": 0.0075},
+                   "anchor_ratio_gap_high": 0.40, "anchor_ratio_gap_abs_high": 0.0075,
+                   "consensus_gap_medium": 0.20, "consensus_gap_high": 0.35, "consensus_gap_high_min_analysts": 5},
+        "monte_carlo": {
+            "enabled": False, "draws": 2000, "seed": 20261204, "z_at_offset": 1.3, "z_clip": 3.0,
+            "histogram_bins": 30,
+            "sd_bounds": {"asset_growth": [0.015, 0.05], "nii_ratio": [0.0015, 0.0075],
+                          "other_income_ratio": [0.0005, 0.0050], "expense_ratio": [0.0020, 0.0080]},
+        },
     },
 }
 

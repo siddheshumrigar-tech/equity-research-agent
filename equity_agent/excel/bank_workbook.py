@@ -25,7 +25,8 @@ from .bank_statements import (quarterly_layout, write_bank_balance_sheet, write_
 from .bank_residual import write_cost_of_equity, write_residual_income
 from .bank_scenarios import write_bank_scenarios
 from .bank_valuation import write_bank_peers, write_bank_valuation_summary
-from .base import S_COVER
+from .bank_valuation_depth import write_bank_valuation_depth
+from .base import S_COVER, S_MC
 from .finalize import _finalize
 
 
@@ -36,6 +37,7 @@ def build_lender_workbook(res, flag_responses: Optional[dict] = None) -> Workboo
     ctx = BankCtx(fin=res.fin, drivers=res.drivers, forecast=res.forecast, val=res.valuation, palette=res.palette,
                   cfg=with_defaults(res.cfg), md=res.market, peers=res.peers, analyst=analyst_shim(res.analyst),
                   flags=list(res.flags or []), snapshot=res.snapshot, flag_responses=dict(flag_responses or {}),
+                  monte_carlo=getattr(res, "monte_carlo", None), consensus=getattr(res, "consensus", None),
                   res=res, build=res.build, group=res.group, warnings=list(res.warnings or []))
     build_lender_layouts(ctx)
     quarterly_layout(ctx)
@@ -55,10 +57,12 @@ def build_lender_workbook(res, flag_responses: Optional[dict] = None) -> Workboo
     write_residual_income(wb, ctx)
     link_scenario_multiples(wb, ctx)
     write_bank_scenarios(wb, ctx)
+    write_bank_valuation_depth(wb, ctx)
     write_bank_checks(wb, ctx)
     write_bank_dashboard(wb, ctx)
-    # sheet order (LENDER_SHEETS): Dashboard after Cover Page, Residual Income before Valuation Summary
-    for pos, name in enumerate(s for s in LENDER_SHEETS if s in wb.sheetnames):
+    # sheet order (LENDER_SHEETS + optional Monte Carlo before Checks): Dashboard after Cover Page
+    sheet_order = (*LENDER_SHEETS[:-1], *((S_MC,) if ctx.monte_carlo is not None else ()), LENDER_SHEETS[-1])
+    for pos, name in enumerate(s for s in sheet_order if s in wb.sheetnames):
         wb.move_sheet(name, offset=pos - wb.sheetnames.index(name))
     write_bank_cover(wb, ctx)
     _finalize(wb, ctx, names={"Scenario": "Drivers!$C$4", "CostOfEquity": ctx.refs["ke"], "g": ctx.refs["g"],

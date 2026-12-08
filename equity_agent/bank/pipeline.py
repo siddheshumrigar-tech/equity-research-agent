@@ -63,6 +63,8 @@ class LenderResult:
     summary_path: Optional[str] = None
     pack_path: Optional[str] = None
     guidance_scoring: Optional[dict] = None  # lender_guidance_scoring: recorded guidance vs reported figures
+    monte_carlo: object = None  # bank.monte_carlo.LenderMonteCarloResult (stored snapshot; changes no number) or None
+    consensus: Optional[dict] = None  # bank.consensus.compare_lender_consensus (comparison only) or None
     is_lender: bool = True
     # the PDF report (as on pipeline.RunResult)
     report_exhibits: List[str] = field(default_factory=list)
@@ -87,7 +89,8 @@ class LenderResult:
 
 def analyse_lender(symbol: str, cache_dir: str | Path = "cache", offline: bool = False, refresh: bool = False,
                    cfg: Optional[dict] = None, client: Optional[ScreenerClient] = None,
-                   analyst_inputs_path: Optional[str | Path] = None, frozen_cache: bool = False) -> LenderResult:
+                   analyst_inputs_path: Optional[str | Path] = None, frozen_cache: bool = False,
+                   monte_carlo: bool = False) -> LenderResult:
     """Analyse a bank or an NBFC. Insurers and financial holding / investment companies raise ``BankNotSupported``
     (exit 3) before anything is modelled; missing or inconsistent data raises ``DataValidationError`` (exit 4);
     analyst inputs that fail validation or reconciliation raise ``InputValidationError`` (exit 6)."""
@@ -166,8 +169,16 @@ def analyse_lender(symbol: str, cache_dir: str | Path = "cache", offline: bool =
         raise DataValidationError(no_value)
     tech = (compute_technicals(snap.dates, snap.closes, md.index_close, price=snap.price, price_date=snap.price_date,
                                high_52=snap.high_52, low_52=snap.low_52) if snap.closes else None)
+    from . import consensus as bank_cons, monte_carlo as bank_mc
+
+    cons = bank_cons.compare_lender_consensus(
+        fin, forecast, val, md, analyst.consensus if analyst else None, cfg=cfg
+    )
     flags = run_bank_checks(fin, drivers, forecast, val, md, cfg, peers=peers, snapshot=snap, analyst=analyst,
-                            detection=detection)
+                            detection=detection, consensus=cons)
+    mc = bank_mc.for_run(fin, drivers, val, md=md, cfg=cfg, group=group,
+                         terminal_growth=analyst.terminal_growth if analyst else None,
+                         monte_carlo=monte_carlo)
     palette = get_brand(fin.symbol, fin.logo_url, fin.website, client)
     scen = {s: (forecast if s == "base" else run_bank_forecast(fin, drivers, s, n_years))
             for s in ("base", "bull", "bear")}
@@ -179,7 +190,7 @@ def analyse_lender(symbol: str, cache_dir: str | Path = "cache", offline: bool =
                         market=md, cfg=cfg, detection=detection, palette=palette, peers=peers, technicals=tech,
                         snapshot=snap, flags=flags, analyst=analyst, build=build, group=group,
                         scenario_forecasts=scen, warnings=warnings,
-                        documents=list(getattr(raw, "documents", []) or []))
+                        documents=list(getattr(raw, "documents", []) or []), monte_carlo=mc, consensus=cons)
 
 
 # --------------------------------------------------------------------------- #
@@ -286,6 +297,12 @@ def lender_guidance_scoring(res: LenderResult, output_dir=None) -> dict:
     return out
 
 
+def bank_cons_summary(res: LenderResult) -> Optional[dict]:
+    from .consensus import to_summary
+
+    return to_summary(getattr(res, "consensus", None))
+
+
 def lender_summary_dict(res: LenderResult) -> dict:
     """Same top-level keys as ``pipeline.summary_dict`` where they apply, plus ``company_type`` and ``lender``."""
     from .. import history as history_mod
@@ -294,6 +311,8 @@ def lender_summary_dict(res: LenderResult) -> dict:
     L = f.lines
     t = res.technicals
     shp = {k: vals[-1] for k, vals in f.shareholding.items() if vals}
+    mc_dict = res.monte_carlo.to_dict() if getattr(res, "monte_carlo", None) is not None else None
+    cons_dict = bank_cons_summary(res)
     return {
         "status": "ok",
         "company_type": "lender",
@@ -351,7 +370,11 @@ def lender_summary_dict(res: LenderResult) -> dict:
                               "residual_income_value_12m": round(sv.ri_value_12m, 2), "pb_value": _r(sv.pb_value, 2),
                               "pe_value": _r(sv.pe_value, 2)} for s, sv in v.scenarios.items()},
             "probability_weighted_value": _r(v.prob_weighted_value, 2),
+            "monte_carlo": mc_dict,
+            "consensus": cons_dict,
         },
+        "monte_carlo": mc_dict,
+        "consensus": cons_dict,
         "lender": _round(lender_block(res)),
         "flags": [fl.to_dict() for fl in res.flags],
         "flags_by_category": {"model": [fl.code for fl in model_flags(res.flags)],
@@ -525,6 +548,21 @@ LENDER_INPUTS_SCHEMA = {
                          {"name": "Unlisted subsidiary", "stake": 1.0, "listed": False, "value_cr": 0,
                           "method": "e.g. 2.0x FY26 book value", "source": SOURCE_EXAMPLE}]},
     "terminal": {"growth": 0.05, "rationale": "...", "source": SOURCE_EXAMPLE},
+    "consensus": {
+        "as_of": "YYYY-MM-DD",
+        "target_price": 1950,
+        "target_low": 1680,
+        "target_high": 2250,
+        "analyst_count": 38,
+        "rating": "buy",
+        "fy1_nii_cr": 135000,
+        "fy2_nii_cr": 152000,
+        "fy1_net_profit_cr": 78000,
+        "fy2_net_profit_cr": 89000,
+        "fy1_eps": 102.0,
+        "fy2_eps": 116.0,
+        "source": SOURCE_EXAMPLE,
+    },
     "catalysts": [{"date": "YYYY-MM-DD", "event": "Q3 results", "impact": "neutral", "source": SOURCE_EXAMPLE}],
     "promoter_pledge": {"pledged_share": 0.0, "as_of": "YYYY-MM-DD", "source": SOURCE_EXAMPLE},
 }
@@ -544,6 +582,12 @@ LENDER_INPUT_RULES = {
                   "unlisted. A listed subsidiary may give its NSE 'symbol' (e.g. 'HDFCLIFE') and omit value_cr: "
                   "the market cap is then read from its Screener page (offline it must be cached, else exit 5). "
                   "Every figure needs a source.",
+    "consensus": "Optional comparison-only block (changes no model number). Accepts target_price (or target), "
+                 "target_low, target_high, analyst_count (or analysts), rating, as_of, flat forecast figures "
+                 "(fy1_nii_cr, fy2_nii_cr, fy1_net_profit_cr, fy2_net_profit_cr, fy1_eps, fy2_eps) or "
+                 "estimates: {'FY27': {'nii_cr', 'net_profit_cr', 'eps'}}, and a required source. Replaces "
+                 "yfinance consensus row by row; raises CONSENSUS_GAP (medium at >= 20% target gap, high at >= 35% "
+                 "with >= 5 analysts).",
     "not_for_lenders": "driver_overrides, revenue_build, sotp, peers and segments are rejected for a lender.",
 }
 
@@ -647,6 +691,8 @@ def build_lender_pack(res: LenderResult) -> dict:
             "scenarios": {s: sv.__dict__ for s, sv in v.scenarios.items()},
             "probability_weighted_value": v.prob_weighted_value,
         },
+        "monte_carlo": res.monte_carlo.to_dict() if getattr(res, "monte_carlo", None) is not None else None,
+        "consensus": bank_cons_summary(res),
         "lender": lender_block(res),
         "quarters": {"labels": f.quarter_labels, **f.quarters},
         "shareholding": {"labels": f.shareholding_labels, **f.shareholding},
