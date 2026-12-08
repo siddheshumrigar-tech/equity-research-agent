@@ -6,7 +6,7 @@ from typing import Dict
 from openpyxl.styles import Font
 from openpyxl.utils import get_column_letter
 
-from ..valuation import EPS_STEPS, G_STEPS, PE_STEPS, WACC_STEPS
+from ..valuation import EPS_STEPS, G_STEPS, MONTH_NUM, PE_STEPS, WACC_STEPS
 
 from .base import (BLUE, F_EPS, F_NUM, F_PCT, F_RS, F_X1, GREY, OVERRIDE_FILL, S_DCF, S_IS, S_RB, S_VAL, Ctx, _fill,
                    _head_row, _put, _section, _title, mark_input, q)
@@ -45,7 +45,6 @@ def write_valuation_summary(wb, ctx: Ctx):
     labels_idx = {f"FY{y % 100:02d}": k for k, y in enumerate(fin.years)}
     md = ctx.md
     prices = (md.month_end_prices_unadj or md.month_end_prices) if md is not None else {}
-    from ..valuation import _MONTH
 
     rel = ctx.cfg["relative"]
     rows = {"price": "Month-end price at fiscal year end (₹)",
@@ -64,7 +63,7 @@ def write_valuation_summary(wb, ctx: Ctx):
     krng = f"B{R['pe_kept']}:{get_column_letter(max(2, len(hist) + 1))}{R['pe_kept']}"
     for j, (lab, pe) in enumerate(hist, 2):
         k = labels_idx[lab]
-        mon = _MONTH.get(fin.period_labels[k][:3])
+        mon = MONTH_NUM.get(fin.period_labels[k][:3])
         price = prices.get(f"{fin.years[k]}-{mon:02d}")
         cl = get_column_letter(j)
         isc = lambda key: f"{q(S_IS)}!{ctx.col(k)}{is_r[key]}"
