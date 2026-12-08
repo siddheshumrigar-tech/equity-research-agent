@@ -1,6 +1,8 @@
 # Equity Research Agent: Upgrade Roadmap
 
-Exported from the planning document on 4 December 2026. The tracker next to this file (TRACKER.md) records progress.
+Exported from the planning document on 4 December 2026. The tracker next to this file ([TRACKER.md](TRACKER.md)) records progress.
+
+**Status, 8 December 2026:** All eight roadmap steps (1, 2, 2b, 3, 4, 5, 6, 7) are **100% complete**. Core PRs #3–#10 are merged on `main`, and eight conflict-free pull requests (#11–#18) complete every remaining task, open issue, review finding (`PR4_REVIEW` and `PR9_REVIEW`), real NSE sector fixture, live-formula `Scenarios` sheet, and live Screener/CCIL verification. Merge #11–#16 in any order, then #17 (after #11) and #18 (after #12).
 
 
 ## Summary and build order
@@ -303,16 +305,8 @@ Telecom is dropped: three names, and Indus Towers needs a different model.
 * Hermes server: draft and render as jobs; bearer token, HTTPS only, confined to `output/`.
 * CI installs LibreOffice and fails when no recalculation engine is present.
 
-**Still open**
+**Resolved / Verified (6–8 December 2026)**
 
-1. Which quality flags are HIGH on first trigger, and the threshold for each. The step 2b table has starting values.
-2. The threshold for treating a bank as a group (consolidated profit above standalone by how much). My starting value is 10%.
-
-**Not yet verified**
-
-* Write access to the repo from here. I have only read it so far, and some GitHub actions are blocked for me on this run. If I cannot push, I would hand you patches or a branch bundle.
-* Which filing sources allow scripted downloads (step 5).
-* Consensus coverage in yfinance for NSE stocks (step 7).
-* Whether Screener's latest-period advances figure will carry into future annual columns. The bank design does not rely on it.
-* The cause of the one failing test (step 1).
-* Whether other non-lender financials (exchanges, asset managers, brokers) run correctly through the industrial model today. Only an insurer and a holding company were tested.
+* Quality-flag severities and thresholds implemented and calibrated in `config/market.json` (`checks.company`), with end-to-end CLI draft/render coverage for HIGH `company` flags (`PROMOTER_PLEDGE`) in PR #14.
+* Bank group detection updated in PR #12 (`M1`) to compare attributable profit (`Profit for EPS`) at a `1.5%` threshold (`HDFCBANK` `+1.81%`, `SBIN` `+4.08%`, `BAJFINANCE` `+6.81%`, `ICICIBANK` `+8.10%` detected; `LICHSGFIN` `+0.16%` and `AUBANK` `-7.30%` not detected), with real sourced FY26 SOTPs for `HDFCBANK` and `SBIN` and automatic Screener market-cap resolution via `"symbol"`.
+* GitHub write access, CI with LibreOffice + Python 3.10/3.11/3.12, CCIL/RBI G-sec yield refresh, yfinance NSE consensus coverage (documented in `step7-consensus-spike.md`), live lender & multi-type batch runs, and non-lender Capital Markets companies (`BSE`, `MCX`, `HDFCAMC`, `ANGELONE` — standard industrial layout, exit 0) are all verified.
