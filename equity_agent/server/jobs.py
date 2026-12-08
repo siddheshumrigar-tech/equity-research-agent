@@ -28,11 +28,11 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
 from .config import ServerConfig
-from .security import (DEFAULT_TOKEN_ID, TOKEN_ID_RE, RateLimiter, SecurityError, confine, normalise_ticker,
-                       normalise_token_id, sanitize_error_message, token_workspace)
+from .security import (DEFAULT_TOKEN_ID, TOKEN_ID_RE, RateLimiter, SecurityError, check_filing_urls, confine,
+                       normalise_ticker, normalise_token_id, sanitize_error_message, token_workspace)
 
 QUEUED, RUNNING, DONE, FAILED = "queued", "running", "done", "failed"
 ACTIVE = (QUEUED, RUNNING)
@@ -80,6 +80,11 @@ class Job:
     report_stage: Optional[str] = None  # from summary.json when the job finished: draft | final
     log_tail: str = ""  # end of the CLI's stderr / stdout
     token_id: Optional[str] = None  # which token started the job (a hash label, never the token)
+    filing_urls: List[str] = field(default_factory=list)  # draft jobs with --fetch-filing
+
+    @property
+    def step(self) -> str:
+        return self.kind
 
     @classmethod
     def from_dict(cls, data: dict) -> "Job":
@@ -102,6 +107,8 @@ class Job:
                "report_stage": self.report_stage}
         if self.kind == DRAFT:
             out["refresh"] = self.refresh
+            if self.filing_urls:
+                out["filing_urls"] = list(self.filing_urls)
         else:
             out["has_analyst_inputs"] = self.has_analyst_inputs
         return out
@@ -301,16 +308,19 @@ class JobManager:
     # ------------------------------------------------------------------ #
     # starting jobs
     # ------------------------------------------------------------------ #
-    def start_draft(self, ticker: str, refresh: bool = False, token_id: str = DEFAULT_TOKEN_ID) -> Tuple[Job, str]:
+    def start_draft(self, ticker: str, refresh: bool = False,
+                    filing_urls: Optional[Iterable[str]] = None,
+                    token_id: str = DEFAULT_TOKEN_ID) -> Tuple[Job, str]:
         """``(job, note)``; ``note`` is '' for a new job, else why an existing job is returned."""
         sym = normalise_ticker(ticker)
+        urls = check_filing_urls(filing_urls)
         tid = normalise_token_id(token_id)
         with self._lock:
             self._check_open()
             running = self.active(sym, token_id=tid)
             if running is not None:
                 return running, f"A {running.kind} job for {sym} is already {running.status}; no new job was started."
-            if not refresh:
+            if not refresh and not urls:
                 fresh = self.fresh_draft(sym, token_id=tid)
                 if fresh is not None:
                     return fresh, (f"A finished draft for {sym} from {fresh.finished_at} is still fresh; pass "
@@ -318,7 +328,8 @@ class JobManager:
             self._check_queue(tid)
             self.limiter.hit(tid)
             self.workspace(tid).mkdir(parents=True, exist_ok=True)
-            job = Job(id=uuid.uuid4().hex, kind=DRAFT, ticker=sym, refresh=bool(refresh), token_id=tid)
+            job = Job(id=uuid.uuid4().hex, kind=DRAFT, ticker=sym, refresh=bool(refresh),
+                      filing_urls=urls, token_id=tid)
             self._enqueue(job)
             return job, ""
 
@@ -380,8 +391,11 @@ class JobManager:
             cmd.append("--offline")
         if job.kind == RENDER:
             cmd.append("--render")
-        elif job.refresh:
-            cmd.append("--refresh")
+        else:
+            if job.refresh:
+                cmd.append("--refresh")
+            for url in job.filing_urls:
+                cmd.extend(["--fetch-filing", url])
         return cmd
 
     def environment(self, token_id: str = DEFAULT_TOKEN_ID) -> Dict[str, str]:

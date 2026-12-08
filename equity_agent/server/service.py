@@ -31,6 +31,7 @@ OUTPUT_FILES: Tuple[Tuple[str, str, str], ...] = (
     ("research_pack", "{sym}_research_pack.json", "application/json"),
     ("narrative", "{sym}_narrative.json", "application/json"),
     ("analyst_inputs", "{sym}_analyst_inputs.json", "application/json"),
+    ("analyst_inputs_draft", "{sym}_analyst_inputs.draft.json", "application/json"),
     ("history", "history/{sym}.jsonl", "application/x-ndjson"),
 )
 
@@ -147,9 +148,11 @@ class ToolService:
     # ------------------------------------------------------------------ #
     # 1. start draft
     # ------------------------------------------------------------------ #
-    def start_draft(self, ticker, refresh: bool = False, token_id: str = DEFAULT_TOKEN_ID) -> dict:
+    def start_draft(self, ticker, refresh: bool = False, filing_urls: Optional[Iterable[str]] = None,
+                    token_id: str = DEFAULT_TOKEN_ID) -> dict:
         try:
-            job, note = self.jobs.start_draft(ticker, refresh=bool(refresh), token_id=token_id)
+            job, note = self.jobs.start_draft(ticker, refresh=bool(refresh), filing_urls=filing_urls,
+                                              token_id=token_id)
         except SecurityError as exc:
             return fail(exc.code, exc.message, **exc.extra)
         return {"ok": True, "started": not note, "note": note or None, "job": job.public(),

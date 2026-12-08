@@ -114,7 +114,8 @@ def test_six_tools_are_listed(server):
     assert set(tools) == TOOLS
     for tool in tools.values():
         assert tool.description and "ctx" not in tool.inputSchema.get("properties", {})
-    assert set(tools["start_draft"].inputSchema["properties"]) == {"ticker", "refresh"}
+    assert set(tools["start_draft"].inputSchema["properties"]) == {"ticker", "refresh", "filing_urls"}
+    assert tools["start_draft"].inputSchema["required"] == ["ticker"]
     assert set(tools["start_render"].inputSchema["properties"]) == {"ticker", "narrative", "analyst_inputs"}
     assert tools["start_render"].inputSchema["required"] == ["ticker", "narrative"]
     for tool_name in ("start_render", "validate_inputs"):
@@ -159,6 +160,8 @@ def test_two_step_report_through_tool_calls_only(server):
                                     include_content=["pdf", "excel"])
         out["bad_ticker"] = await _call(session, "start_draft", ticker="../../etc/passwd")
         out["unknown_job"] = await _call(session, "job_status", job_id="does-not-exist")
+        out["bad_filing"] = await _call(session, "start_draft", ticker="TATATECH",
+                                        filing_urls=["file:///etc/passwd.xml"])
         out["bank"] = await poll(session, (await _call(session, "start_draft", ticker=INSURER))["job"]["job_id"])
         return out, started["job"]["job_id"]
 
@@ -180,6 +183,7 @@ def test_two_step_report_through_tool_calls_only(server):
     assert out["bad_ticker"] == {"ok": False, "error": out["bad_ticker"]["error"]}
     assert out["bad_ticker"]["error"]["code"] == "invalid_ticker"
     assert out["unknown_job"]["ok"] is False and out["unknown_job"]["error"]["code"] == "job_not_found"
+    assert out["bad_filing"]["ok"] is False and out["bad_filing"]["error"]["code"] == "invalid_filing_url"
     assert out["bank"]["status"] == "failed" and out["bank"]["exit_code"] == 3
     # full binary PDF and Excel over the authenticated download route
     status, body = _http(f"{base}/files/TATATECH/pdf", TOKEN)

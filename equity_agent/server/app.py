@@ -96,12 +96,15 @@ def build_mcp(service: ToolService, cfg: ServerConfig):
         return _tool_result(res)
 
     @mcp.tool()
-    async def start_draft(ticker: str, ctx: Context, refresh: bool = False) -> dict:
+    async def start_draft(ticker: str, ctx: Context, refresh: bool = False,
+                          filing_urls: Optional[List[str]] = None) -> dict:
         """Step 1. Start a draft run for an NSE symbol (e.g. TATATECH): downloads Screener.in and market data,
-        builds the model, a watermarked draft report and the research pack. Returns a job id at once; poll
-        job_status. If a job for the ticker is already running, or a draft finished in the last 24 hours, that job
-        is returned instead (started=false); pass refresh=true to force new data."""
-        return await call(ctx, service.start_draft, ticker, refresh=refresh)
+        builds the model, a watermarked draft report and the research pack. Optional `filing_urls` (up to 10
+        https:// .xml results-filing URLs on the NSE/BSE archive hosts) ingests XBRL segment tables and writes
+        `<SYMBOL>_analyst_inputs.draft.json`. Returns a job id at once; poll job_status. If a job for the ticker
+        is already running, or a draft finished in the last 24 hours (without `filing_urls`), that job is returned
+        instead (started=false); pass refresh=true to force new data."""
+        return await call(ctx, service.start_draft, ticker, refresh=refresh, filing_urls=filing_urls)
 
     @mcp.tool()
     async def start_render(ticker: str, narrative: Union[Dict[str, Any], str], ctx: Context,

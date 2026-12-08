@@ -6,9 +6,11 @@ import os
 
 import pytest
 
+from equity_agent.filings import ALLOWED_HOSTS
 from equity_agent.server.config import ConfigError, ServerConfig
 from equity_agent.server.http import SCOPE_KEY, BearerAuth
-from equity_agent.server.security import (RateLimiter, SecurityError, TokenSet, check_size, confine,
+from equity_agent.server.security import (MAX_FILING_URLS, RateLimiter, SecurityError, TokenSet,
+                                          check_filing_urls, check_size, check_ticker, confine,
                                           normalise_ticker, normalise_token_id, parse_tokens, token_id,
                                           token_workspace)
 
@@ -37,6 +39,56 @@ def test_ticker_rejected(raw):
     with pytest.raises(SecurityError) as exc:
         normalise_ticker(raw)
     assert exc.value.code == "invalid_ticker"
+    assert check_ticker is normalise_ticker
+
+
+def test_filing_urls_accepted():
+    assert check_filing_urls(None) == []
+    assert check_filing_urls([]) == []
+    urls = [f"https://{host}/corporate/xbrl/INDAS_{i}.xml" for i, host in enumerate(ALLOWED_HOSTS)]
+    assert check_filing_urls(urls + [urls[0]]) == urls  # deduplicated preserving order
+    upper = "https://www.bseindia.com/xml-data/corpfiling/AttachLive/RESULT_1.XML"
+    assert check_filing_urls([f"  {upper}  "]) == [upper]
+    ten = [f"https://nsearchives.nseindia.com/corporate/xbrl/f{i}.xml" for i in range(MAX_FILING_URLS)]
+    assert len(check_filing_urls(ten)) == MAX_FILING_URLS
+
+
+@pytest.mark.parametrize("bad", [
+    "https://nsearchives.nseindia.com/corporate/xbrl/a.xml",  # bare string instead of list
+    123,
+    {"url": "https://nsearchives.nseindia.com/a.xml"},
+    [f"https://nsearchives.nseindia.com/corporate/xbrl/f{i}.xml" for i in range(MAX_FILING_URLS + 1)],
+    [None],
+    [123],
+    [""],
+    ["   "],
+    ["http://nsearchives.nseindia.com/corporate/xbrl/a.xml"],  # plain HTTP
+    ["file:///etc/passwd.xml"],
+    ["/etc/passwd.xml"],
+    ["tests/fixtures/filings/TATATECH/x.xml"],
+    ["--render"],
+    ["--fetch-filing=https://nsearchives.nseindia.com/a.xml"],
+    ["-x.xml"],
+    ["https://evil.example.com/corporate/xbrl/a.xml"],
+    ["https://nsearchives.nseindia.com.evil.com/a.xml"],
+    ["https://127.0.0.1/a.xml"],
+    ["https://user@nsearchives.nseindia.com/corporate/a.xml"],
+    ["https://nsearchives.nseindia.com@evil.com/a.xml"],
+    ["https://nsearchives.nseindia.com:8443/corporate/a.xml"],
+    ["https://nsearchives.nseindia.com/corporate/a.xml?download=1"],
+    ["https://nsearchives.nseindia.com/corporate/a.xml#sec"],
+    ["https://nsearchives.nseindia.com/corporate/../secret.xml"],
+    ["https://nsearchives.nseindia.com/./a.xml"],
+    ["https://nsearchives.nseindia.com/corporate/a.pdf"],
+    ["https://nsearchives.nseindia.com/corporate/.xml"],
+    ["https://nsearchives.nseindia.com/corporate/a b.xml"],
+    ["https://nsearchives.nseindia.com/corporate/a.xml\n--render"],
+    ["https://nsearchives.nseindia.com/corporate/a.xml\x00"],
+])
+def test_filing_urls_rejected(bad):
+    with pytest.raises(SecurityError) as exc:
+        check_filing_urls(bad)
+    assert exc.value.code == "invalid_filing_url"
 
 
 # --------------------------------------------------------------------------- #
@@ -284,6 +336,7 @@ def out(tmp_path):
     ws = d / token_id(TOKEN)
     (ws / "history").mkdir(parents=True)
     (ws / "TCS_summary.json").write_text('{"status": "ok"}')
+    (ws / "TCS_analyst_inputs.draft.json").write_text('{"draft": true, "symbol": "TCS"}')
     (ws / "TCS_Equity_Research_Report.pdf").write_bytes(b"%PDF-" + b"x" * 200_000)
     (ws / "TCS_private_notes.txt").write_text("not an output file")
     (ws / ".jobs").mkdir()
@@ -336,6 +389,9 @@ def test_download_route_serves_only_output_files(out, monkeypatch):
     assert to_thread_calls.count("read") >= 4  # 200 KB+ streamed in 64 KiB worker-thread chunks
     status, _, body, _ = _request(app, "/files/tcs/TCS_summary.json", TOKEN)  # by file name; ticker is normalised
     assert status == 200 and json.loads(body) == {"status": "ok"}
+    status, _, body, _ = _request(app, "/files/TCS/analyst_inputs_draft", TOKEN)
+    assert status == 200 and json.loads(body) == {"draft": True, "symbol": "TCS"}
+    assert _request(app, "/files/TCS/analyst_inputs_draft", OTHER)[0] == 404
     # OTHER cannot download TOKEN's PDF, and gets only OTHER's own TCS_summary.json
     status, _, body, _ = _request(app, "/files/TCS/pdf", OTHER)
     assert status == 404 and b"%PDF" not in body
