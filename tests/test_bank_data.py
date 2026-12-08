@@ -128,9 +128,16 @@ def test_ujjivan_row_empty_consolidated_path_reads_the_other_view():
 
 def test_empty_path_on_both_views_falls_back_to_the_deposits_row():
     bank = classify_lender([], [], True, None)
-    nbfc = classify_lender([], None, False, None)
-    assert bank.kind == BANK and nbfc.kind == NBFC
-    assert "Deposits row" in bank.basis and bank.warnings and nbfc.warnings
+    other = classify_lender([], [], False, True)
+    assert bank.kind == BANK and other.kind == BANK
+    assert "Deposits row" in bank.basis and bank.warnings and other.warnings
+
+
+@pytest.mark.parametrize("other_path,deposits_other", [(None, None), ([], False), ([], None)])
+def test_empty_path_and_no_deposits_is_not_supported(other_path, deposits_other):
+    """Review L4: no industry on either page and no Deposits row could be a holding company; never NBFC weights."""
+    with pytest.raises(BankNotSupported, match="no industry classification on either page and no Deposits row"):
+        classify_lender([], other_path, False, deposits_other)
 
 
 def test_disagreeing_signals_are_recorded():
