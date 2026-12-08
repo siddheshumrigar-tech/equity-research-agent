@@ -23,7 +23,9 @@ from .service import ToolService, fail
 INSTRUCTIONS = """Equity Research Agent tool server (Indian NSE stocks; educational research, not investment advice).
 
 Two-step flow, without touching the server's file system:
-1. start_draft(ticker) -> job id. Poll job_status(job_id) until 'done' (a draft can take minutes).
+1. start_draft(ticker, refresh=False, filing_urls=None) -> job id. Poll job_status(job_id) until 'done'
+   (a draft can take minutes). Optional filing_urls (https:// .xml on NSE/BSE archive hosts) pre-fills
+   <SYMBOL>_analyst_inputs.draft.json (key 'analyst_inputs_draft' in get_summary_and_files).
 2. get_research_pack(ticker): numbers, flags_to_answer, tokens and the schemas for the two files you write.
 3. Research the company, then write narrative JSON (required) and analyst inputs JSON (optional).
    validate_inputs(ticker, narrative, analyst_inputs) returns every error and lint in seconds; fix and repeat.
@@ -31,6 +33,11 @@ Two-step flow, without touching the server's file system:
 5. get_summary_and_files(ticker): summary.json content and the output file list. Download binary outputs
    (pdf, excel) via GET /files/<TICKER>/<key> with the same bearer token; inline base64 include_content is
    capped at 1 MB by default (configurable via EQUITY_AGENT_SERVER_MAX_FILE_BYTES).
+
+Coverage mode (drafts only across 1-50 symbols):
+- start_batch(tickers, refresh=False, refresh_if_new_results=False, fresh_hours=24.0) -> job id.
+- Poll job_status(job_id) until 'done', then call get_batch_coverage() for coverage.json and
+  coverage_json / coverage_excel / coverage_pdf files (or download GET /files/_batch/<key>).
 
 A failed job carries the CLI exit code: 2 symbol not found, 3 company type not supported (insurers,
 financial holding / investment companies; banks and NBFCs run through the lender model),
@@ -54,7 +61,7 @@ def _token_id(ctx) -> str:
 
 
 def build_mcp(service: ToolService, cfg: ServerConfig):
-    """A FastMCP server with the six tools registered."""
+    """A FastMCP server with the eight tools registered."""
     import anyio
     from mcp.server.fastmcp import Context, FastMCP
     from mcp.server.transport_security import TransportSecuritySettings
@@ -117,6 +124,16 @@ def build_mcp(service: ToolService, cfg: ServerConfig):
         return await call(ctx, service.start_render, ticker, narrative, analyst_inputs)
 
     @mcp.tool()
+    async def start_batch(tickers: List[str], ctx: Context, refresh: bool = False,
+                          refresh_if_new_results: bool = False, fresh_hours: float = 24.0) -> dict:
+        """Start a coverage-mode batch run (drafts only) for 1-50 NSE symbols. Runs tickers sequentially in the
+        background and writes per-ticker draft outputs plus `coverage.json`, `coverage.xlsx` and `coverage.pdf`.
+        Returns a job id at once; poll job_status, then call get_batch_coverage. Refused with
+        `job_already_running` if a batch or a single-ticker job for any requested ticker is already active."""
+        return await call(ctx, service.start_batch, tickers, refresh=refresh,
+                          refresh_if_new_results=refresh_if_new_results, fresh_hours=fresh_hours)
+
+    @mcp.tool()
     async def job_status(job_id: str, ctx: Context) -> dict:
         """Status of a job: queued, running, done or failed, with the CLI exit code and a structured error
         (code, type, message) when it failed. `interrupted` is true when a server restart cut the job off."""
@@ -156,9 +173,17 @@ def build_mcp(service: ToolService, cfg: ServerConfig):
                                     include_content: Optional[List[str]] = None) -> dict:
         """summary.json content (rating, target, flags, warnings, narrative_lint) and the list of the ticker's
         output files with size and SHA-256, by ticker or job id. Download binary outputs (pdf, excel) first via
-        GET /files/<TICKER>/<key> with the same bearer token; inline base64 include_content=[keys] is capped at
-        1 MB by default (configurable via EQUITY_AGENT_SERVER_MAX_FILE_BYTES)."""
+        GET /files/<TICKER>/<key> with the same bearer token; inline base64
+        include_content=["analyst_inputs_draft", ...] is capped at 1 MB by default (configurable via
+        EQUITY_AGENT_SERVER_MAX_FILE_BYTES)."""
         return await call(ctx, service.get_summary_and_files, ticker, job_id, include_content)
+
+    @mcp.tool()
+    async def get_batch_coverage(ctx: Context, include_content: Optional[List[str]] = None) -> dict:
+        """Read `coverage.json` and list the available batch coverage files (`coverage_json`, `coverage_excel`,
+        `coverage_pdf`) in this token's workspace. Pass `include_content=["coverage_pdf", "coverage_excel"]` to
+        receive base64 content (size-capped), or download `GET /files/_batch/<key>` with the same bearer token."""
+        return await call(ctx, service.get_batch_coverage, include_content)
 
     return mcp
 

@@ -9,10 +9,10 @@ import pytest
 from equity_agent.filings import ALLOWED_HOSTS
 from equity_agent.server.config import ConfigError, ServerConfig
 from equity_agent.server.http import SCOPE_KEY, BearerAuth
-from equity_agent.server.security import (MAX_FILING_URLS, RateLimiter, SecurityError, TokenSet,
-                                          check_filing_urls, check_size, check_ticker, confine,
-                                          normalise_ticker, normalise_token_id, parse_tokens, token_id,
-                                          token_workspace)
+from equity_agent.server.security import (MAX_BATCH_TICKERS, MAX_FILING_URLS, RateLimiter, SecurityError, TokenSet,
+                                          check_batch_tickers, check_filing_urls, check_fresh_hours, check_size,
+                                          check_ticker, confine, normalise_ticker, normalise_token_id, parse_tokens,
+                                          token_id, token_workspace)
 
 TOKEN = "test-token-0123456789abcdef"
 OTHER = "other-token-0123456789abcdef"
@@ -89,6 +89,27 @@ def test_filing_urls_rejected(bad):
     with pytest.raises(SecurityError) as exc:
         check_filing_urls(bad)
     assert exc.value.code == "invalid_filing_url"
+
+
+def test_batch_tickers_and_fresh_hours_validation():
+    assert check_batch_tickers(["tcs.ns", "TATATECH", "TCS", "m&m.bo"]) == ["TCS", "TATATECH", "M&M"]
+    fifty = [f"SYM{i}" for i in range(MAX_BATCH_TICKERS)]
+    assert len(check_batch_tickers(fifty)) == MAX_BATCH_TICKERS
+    for bad in (None, "", "TCS", "TCS,INFY", b"TCS", 123, {}, [],
+                [f"SYM{i}" for i in range(MAX_BATCH_TICKERS + 1)],
+                ["TCS"] * (MAX_BATCH_TICKERS + 1),
+                ["TCS", "../etc/passwd"], ["TCS", "--refresh"], ["TCS", None]):
+        with pytest.raises(SecurityError) as exc:
+            check_batch_tickers(bad)
+        assert exc.value.code == "invalid_ticker"
+
+    assert check_fresh_hours(0) == 0.0
+    assert check_fresh_hours(24) == 24.0
+    assert check_fresh_hours(12.5) == 12.5
+    for bad_fh in (True, False, -0.01, -24, float("nan"), float("inf"), float("-inf"), "24", None):
+        with pytest.raises(SecurityError) as exc:
+            check_fresh_hours(bad_fh)
+        assert exc.value.code == "invalid_argument"
 
 
 # --------------------------------------------------------------------------- #
@@ -338,12 +359,16 @@ def out(tmp_path):
     (ws / "TCS_summary.json").write_text('{"status": "ok"}')
     (ws / "TCS_analyst_inputs.draft.json").write_text('{"draft": true, "symbol": "TCS"}')
     (ws / "TCS_Equity_Research_Report.pdf").write_bytes(b"%PDF-" + b"x" * 200_000)
+    (ws / "coverage.json").write_text('{"schema": 1, "owner": "tok1"}')
+    (ws / "coverage.xlsx").write_bytes(b"PK\x03\x04batch-xlsx")
+    (ws / "coverage.pdf").write_bytes(b"%PDF-batch-pdf")
     (ws / "TCS_private_notes.txt").write_text("not an output file")
     (ws / ".jobs").mkdir()
     (ws / ".jobs" / "abc.json").write_text("{}")
     other_ws = d / token_id(OTHER)
     other_ws.mkdir(parents=True)
     (other_ws / "TCS_summary.json").write_text('{"status": "other_secret"}')
+    (other_ws / "coverage.json").write_text('{"schema": 1, "owner": "tok2"}')
     (tmp_path / "secret.txt").write_text("secret")
     return d
 
@@ -408,6 +433,36 @@ def test_download_route_serves_only_output_files(out, monkeypatch):
         assert b"secret" not in body and b"not an output file" not in body and b"other_secret" not in body
     assert _request(app, "/files/TCS/pdf", TOKEN, method="POST")[0] == 405
     assert _request(app, "/files/TCS/pdf")[0] == 401
+
+
+def test_batch_download_route_is_confined_and_per_token(out):
+    ws = out / token_id(TOKEN)
+    app = lambda inner: BearerAuth(inner, TokenSet([TOKEN, OTHER]), output_dir=out)  # noqa: E731
+    status, headers, body, _ = _request(app, "/files/_batch/coverage_json", TOKEN)
+    assert status == 200 and json.loads(body) == {"schema": 1, "owner": "tok1"}
+    assert headers[b"content-type"] == b"application/json"
+    status, headers, body, _ = _request(app, "/files/_batch/coverage_excel", TOKEN)
+    assert status == 200 and body == (ws / "coverage.xlsx").read_bytes()
+    assert b"spreadsheetml" in headers[b"content-type"]
+    status, headers, body, _ = _request(app, "/files/_batch/coverage_pdf", TOKEN)
+    assert status == 200 and body == (ws / "coverage.pdf").read_bytes()
+    assert headers[b"content-type"] == b"application/pdf"
+    status, headers, body, _ = _request(app, "/files/_batch/coverage_pdf", TOKEN, method="HEAD")
+    assert status == 200 and body == b"" and int(headers[b"content-length"]) == len(b"%PDF-batch-pdf")
+    # Cross-token isolation: OTHER sees only OTHER's coverage.json and 404s on TOKEN's coverage_pdf / coverage_excel
+    status, _, body, _ = _request(app, "/files/_batch/coverage_json", OTHER)
+    assert status == 200 and json.loads(body) == {"schema": 1, "owner": "tok2"}
+    assert _request(app, "/files/_batch/coverage_pdf", OTHER)[0] == 404
+    assert _request(app, "/files/_batch/coverage_excel", OTHER)[0] == 404
+    # Auth, method, and strict key allow-list on /files/_batch/<key>
+    assert _request(app, "/files/_batch/coverage_json")[0] == 401
+    assert _request(app, "/files/_batch/coverage_json", TOKEN, method="POST")[0] == 405
+    for bad_path in ("/files/_batch/coverage.json", "/files/_batch/TCS_summary.json", "/files/_batch/../secret.txt",
+                     "/files/_batch/.jobs/abc.json", "/files/_batch/", "/files/_batch",
+                     "/files/_BATCH/coverage_json", f"/files/_batch/../{token_id(OTHER)}/coverage.json"):
+        status, _, body, _ = _request(app, bad_path, TOKEN)
+        assert status in (400, 404), bad_path
+        assert b"secret" not in body and b"tok2" not in body
 
 
 def test_request_body_limit_checks_content_length_and_streaming_chunks(out):

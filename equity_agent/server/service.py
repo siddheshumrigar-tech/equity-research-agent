@@ -1,9 +1,10 @@
-"""The six tools as plain functions. Each returns a JSON-ready dict with ``ok`` true or false.
+"""The eight tools as plain functions. Each returns a JSON-ready dict with ``ok`` true or false.
 
 On failure: ``{"ok": false, "error": {"code": "...", "message": "..."}}``. Error codes are stable strings a host
-agent can branch on (``invalid_ticker``, ``rate_limited``, ``content_too_large``, ``invalid_json``,
-``job_not_found``, ``job_not_finished``, ``not_found``, ``draft_required``, plus the engine codes in
-``jobs.EXIT_CODES``). Nothing here needs the ``mcp`` package; ``app.py`` only registers these functions.
+agent can branch on (``invalid_ticker``, ``invalid_filing_url``, ``invalid_argument``, ``job_already_running``,
+``rate_limited``, ``content_too_large``, ``invalid_json``, ``job_not_found``, ``job_not_finished``, ``not_found``,
+``draft_required``, plus the engine codes in ``jobs.EXIT_CODES``). Nothing here needs the ``mcp`` package;
+``app.py`` only registers these functions.
 """
 from __future__ import annotations
 
@@ -19,7 +20,7 @@ from urllib.parse import quote
 
 from .. import __version__
 from .config import ServerConfig
-from .jobs import ACTIVE, DONE, Job, JobManager, error_code
+from .jobs import ACTIVE, BATCH, DONE, Job, JobManager, error_code
 from .security import (DEFAULT_TOKEN_ID, RateLimiter, SecurityError, check_size, confine, normalise_ticker,
                        normalise_token_id, sanitize_error_message, token_workspace)
 
@@ -33,6 +34,13 @@ OUTPUT_FILES: Tuple[Tuple[str, str, str], ...] = (
     ("analyst_inputs", "{sym}_analyst_inputs.json", "application/json"),
     ("analyst_inputs_draft", "{sym}_analyst_inputs.draft.json", "application/json"),
     ("history", "history/{sym}.jsonl", "application/x-ndjson"),
+)
+
+# Output files of a coverage-mode batch run: (key, file-name relative to the output dir, media type)
+BATCH_FILES: Tuple[Tuple[str, str, str], ...] = (
+    ("coverage_json", "coverage.json", "application/json"),
+    ("coverage_excel", "coverage.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+    ("coverage_pdf", "coverage.pdf", "application/pdf"),
 )
 
 
@@ -66,6 +74,36 @@ def output_file(output_dir, sym: str, key_or_name: str) -> Optional[Tuple[Path, 
     for key, pattern, media in OUTPUT_FILES:
         rel = pattern.format(sym=sym)
         if key_or_name in (key, rel, Path(rel).name):
+            path = confine(output_dir, rel)
+            return (path, rel, media) if path.is_file() else None
+    return None
+
+
+def batch_files(output_dir) -> List[dict]:
+    """Existing batch coverage files in ``output_dir`` with metadata and ``/files/_batch/<key>`` download path."""
+    found = []
+    for key, rel, media in BATCH_FILES:
+        path = confine(output_dir, rel)
+        if not path.is_file():
+            continue
+        stat = path.stat()
+        found.append({
+            "key": key,
+            "name": rel,
+            "bytes": stat.st_size,
+            "sha256": _sha256(path),
+            "modified_at": datetime.fromtimestamp(stat.st_mtime, timezone.utc).isoformat(timespec="seconds"),
+            "media_type": media,
+            "download_path": "/files/_batch/" + quote(key, safe=""),
+        })
+    return found
+
+
+def batch_file(output_dir, key: str, allow_filename: bool = False) -> Optional[Tuple[Path, str, str]]:
+    """``(path, name, media type)`` of one allowed batch file by key (``coverage_json``, ``coverage_excel``,
+    ``coverage_pdf``), confined inside ``output_dir``."""
+    for k, rel, media in BATCH_FILES:
+        if key == k or (allow_filename and key == rel):
             path = confine(output_dir, rel)
             return (path, rel, media) if path.is_file() else None
     return None
@@ -127,6 +165,11 @@ class ToolService:
             job = self.jobs.get(str(job_id), token_id=tid)
             if job is None:
                 raise SecurityError("job_not_found", f"No job with id '{str(job_id)[:64]}'.")
+            if job.kind == BATCH:
+                raise SecurityError(
+                    "job_ticker_mismatch",
+                    f"Job {job.id} is a batch job; pass ticker='<SYMBOL>' without job_id, or call get_batch_coverage.",
+                )
         if ticker:
             sym = normalise_ticker(ticker)
             if job is not None and job.ticker != sym:
@@ -174,6 +217,24 @@ class ToolService:
         return {"ok": True, "started": not note, "note": note or None, "job": job.public(),
                 "next": "Poll job_status(job_id). Exit code 6 means the narrative or analyst inputs failed "
                         "validation: fix them (validate_inputs shows every error) and start the render again."}
+
+    # ------------------------------------------------------------------ #
+    # 2b. start batch (coverage mode)
+    # ------------------------------------------------------------------ #
+    def start_batch(self, tickers, refresh: bool = False, refresh_if_new_results: bool = False,
+                    fresh_hours: float = 24.0, token_id: str = DEFAULT_TOKEN_ID) -> dict:
+        try:
+            job = self.jobs.start_batch(
+                tickers,
+                refresh=bool(refresh),
+                refresh_if_new_results=bool(refresh_if_new_results),
+                fresh_hours=fresh_hours,
+                token_id=token_id,
+            )
+        except SecurityError as exc:
+            return fail(exc.code, exc.message, **exc.extra)
+        return {"ok": True, "started": True, "note": None, "job": job.public(),
+                "next": "Poll job_status(job_id) until status is 'done', then call get_batch_coverage."}
 
     # ------------------------------------------------------------------ #
     # 3. job status
@@ -381,7 +442,61 @@ class ToolService:
             return {"key": key[:64], "ok": False,
                     "error": {"code": "not_found", "message": "Not one of this ticker's output files; use a key or "
                                                               "name from 'files'."}}
-        path, name, media = found
+        return self._encode_file(key, *found)
+
+    # ------------------------------------------------------------------ #
+    # 7. batch coverage and files
+    # ------------------------------------------------------------------ #
+    def get_batch_coverage(self, include_content: Optional[Iterable[str]] = None,
+                           token_id: str = DEFAULT_TOKEN_ID) -> dict:
+        try:
+            tid = normalise_token_id(token_id)
+            ws = self.workspace(tid)
+            running = self.jobs.active_batch(token_id=tid)
+        except SecurityError as exc:
+            return fail(exc.code, exc.message, **exc.extra)
+        if running is not None:
+            return fail("job_not_finished",
+                        f"Batch job {running.id} is {running.status}. Poll job_status until it is done.",
+                        job=running.public())
+        cov_path = confine(ws, "coverage.json")
+        coverage = None
+        if cov_path.is_file():
+            try:
+                coverage = json.loads(cov_path.read_text(encoding="utf-8"))
+            except ValueError as exc:
+                return fail("engine_error", f"coverage.json is not readable: {exc}")
+        files = batch_files(ws)
+        if coverage is None and not files:
+            return fail("not_found", "No batch coverage outputs found. Run start_batch first.")
+        latest = self.jobs.latest_batch(token_id=tid)
+        result = {
+            "ok": True,
+            "job": latest.public() if latest else None,
+            "coverage": coverage,
+            "files": files,
+            "download": "GET <server>/files/_batch/<key> with the same Authorization header, or pass "
+                        "include_content=[keys] to receive base64 content here.",
+            "server_version": __version__,
+        }
+        wanted = [include_content] if isinstance(include_content, str) else list(include_content or [])
+        if wanted:
+            result["contents"] = [self._batch_file_content(ws, str(name)) for name in wanted[:len(OUTPUT_FILES)]]
+        return result
+
+    def _batch_file_content(self, ws: Path, key: str) -> dict:
+        try:
+            found = batch_file(ws, key, allow_filename=True)
+        except SecurityError as exc:
+            return {"key": key[:64], "ok": False, "error": {"code": exc.code, "message": exc.message}}
+        if found is None:
+            return {"key": key[:64], "ok": False,
+                    "error": {"code": "not_found",
+                              "message": "Not one of the batch output files; use coverage_json, coverage_excel "
+                                         "or coverage_pdf."}}
+        return self._encode_file(key, *found)
+
+    def _encode_file(self, key: str, path: Path, name: str, media: str) -> dict:
         size = path.stat().st_size
         if size > self.cfg.max_file_bytes:
             return {"key": key, "name": name, "ok": False, "bytes": size,
