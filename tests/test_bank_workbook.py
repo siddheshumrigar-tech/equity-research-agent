@@ -414,7 +414,7 @@ def test_workbook_excludes_negative_leg_and_guards_non_positive_target(tmp_path)
     val = compute_bank_valuation(fin_neg, d, fc, base_res.market, cfg, peers=base_res.peers)
     assert val.ri_value_12m < 0 and val.pb_value > 0 and val.pe_value > 0
     assert list(val.excluded_methods) == ["residual_income"]
-    assert val.weights == pytest.approx({"pb": 0.4, "pe": 0.6})
+    assert val.weights == pytest.approx({"pb": 0.25 / 0.60, "pe": 0.35 / 0.60})
     res_a = copy.copy(base_res)
     res_a.fin, res_a.drivers, res_a.forecast, res_a.valuation, res_a.cfg = fin_neg, d, fc, val, cfg
     res_a.scenario_forecasts = {s: (fc if s == "base" else run_bank_forecast(fin_neg, d, s, 5))

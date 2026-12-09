@@ -58,8 +58,8 @@ DEFAULTS = {
     "guidance_scoring": {"point_tolerance_pp": 0.005, "point_tolerance_rel": 0.02},
     # lenders (banks and NBFCs); rationale and source texts are in config/market.json -> bank
     "bank": {
-        "target_weights": {"bank": {"residual_income": 0.60, "pb": 0.25, "pe": 0.15},
-                           "nbfc": {"residual_income": 0.50, "pb": 0.20, "pe": 0.30}},
+        "target_weights": {"bank": {"residual_income": 0.40, "pb": 0.30, "pe": 0.30},
+                           "nbfc": {"residual_income": 0.40, "pb": 0.25, "pe": 0.35}},
         "anchors": {"years": 10, "start_years": 3, "growth_cap": 0.20, "glide_to_year": 5,
                     "regime_shift": {"enabled": True, "min_regime_years": 3, "abs_min": 0.005, "mad_mult": 6.0,
                                      "mad_floor": 0.0005}},

@@ -297,7 +297,7 @@ Telecom is dropped: three names, and Indus Towers needs a different model.
 **Decided on 4 December 2026**
 
 * Order: Foundation, Hermes server, quality flags and guidance record (2b), Excel split, banks, then automated inputs, coverage mode and valuation depth.
-* Bank weights 60 / 25 / 15 and NBFC weights 50 / 20 / 30. Insurers out.
+* Bank weights 40 / 30 / 30 and NBFC weights 40 / 25 / 35. Insurers out.
 * Price to book leg: own five-year history with partial reversion, cross-checked against peers.
 * Bank groups: standalone base plus subsidiaries at value as a sum-of-the-parts.
 * Classification: Screener industry first, Deposits row as the cross-check.

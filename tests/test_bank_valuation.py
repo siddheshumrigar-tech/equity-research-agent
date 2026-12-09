@@ -110,11 +110,11 @@ def test_pe_leg_is_the_industrial_method(sym):
 
 
 @pytest.mark.parametrize("sym,weights", [
-    ("HDFCBANK", {"residual_income": 0.60, "pb": 0.25, "pe": 0.15}),
-    ("SBIN", {"residual_income": 0.60, "pb": 0.25, "pe": 0.15}),
-    ("AUBANK", {"residual_income": 0.60, "pb": 0.25, "pe": 0.15}),  # small finance bank: bank weights
-    ("LICHSGFIN", {"residual_income": 0.50, "pb": 0.20, "pe": 0.30}),  # housing finance: NBFC weights
-    ("BAJFINANCE", {"residual_income": 0.50, "pb": 0.20, "pe": 0.30}),
+    ("HDFCBANK", {"residual_income": 0.40, "pb": 0.30, "pe": 0.30}),
+    ("SBIN", {"residual_income": 0.40, "pb": 0.30, "pe": 0.30}),
+    ("AUBANK", {"residual_income": 0.40, "pb": 0.30, "pe": 0.30}),  # small finance bank: bank weights
+    ("LICHSGFIN", {"residual_income": 0.40, "pb": 0.25, "pe": 0.35}),  # housing finance: NBFC weights
+    ("BAJFINANCE", {"residual_income": 0.40, "pb": 0.25, "pe": 0.35}),
 ])
 def test_weights_target_and_rating(sym, weights):
     res = lender_result(sym)
@@ -157,7 +157,7 @@ def test_weights_renormalise_when_a_leg_is_unavailable():
     v_mild = compute_bank_valuation(res.fin, d, fc, res.market, res.cfg, peers=res.peers)
     assert v_mild.ntm_eps <= 0 and v_mild.ri_value_12m > 0 and v_mild.pb_value > 0
     assert v_mild.pe_value is None and list(v_mild.excluded_methods) == ["pe"]
-    assert v_mild.weights == pytest.approx({"residual_income": 0.5 / 0.7, "pb": 0.2 / 0.7})
+    assert v_mild.weights == pytest.approx({"residual_income": 0.40 / 0.65, "pb": 0.25 / 0.65})
     fl_mild = [f for f in run_bank_checks(res.fin, d, fc, v_mild, res.market, res.cfg, peers=res.peers,
                                           snapshot=res.snapshot, detection=res.detection)
                if f.code == "METHOD_NOT_MEANINGFUL"]
@@ -173,8 +173,8 @@ def test_weights_renormalise_when_a_leg_is_unavailable():
     assert v_ri.ri_value_12m < 0 and v_ri.pb_value > 0 and v_ri.pe_value > 0
     assert v_ri.method_values["residual_income"] is None
     assert list(v_ri.excluded_methods) == ["residual_income"]
-    assert v_ri.weights == pytest.approx({"pb": 0.4, "pe": 0.6})
-    assert v_ri.target_price == pytest.approx(0.4 * v_ri.pb_value + 0.6 * v_ri.pe_value)
+    assert v_ri.weights == pytest.approx({"pb": 0.25 / 0.60, "pe": 0.35 / 0.60})
+    assert v_ri.target_price == pytest.approx((0.25 * v_ri.pb_value + 0.35 * v_ri.pe_value) / 0.60)
     fl_ri = [f for f in run_bank_checks(res.fin, d_ri, fc_ri, v_ri, res.market, res.cfg, peers=res.peers,
                                         snapshot=res.snapshot, detection=res.detection)
              if f.code == "METHOD_NOT_MEANINGFUL"]

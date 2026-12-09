@@ -206,7 +206,7 @@ def test_nbfc_without_a_deposits_row(drafts):
     assert not b.fin.deposits_reported
     text = "\n".join(_pdf_text(b.pdf_path)[1])
     assert "Borrowings (no Deposits row)" in text and "Deposits\n" not in text
-    assert "Weights for a NBFC: 50% / 20% / 30%" in text.replace("\n", " ")
+    assert "Weights for a NBFC: 40% / 25% / 35%" in text.replace("\n", " ")
 
 
 # --------------------------------------------------------------------------- #

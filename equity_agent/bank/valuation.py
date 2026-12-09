@@ -25,7 +25,7 @@ Price to book
 P/E
     As for industrial companies: ``valuation.historical_pe`` / ``current_pe`` / ``pe_band`` x NTM EPS.
 
-Target = weighted legs (banks 60 / 25 / 15, NBFCs 50 / 20 / 30; renormalised when a leg is unavailable).
+Target = weighted legs (banks 40 / 30 / 30, NBFCs 40 / 25 / 35; renormalised when a leg is unavailable).
 Rating on expected total return = target / price - 1 + dividend yield, with the industrial rating bands.
 
 Bank group with a sourced sum of the parts (``bank.build.GroupSOTP``): the legs run on standalone figures with

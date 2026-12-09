@@ -398,7 +398,7 @@ section.
   excess return competed away to 50% of its year-5 level, to zero when negative) and a terminal value; rolled to
   the valuation date and 12 months further at cost of equity - dividend yield. Price to book: current + 50% of the
   gap to the median fiscal-year-end multiple of the last 5 years, on book value per share 12 months ahead; P/E by
-  the same rule on next-twelve-months EPS. Target = 60 / 25 / 15 for banks and 50 / 20 / 30 for NBFCs (residual
+  the same rule on next-twelve-months EPS. Target = 40 / 30 / 30 for banks and 40 / 25 / 35 for NBFCs (residual
   income / price to book / P/E), renormalised over positive legs (`METHOD_NOT_MEANINGFUL` when a leg is not
   positive; exit code 4 when no leg is positive or the resulting target is not positive). Peers' price to book and
   ROE are a cross-check and a flag, never a leg. Rating bands as for non-financial companies.

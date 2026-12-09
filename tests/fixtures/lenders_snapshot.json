@@ -7,13 +7,13 @@
   "residual_income_value_12m": 571.63,
   "pb_value": 1112.08,
   "pe_value": 1121.64,
-  "target_price": 789.24,
-  "upside": -0.0844,
-  "rating": "SELL",
+  "target_price": 898.77,
+  "upside": 0.0427,
+  "rating": "ADD",
   "bear_base_bull": [
-   571.58,
-   789.24,
-   1062.65
+   652.02,
+   898.77,
+   1167.88
   ],
   "eps_fy1_fy2": [
    57.91,
@@ -33,13 +33,13 @@
   "residual_income_value_12m": 1071.17,
   "pb_value": 1186.96,
   "pe_value": 1228.6,
-  "target_price": 1123.73,
-  "upside": -0.0029,
+  "target_price": 1153.13,
+  "upside": 0.0232,
   "rating": "REDUCE",
   "bear_base_bull": [
-   877.55,
-   1123.73,
-   1569.9
+   917.42,
+   1153.13,
+   1525.72
   ],
   "eps_fy1_fy2": [
    103.92,
@@ -59,13 +59,13 @@
   "residual_income_value_12m": 714.86,
   "pb_value": 1163.61,
   "pe_value": 1395.37,
-  "target_price": 929.12,
-  "upside": -0.0352,
-  "rating": "REDUCE",
+  "target_price": 1053.64,
+  "upside": 0.0941,
+  "rating": "ADD",
   "bear_base_bull": [
-   509.43,
-   929.12,
-   1554.24
+   599.18,
+   1053.64,
+   1654.31
   ],
   "eps_fy1_fy2": [
    51.86,
@@ -86,13 +86,13 @@
   "residual_income_value_12m": 773.27,
   "pb_value": 716.75,
   "pe_value": 656.57,
-  "target_price": 726.95,
-  "upside": 0.2036,
+  "target_price": 718.29,
+  "upside": 0.1892,
   "rating": "BUY",
   "bear_base_bull": [
-   569.7,
-   726.95,
-   882.6
+   553.83,
+   718.29,
+   882.28
   ],
   "eps_fy1_fy2": [
    113.34,
@@ -112,13 +112,13 @@
   "residual_income_value_12m": 599.72,
   "pb_value": 1371.38,
   "pe_value": 1466.92,
-  "target_price": 1014.21,
-  "upside": -0.0432,
+  "target_price": 1096.16,
+  "upside": 0.0341,
   "rating": "REDUCE",
   "bear_base_bull": [
-   658.41,
-   1014.21,
-   1444.17
+   719.51,
+   1096.16,
+   1529.62
   ],
   "eps_fy1_fy2": [
    40.12,

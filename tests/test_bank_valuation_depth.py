@@ -1,6 +1,6 @@
 """Step 7 lender valuation depth: Monte Carlo simulation and Street consensus comparison for banks and NBFCs.
 
-Both are context only: neither ever changes the base forecast, valuation weights (60/25/15 and 50/20/30), target
+Both are context only: neither ever changes the base forecast, valuation weights (40/30/30 and 40/25/35), target
 price or rating. Monte Carlo is off by default unless ``monte_carlo=True`` or ``EQUITY_AGENT_MONTE_CARLO=1`` is set.
 """
 from __future__ import annotations
@@ -78,8 +78,8 @@ def test_default_runs_change_zero_numbers_or_sheets(sym, monkeypatch):
     s = lender_summary_dict(res)
     assert s["monte_carlo"] is None and s["valuation"]["monte_carlo"] is None
     assert s["consensus"] is None and s["valuation"]["consensus"] is None
-    expected_weights = {"residual_income": 0.60, "pb": 0.25, "pe": 0.15} if res.kind == "bank" else {
-        "residual_income": 0.50, "pb": 0.20, "pe": 0.30
+    expected_weights = {"residual_income": 0.40, "pb": 0.30, "pe": 0.30} if res.kind == "bank" else {
+        "residual_income": 0.40, "pb": 0.25, "pe": 0.35
     }
     assert res.valuation.weights_config == expected_weights
     wb = build_lender_workbook(res)

@@ -71,8 +71,8 @@ Apply these whenever you edit the engine.
   with the base year (exit 6 otherwise). A sourced `bank_group` values the bank on standalone figures and adds
   the subsidiaries at value; the cost of the investment comes out of net worth and the dividends out of profit.
 * Valuation: residual income (5 explicit + 5 fade years, excess return fading to a share of its year-5 level),
-  own 5-year price to book and own P/E by the industrial reversion rule. Weights 60 / 25 / 15 for banks and
-  50 / 20 / 30 for NBFCs from config. Peers' price to book x ROE is a cross-check and a flag, never a leg.
+  own 5-year price to book and own P/E by the industrial reversion rule. Weights 40 / 30 / 30 for banks and
+  40 / 25 / 35 for NBFCs from config. Peers' price to book x ROE is a cross-check and a flag, never a leg.
 * Scenarios: asset growth +/- 2 points, spread +/- 6% of its anchor, expense ratio at its own 25th / 75th
   percentile (with a build: cost to income and credit cost separately), cost of equity -/+ 1 point, multiples.
 * Risk shocks in the narrative re-run the lender model on the drivers in `bank.narrative.shock_drivers`.

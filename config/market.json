@@ -135,10 +135,10 @@
   "bank": {
     "method": "Lenders (banks and NBFCs), roadmap step 4. Automatic core forecast on total assets (growth, net interest income / average assets, other income / average assets, one combined expense ratio for operating costs and provisions, tax, payout); valuation = residual income, own price-to-book history and P/E. Formulas: docs/upgrade/bank-model.md.",
     "target_weights": {
-      "bank": {"residual_income": 0.60, "pb": 0.25, "pe": 0.15},
-      "nbfc": {"residual_income": 0.50, "pb": 0.20, "pe": 0.30}
+      "bank": {"residual_income": 0.40, "pb": 0.30, "pe": 0.30},
+      "nbfc": {"residual_income": 0.40, "pb": 0.25, "pe": 0.35}
     },
-    "target_weights_source": "Decided in docs/upgrade/ROADMAP.md step 4: banks 60 / 25 / 15, NBFCs 50 / 20 / 30 (residual income / price to book / P/E), renormalised over the methods available. Small finance banks take bank weights, housing finance companies NBFC weights.",
+    "target_weights_source": "Banks 40 / 30 / 30, NBFCs 40 / 25 / 35 (changed on 8 December 2026 from 60 / 25 / 15 and 50 / 20 / 30: the residual-income leg fades excess returns after five years and caps long-run growth below the risk-free rate, so at 60% it tilted every strong lender to SELL; it stays the largest single leg) (residual income / price to book / P/E), renormalised over the methods available. Small finance banks take bank weights, housing finance companies NBFC weights.",
     "anchors": {
       "years": 10,
       "start_years": 3,

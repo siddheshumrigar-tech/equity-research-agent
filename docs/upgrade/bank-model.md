@@ -292,7 +292,7 @@ Exactly the industrial method: `valuation.historical_pe`, `current_pe` (market c
 
 ### 6.4 Target, rating, scenarios
 
-    weights          banks 60 / 25 / 15, NBFCs 50 / 20 / 30 (residual income 12m / P/B / P/E), renormalised over
+    weights          banks 40 / 30 / 30, NBFCs 40 / 25 / 35 (residual income 12m / P/B / P/E), renormalised over
                      the legs that have a positive value (`usable_values`: non-positive legs are excluded and emit
                      `METHOD_NOT_MEANINGFUL`)
     core_value       = SUM(weight x leg)

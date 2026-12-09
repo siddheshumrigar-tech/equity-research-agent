@@ -521,7 +521,7 @@ def test_real_hdfcbank_sotp():
     assert g.cost_cr == 13348.72 and g.dividends_cr == 2242.21
     assert rows["HDB Financial Services"]["stake"] == 0.7412 and rows["HDFC Life Insurance"]["stake"] == 0.5021
     assert res.fin.lines["net_profit"][-1] == 74671  # FY26 standalone, as the annual report
-    assert res.valuation.target_price == pytest.approx(830.93, abs=0.01)
+    assert res.valuation.target_price == pytest.approx(917.34, abs=0.01)
 
 
 def test_real_sbin_sotp():
@@ -531,7 +531,7 @@ def test_real_sbin_sotp():
     assert res.group.cost_cr == 17516.78 and res.group.dividends_cr == 4957.74
     assert rows["SBI General Insurance"]["stake"] == 0.7387
     # H2: the standalone page builds on the kept years; the sum of the parts lands within 5% of the consolidated view
-    assert res.valuation.target_price == pytest.approx(1119.81, abs=0.01)
+    assert res.valuation.target_price == pytest.approx(1150.93, abs=0.01)
     assert res.valuation.target_price == pytest.approx(lender_result("SBIN").valuation.target_price, rel=0.05)
 
 
@@ -545,7 +545,7 @@ def test_real_hdfcbank_bank_build_reconciles_to_fy26():
     assert abs(rec["ppop_gap"]) < 0.001  # opex and provisions from the FY26 results tie to Screener's figures
     assert rec["net_interest_income_reported_cr"] == f.lines["nii"][-1] == 128686
     assert rec["implied_provisions_cr"] == pytest.approx(23390, rel=0.002)
-    assert res.valuation.target_price == pytest.approx(877.73, abs=0.01)
+    assert res.valuation.target_price == pytest.approx(945.36, abs=0.01)
     # the build is standalone: without the bank_group the model is consolidated and the build is refused
     import tempfile
     from pathlib import Path
