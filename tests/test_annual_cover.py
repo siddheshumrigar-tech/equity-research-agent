@@ -13,6 +13,7 @@ from reportlab.lib.utils import ImageReader
 from reportlab.pdfgen import canvas
 
 from equity_agent import annual_cover as ac
+from equity_agent.screener_client import DownloadTooLarge
 
 PW, PH = A4
 TITLE = "Annual Report 2025-26"
@@ -38,15 +39,20 @@ def _letter(cv):
     cv.showPage()
 
 
-def _filing(image_box=(0, 0, PW, PH), img=None, invisible=False, letter=True) -> bytes:
-    """A covering letter, then a cover page: a raster artwork in ``image_box`` and the title as vector text."""
+def _filing(image_box=(0, 0, PW, PH), img=None, invisible=False, letter=True, bg=None) -> bytes:
+    """A covering letter, then a cover page: a raster artwork in ``image_box`` (an RGBA image gets an /SMask) over an
+    optional vector background ``bg`` (RGB 0-1), and the title as vector text."""
     buf = io.BytesIO()
     cv = canvas.Canvas(buf, pagesize=A4)
     if letter:
         _letter(cv)
+    if bg:
+        cv.setFillColorRGB(*bg)
+        cv.rect(0, 0, PW, PH, fill=1, stroke=0)
     if image_box:
         x, y, w, h = image_box
-        cv.drawImage(ImageReader(img or _gradient()), x, y, width=w, height=h)
+        img = img or _gradient()
+        cv.drawImage(ImageReader(img), x, y, width=w, height=h, mask="auto" if img.mode == "RGBA" else None)
     t = cv.beginText(60, PH - 160)
     t.setFont("Helvetica-Bold", 40)
     if invisible:
@@ -92,6 +98,38 @@ def test_invisible_title_text_is_a_scan():
     assert ac.extract_cover(_filing(invisible=True)) == (None, "title text only invisible")
 
 
+CUT = (40, 60, 110)  # the cut-out's colour
+FRAME = (20, 90, 160)  # the colour of an opaque frame along its edge
+
+
+def _cutout(frame: bool) -> Image.Image:
+    """White where transparent (as in the TCS FY26 cover image), an opaque block in the middle, optionally an opaque
+    frame along the edge."""
+    img = Image.new("RGBA", (600, 850), (255, 255, 255, 0))
+    if frame:
+        img.paste(FRAME + (255,), (0, 0, 600, 850))
+        img.paste((255, 255, 255, 0), (40, 40, 560, 810))
+    img.paste(CUT + (255,), (150, 200, 450, 650))
+    return img
+
+
+@pytest.mark.parametrize("frame,fill", [(False, CUT), (True, FRAME)])
+def test_transparent_artwork_is_filled_not_white(frame, fill):
+    pdf = _filing(img=_cutout(frame), bg=(0.1, 0.2, 0.5))
+    assert "/SMask" in pdf.decode("latin-1")
+    img, page = ac.extract_cover(pdf)
+    assert page == 2 and img.mode == "RGB"
+    assert max(hi for _, hi in img.getextrema()) < 200  # no white band survives
+    for xy in ((0, 0), (img.width - 1, img.height - 1), (img.width // 2, 100)):
+        assert all(abs(a - b) <= 2 for a, b in zip(img.getpixel(xy), fill))
+    assert all(abs(a - b) <= 2 for a, b in zip(img.getpixel((img.width // 2, img.height // 2)), CUT))
+
+
+def test_fully_transparent_artwork_is_no_artwork():
+    img = Image.new("RGBA", (600, 850), (255, 255, 255, 0))
+    assert ac.extract_cover(_filing(img=img)) == (None, "no artwork image")
+
+
 @pytest.mark.parametrize("box,img", [((0, 0, PW, PH * 0.4), None), ((0, 0, PW, PH), "small")])
 def test_small_images_are_not_artwork(box, img):
     img = _gradient(300, 420) if img == "small" else None
@@ -115,10 +153,12 @@ class FakeClient:
     def __init__(self, cache_dir, data, offline=False):
         self.cache_dir, self.data, self.offline, self.calls = Path(cache_dir), data, offline, 0
 
-    def fetch_binary(self, symbol, name, url):
+    def fetch_binary(self, symbol, name, url, max_bytes=None):
         self.calls += 1
         if self.data is None:
             return None
+        if max_bytes is not None and len(self.data) > max_bytes:
+            raise DownloadTooLarge(url)
         path = self.cache_dir / symbol.upper() / "assets" / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(self.data)
@@ -159,6 +199,20 @@ def test_get_annual_cover_offline_failed_and_negative_results(tmp_path, monkeypa
     assert ac.get_annual_cover("SBIN", [], plain) is None
     broken = FakeClient(tmp_path / "b", b"not a pdf")
     assert ac.get_annual_cover("SBIN", [DOC], broken) is None  # errors never fail a run
+    meta = json.loads((tmp_path / "b" / "SBIN" / "assets" / "ar_cover.json").read_text(encoding="utf-8"))
+    assert meta["status"] == "none" and meta["reason"].startswith("error: ")
+    assert not (tmp_path / "b" / "SBIN" / "assets" / "annual_report.pdf").exists()
+    assert ac.get_annual_cover("SBIN", [DOC], broken) is None and broken.calls == 1  # not downloaded again
+
+
+def test_get_annual_cover_skips_and_caches_an_oversized_filing(tmp_path, monkeypatch):
+    monkeypatch.delenv(ac.ENV, raising=False)
+    monkeypatch.setattr(ac, "MAX_PDF_BYTES", 100)
+    big = FakeClient(tmp_path, _filing())
+    assert ac.get_annual_cover("SBIN", [DOC], big) is None
+    meta = json.loads((tmp_path / "SBIN" / "assets" / "ar_cover.json").read_text(encoding="utf-8"))
+    assert meta["status"] == "none" and meta["reason"] == "too large"
+    assert ac.get_annual_cover("SBIN", [DOC], big) is None and big.calls == 1
 
 
 # ---------------------------------------------------------------------------------------------- report pages

@@ -38,6 +38,10 @@ _SCHEDULE_RE = re.compile(r"showSchedule\(\s*['\"](.+?)['\"]\s*,\s*['\"]([\w-]+)
 _NUM_RE = re.compile(r"-?\d+(?:\.\d+)?")
 
 
+class DownloadTooLarge(Exception):
+    """``ScreenerClient.fetch_binary`` with ``max_bytes``: the response is over the cap (nothing is cached)."""
+
+
 # --------------------------------------------------------------------------- #
 # Number parsing
 # --------------------------------------------------------------------------- #
@@ -355,7 +359,7 @@ class ScreenerClient:
     _sleep = staticmethod(time.sleep)
     _rand = None  # callable returning [0, 1); None = random.random
 
-    def _http_get(self, url: str, params: Optional[dict] = None) -> requests.Response:
+    def _http_get(self, url: str, params: Optional[dict] = None, stream: bool = False) -> requests.Response:
         import random
         from dataclasses import replace
 
@@ -371,7 +375,8 @@ class ScreenerClient:
                 self._sleep(wait)
             retry_after = None
             try:
-                resp = self.session.get(url, params=params, timeout=self.timeout)
+                extra = {"stream": True} if stream else {}  # only when asked: test sessions take no stream
+                resp = self.session.get(url, params=params, timeout=self.timeout, **extra)
                 self._last_request = time.time()
             except requests.RequestException as exc:
                 last_exc = exc
@@ -424,22 +429,43 @@ class ScreenerClient:
         path.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
         return payload
 
-    def fetch_binary(self, symbol: str, name: str, url: str) -> Optional[bytes]:
-        """Fetch a small binary (logo). Returns None on any failure."""
+    def fetch_binary(self, symbol: str, name: str, url: str, max_bytes: Optional[int] = None) -> Optional[bytes]:
+        """Fetch a binary (logo, annual-report PDF). Returns None on any failure. With ``max_bytes`` the body is
+        streamed and ``DownloadTooLarge`` is raised once it (or its Content-Length) exceeds the cap."""
         path = self._path(symbol, "assets", name)
         if self._fresh(path):
             return path.read_bytes()
         if self.offline:
             return None
         try:
-            resp = self._http_get(url)
+            resp = self._http_get(url, stream=max_bytes is not None)
         except NetworkError:
             return None
-        if resp.status_code != 200 or not resp.content:
+        if resp.status_code != 200:
+            if max_bytes is not None:
+                resp.close()
+            return None
+        if max_bytes is None:
+            data = resp.content
+        else:
+            try:
+                if int(resp.headers.get("Content-Length") or 0) > max_bytes:
+                    raise DownloadTooLarge(f"{url} is over {max_bytes} bytes")
+                buf = bytearray()
+                for chunk in resp.iter_content(1 << 20):
+                    buf.extend(chunk)
+                    if len(buf) > max_bytes:
+                        raise DownloadTooLarge(f"{url} is over {max_bytes} bytes")
+                data = bytes(buf)
+            except requests.RequestException:
+                return None
+            finally:
+                resp.close()
+        if not data:
             return None
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(resp.content)
-        return resp.content
+        path.write_bytes(data)
+        return data
 
     def fetch_text(self, symbol: str, name: str, url: str) -> Optional[str]:
         data = self.fetch_binary(symbol, name, url)

@@ -56,7 +56,9 @@ annual-report cover page. Email uses the `SMTP_*` variables.
 * Guidance scoring, the track record and the coverage table are read-only views: they never change a model number.
 * A report run fetches Screener and yfinance only, plus decorative brand assets (logo, annual-report cover image),
   which change no number. Exchange filings enter through `--fetch-filing`; market inputs
-  change only through `scripts/refresh_market_inputs.py --write`. Neither happens implicitly.
+  change only through `scripts/refresh_market_inputs.py --write`. Neither happens implicitly, with one exception:
+  the newest annual-report PDF linked on Screener is fetched implicitly (capped at 60 MB) only for its cover image.
+  It is never read for numbers and is deleted after the image is extracted.
 * A draft (`*_analyst_inputs.draft.json`, or any analyst inputs carrying `draft` / `_draft`) is never applied.
 * Fail loudly with the documented exit code instead of guessing.
 * Tests must run offline. New behaviour gets a test on the fixtures (TATATECH, ASIANPAINT, TCS, RELIANCE, MARUTI).

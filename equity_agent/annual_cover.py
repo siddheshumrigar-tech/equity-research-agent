@@ -5,17 +5,21 @@ cover page found among the first ``SCAN_PAGES`` pages (a BSE filing usually star
 so the cover is page 2). On a designed annual-report cover the title and the year ("Annual Report 2025-26") are vector
 text drawn over a raster artwork, so the largest page-covering image on that page is the artwork without the words:
 it is taken as it is, cropped to the part on the page. No renderer or OCR is needed (none is a dependency here), and
-no words can leak into the picture because none are part of it.
+the vector title cannot leak into the picture because it is not part of it (words inside the artwork, such as signage
+in a photograph, stay). A cut-out artwork (an /SMask over a vector background, as on the TCS FY26 cover) has its
+transparent parts filled with the mean colour of its opaque edge pixels, or of all its opaque pixels when few touch the
+edge: the vector background is not in the raster.
 
 A page is a cover when it has few words (``MAX_WORDS``) including a title word or a year range, at least one visible
 text-showing operator and an axis-aligned image XObject covering ``MIN_COVERAGE`` of the page with a short edge of
 ``MIN_EDGE_PX`` pixels. A scanned filing (visible image, invisible OCR text) is rejected: there the words are in the
 picture. Fallbacks: no annual-report link, a blocked host, offline with nothing cached, no such page, any error ->
-``None`` and the report starts with its usual front page.
+``None`` and the report starts with its usual front page. The PDF download is capped at ``MAX_PDF_BYTES``.
 
 Cache: ``<cache_dir>/<SYMBOL>/assets/ar_cover.json`` (url, title, period, page, status 'ok' or 'none', reason, size)
 and ``ar_cover.jpg``; the downloaded ``annual_report.pdf`` is deleted after extraction. A result is reused while the
-newest annual-report URL is unchanged. ``EQUITY_AGENT_AR_COVER=0`` switches the feature off.
+newest annual-report URL is unchanged; a filing that cannot be parsed ('error: <type>') or is over the cap
+('too large') is cached as 'none' too, network failures are not cached. ``EQUITY_AGENT_AR_COVER=0`` switches the feature off.
 """
 from __future__ import annotations
 
@@ -33,6 +37,9 @@ MAX_WORDS = 40
 MIN_COVERAGE = 0.5
 MIN_EDGE_PX = 500
 MAX_EDGE_PX = 1600
+MAX_PDF_BYTES = 60 * 1024 * 1024
+OPAQUE = 250  # alpha from which a pixel counts as opaque when choosing the fill of a cut-out
+EDGE_SHARE = 0.25  # opaque share of the edge pixels from which their mean colour is the fill
 # title words matched one by one (TCS's cover text extracts as '/A.caltnnual Report'), or a year range
 TITLE_RE = re.compile(r"annual|integrated|report|20\d\d\s*[-\u2013]\s*\d{2,4}", re.I)
 TEXT_OPS = (b"Tj", b"TJ", b"'", b'"')
@@ -116,9 +123,32 @@ def _scan(page, reader):
     return visible, invisible, placed
 
 
+def _flatten(img):
+    """RGB image with transparent parts filled (see module doc), or None when nothing in it is opaque."""
+    from PIL import Image, ImageChops, ImageDraw, ImageStat
+    if img.mode not in ("RGBA", "LA", "PA") and "transparency" not in img.info:
+        return img.convert("RGB")
+    img = img.convert("RGBA")
+    alpha = img.getchannel("A")
+    if alpha.getextrema()[0] == 255:
+        return img.convert("RGB")
+    opaque = alpha.point(lambda v: 255 if v >= OPAQUE else 0)
+    if opaque.getbbox() is None:
+        return None
+    w, h = img.size
+    edge = Image.new("L", img.size, 0)
+    ImageDraw.Draw(edge).rectangle((0, 0, w - 1, h - 1), outline=255)
+    edge = ImageChops.multiply(edge, opaque)
+    rgb = img.convert("RGB")
+    mask = edge if edge.histogram()[255] >= EDGE_SHARE * max(2 * (w + h) - 4, 1) else opaque
+    out = Image.new("RGB", img.size, tuple(round(v) for v in ImageStat.Stat(rgb, mask=mask).mean))
+    out.paste(rgb, mask=alpha)
+    return out
+
+
 def extract_cover(pdf_bytes: bytes) -> tuple:
     """(PIL RGB image of the cover artwork, 1-based page number), or (None, reason) with reason 'no cover page',
-    'no artwork image' or 'title text only invisible'."""
+    'no artwork image' or 'title text only invisible'. Transparent artwork is flattened (``_flatten``)."""
     from PIL import Image, ImageOps
     from pypdf import PdfReader
     reader = PdfReader(io.BytesIO(pdf_bytes))
@@ -150,7 +180,7 @@ def extract_cover(pdf_bytes: bytes) -> tuple:
             invisible_only += 1  # a scan: the words are in the picture
             continue
         _, xo, (x0, y0, x1, y1), (cx0, cy0, cx1, cy1), fx, fy = best
-        img = xo.decode_as_image().convert("RGB")
+        img = xo.decode_as_image()
         if fx:
             img = ImageOps.mirror(img)
         if fy:
@@ -160,6 +190,9 @@ def extract_cover(pdf_bytes: bytes) -> tuple:
                round((cx1 - x0) / (x1 - x0) * w), round((y1 - cy0) / (y1 - y0) * h))
         if box != (0, 0, w, h):
             img = img.crop(box)
+        img = _flatten(img)
+        if img is None:
+            continue  # a fully transparent image
         if max(img.size) > MAX_EDGE_PX:
             img.thumbnail((MAX_EDGE_PX, MAX_EDGE_PX), Image.LANCZOS)
         return img, i + 1
@@ -190,13 +223,20 @@ def get_annual_cover(symbol: str, documents: List[dict], client) -> Optional[Ann
                                        title=meta.get("title") or "", url=url, page=int(meta["page"]))
         if client.offline:
             return None
-        data = client.fetch_binary(symbol, PDF_NAME, url)
-        if data is None:
-            return None
+        from .screener_client import DownloadTooLarge
         try:
-            img, info = extract_cover(data)
-        finally:
-            (assets / PDF_NAME).unlink(missing_ok=True)
+            data = client.fetch_binary(symbol, PDF_NAME, url, max_bytes=MAX_PDF_BYTES)
+        except DownloadTooLarge:
+            data, img, info = None, None, "too large"
+        else:
+            if data is None:
+                return None  # a network failure: not cached, tried again next run
+            try:
+                img, info = extract_cover(data)
+            except Exception as exc:  # a malformed or encrypted filing: cached so it is not downloaded again
+                img, info = None, f"error: {type(exc).__name__}"
+            finally:
+                (assets / PDF_NAME).unlink(missing_ok=True)
         meta = {"url": url, "title": title, "period": period, "page": info if img is not None else None,
                 "status": "ok" if img is not None else "none", "reason": None if img is not None else info,
                 "width": img.size[0] if img is not None else None, "height": img.size[1] if img is not None else None}

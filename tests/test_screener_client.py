@@ -83,6 +83,45 @@ class _Session:
         return _Resp(404)
 
 
+class _Stream:
+    def __init__(self, body, length=None):
+        self.status_code, self.body, self.closed = 200, body, False
+        self.headers = {} if length is None else {"Content-Length": str(length)}
+
+    def iter_content(self, size):
+        return (self.body[i:i + size] for i in range(0, len(self.body), size))
+
+    def close(self):
+        self.closed = True
+
+
+class _StreamSession(_Session):
+    def __init__(self, resp):
+        super().__init__()
+        self.resp, self.kw = resp, None
+
+    def get(self, url, params=None, timeout=None, **kw):
+        self.calls.append(url)
+        self.kw = kw
+        return self.resp
+
+
+@pytest.mark.parametrize("body,length,ok", [(b"x" * 100, None, True), (b"x" * 101, None, False),
+                                            (b"x" * 10, 5000, False)])
+def test_fetch_binary_with_a_cap_streams_and_stops(tmp_path, body, length, ok):
+    from equity_agent.screener_client import DownloadTooLarge
+    sess = _StreamSession(_Stream(body, length))
+    c = ScreenerClient(cache_dir=tmp_path, session=sess, min_interval=0)
+    if ok:
+        assert c.fetch_binary("SBIN", "a.pdf", "https://x/a.pdf", max_bytes=100) == body
+        assert (tmp_path / "SBIN" / "assets" / "a.pdf").read_bytes() == body
+    else:
+        with pytest.raises(DownloadTooLarge):
+            c.fetch_binary("SBIN", "a.pdf", "https://x/a.pdf", max_bytes=100)
+        assert not (tmp_path / "SBIN" / "assets" / "a.pdf").exists()
+    assert sess.kw == {"stream": True} and sess.resp.closed
+
+
 def test_unknown_symbol_404(tmp_path):
     sess = _Session()
     c = ScreenerClient(cache_dir=tmp_path, session=sess, min_interval=0)

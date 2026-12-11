@@ -35,10 +35,12 @@ Give it an NSE symbol and it returns, built from **reported Screener.in data**:
 filing), the PDF opens with an extra cover page: the artwork of that report's cover page, with our own title panel
 (company, NSE symbol, report title, stage, date, rating, CMP and target) and a credit line naming the source page.
 Only the cover's raster artwork is used; its title and year ("Annual Report 2025-26") are vector text on top of it and
-are left out, so no words from the filing appear. A filing without a designed cover (a scan, text-only first
-pages), no link, an offline run with nothing cached or any error gives the usual first page. The result is cached
-in `cache/<SYMBOL>/assets/ar_cover.json` and `ar_cover.jpg` (the downloaded PDF is deleted); `EQUITY_AGENT_AR_COVER=0`
-switches it off.
+are left out (words that are part of the picture itself, such as signage in a photograph, stay). Transparent parts
+of a cut-out artwork are filled with the artwork's own edge or mean colour, since the vector background under it is
+not part of the raster. A filing without a designed cover (a scan, text-only first pages), no link, a filing over
+60 MB, an offline run with nothing cached or any error gives the usual first page. The result is cached in
+`cache/<SYMBOL>/assets/ar_cover.json` and `ar_cover.jpg` (the downloaded PDF is deleted); a filing that cannot be
+read or is too large is cached as having no cover. `EQUITY_AGENT_AR_COVER=0` switches it off.
 
 **Banks and NBFCs** ("lenders") go through the same two steps and get the same files from a lender model:
 net interest income, return on assets and leverage instead of revenue, EBITDA and free cash flow; residual income,
