@@ -123,7 +123,7 @@ def test_print_setup(book):
         if ws.freeze_panes and ws.freeze_panes[1:] not in ("1", "") and ws.title != "Dashboard":
             assert ws.print_title_rows, ws.title
         if ws.title == "Dashboard":
-            assert len(ws._charts) == 4
+            assert len(ws._charts) == 8
             _, _, max_col, max_row = range_boundaries(ws.print_area.split(",")[0].split("!")[-1].replace("$", ""))
             for d in ws._charts:
                 end = getattr(d.anchor, "to", None) or d.anchor._from
@@ -147,7 +147,7 @@ def test_units_in_headers(book):
 
 def test_long_labels_moved_to_comments(book):
     case, wb, _ = book
-    sheets = ["Dashboard", "Drivers", "Income Statement", "Balance Sheet", "Quarterly", S_CAP, S_COE, S_RI,
+    sheets = ["Dashboard_Calc", "Drivers", "Income Statement", "Balance Sheet", "Quarterly", S_CAP, S_COE, S_RI,
               "Valuation Summary", "Scenarios"] + ([S_BB] if case == "HDFC_GROUP_BUILD" else [])
     for name in sheets:
         ws = wb[name]
@@ -191,7 +191,7 @@ def test_every_sheet_has_a_title_and_no_gridlines(book):
     _, wb, _ = book
     for ws in wb.worksheets:
         assert not ws.sheet_view.showGridLines, ws.title
-        if ws.title != "Cover Page":
+        if ws.title not in ("Cover Page", "Dashboard"):  # the Dashboard has the standard banner, no A1 title
             assert isinstance(ws["A1"].value, str) and " - " in ws["A1"].value, ws.title
             assert isinstance(ws["A2"].value, str) and len(ws["A2"].value) > 20, ws.title
     assert wb.calculation.fullCalcOnLoad and wb.active.title == "Cover Page"

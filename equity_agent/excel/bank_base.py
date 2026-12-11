@@ -10,10 +10,11 @@ from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Dict, List, Optional
 
-from .base import S_AI, S_BS, S_CHK, S_COVER, S_DASH, S_DRV, S_IS, S_PEERS, S_Q, S_SCEN, S_VAL, Ctx, _layout, q
+from .base import S_AI, S_BS, S_CALC, S_CHK, S_COVER, S_DASH, S_DRV, S_IS, S_PEERS, S_Q, S_SCEN, S_VAL, Ctx, _layout, q
 
 S_CAP, S_COE, S_RI, S_BB = "Capital & Returns", "Cost of Equity", "Residual Income", "Bank Build"
-LENDER_SHEETS = (S_COVER, S_DASH, S_DRV, S_AI, S_BB, S_IS, S_BS, S_Q, S_CAP, S_COE, S_RI, S_VAL, S_PEERS, S_SCEN, S_CHK)
+LENDER_SHEETS = (S_COVER, S_DASH, S_DRV, S_AI, S_BB, S_IS, S_BS, S_Q, S_CAP, S_COE, S_RI, S_VAL, S_PEERS, S_SCEN, S_CHK,
+                 S_CALC)
 LENDER_NAMED_RANGES = ("Scenario", "CostOfEquity", "g", "Target", "Shares")
 
 IS_KEYS = ["interest_earned", "interest_expended", "nii", None, "other_income", "exceptional_items",

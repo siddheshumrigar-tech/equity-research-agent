@@ -362,7 +362,7 @@ section.
 | Tab | What it holds |
 |---|---|
 | Cover Page | Live summary (price, cost of equity, the three values, target, return, rating, MODEL CHECKS, flag status), sources, contents, flags, warnings |
-| Dashboard | Executive summary with four charts: live valuation & return KPIs, 5-year reported + 5-year forecast performance (NII / average assets, cost + provisions / average assets, ROA, ROE, P/B, scale lines) and quarterly gross / net NPA % |
+| Dashboard | The standard dashboard of the other models with bank metrics: banner with logo, **Financial Year** selector (E6, with up / down button), 7 KPI cards (NII, Other Income, Op. Cost, PBT, Net Profit, ROA, ROE) with change vs prior year, share box and 8 charts: NII and growth, Funding Mix, Where Income Goes, Spread, P&L Waterfall, Quarterly Gross & Net NPA, Valuation Legs vs Price, ROE reported vs forecast |
 | Drivers | Scenario switch (C4), the driver table (history, base / bull / bear, FY1-FY5 paths), the valuation inputs and the anchor block (anchor-window medians and percentiles, the FY1 anchors) |
 | Analyst Inputs | Every applied input with its source |
 | Bank Build | Only with a sourced build: advances, loan growth, margin, cost to income, credit cost, the lines they add and the base-year reconciliation |
@@ -373,6 +373,7 @@ section.
 | Peers | Peer price to book, P/E and ROE with live medians |
 | Scenarios | Bull / base / bear snapshot and the cost of equity x terminal growth grids, with stale checks |
 | Checks | Integrity checks behind MODEL CHECKS, credibility items and both flag families (a final render marks answered flags) |
+| Dashboard_Calc (hidden) | The live KPI strip (valuation legs, Ke, P/B), the 5 + 5 year performance table, quarterly NPA and the INDEX/MATCH lookups by the selected year that feed the Dashboard |
 
 **Method.** Formulas for every line are in [docs/upgrade/bank-model.md](docs/upgrade/bank-model.md).
 

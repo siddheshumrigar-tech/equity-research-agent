@@ -414,7 +414,10 @@ build with its reconciliation, group detection and sum of the parts). `valuation
 for a final render appends the history record. The pack also carries `writing_rules`, `narrative_schema` and
 `narrative_rules` (lender exhibit keys and risk-shock drivers).
 
-The Excel workbook includes an executive `Dashboard` sheet (`excel/bank_dashboard.py`) right after `Cover Page`.
+The Excel workbook includes the standard `Dashboard` of the industrial models (`dashboard.dashboard_header`: banner,
+year selector in E6, seven cards, share box; eight charts) with bank metrics, right after `Cover Page`
+(`excel/bank_dashboard.py`). Its tables and the lookups by the selected year are on the hidden `Dashboard_Calc` sheet,
+the last sheet.
 
 ## 10. Decisions taken in this run (for the reviewer)
 
@@ -469,7 +472,7 @@ reported year, then one column per year (reported, then FY1..FY5); Drivers G:K =
 
 | Sheet | Row block (keys in `lender_map["rows"][sheet]`) | Formula (section of this document) |
 |---|---|---|
-| Dashboard | `kpi_*` (C), `perf_*` (5 reported + 5 forecast columns B:K), `gross_npa` / `net_npa` (B:I), 4 charts | Live formulas linking Valuation Summary, Cost of Equity, Residual Income, Drivers, Capital & Returns, Income Statement, Balance Sheet, Quarterly and Checks |
+| Dashboard, Dashboard_Calc | Dashboard: cards F3:R3 and share box W1:W7 link Dashboard_Calc, 8 charts. Dashboard_Calc: `kpi_*` (C), `perf_*` (5 reported + 5 forecast columns B:K), `gross_npa` / `net_npa` (B:I), then `year` (B = Dashboard!E6), `card_*` (B selected, C prior, D change), `spread`, `funding`, `pie`, `wf`, `hist`, `roe_path`, `info` | Live formulas linking Valuation Summary, Cost of Equity, Residual Income, Drivers, Capital & Returns, Income Statement, Balance Sheet, Quarterly and Checks |
 | Drivers | driver table, rows 7.. (`drow[key]`): Historical B, Base C, Bull D, Bear E, Active F, FY1..FY5 G:K | Section 3. Path drivers: G = start + (F - C) x scale; H:K = G + (F - G) x t / (glide year - 1). Flat drivers: `=$F`. With a build: Bank Build cell + (F - C) |
 | Drivers | input block (`drv[key]`, column C): `rf`, `erp`, `beta`, `g`, `w_ri`, `w_pb`, `w_pe`, `ntm_w`, `div_yield`, `price`, `mcap`, `shares`, `growth_off`, `spread_share`, `pct_bull`, `pct_bear`, `ci_off`, `lev_headroom`, `lev_ceiling`, `vdate`, `fy1_end`, `min_spread`, `rating_0..2`, `share_lo`, `share_hi`, `stale_tol` | Inputs of sections 3, 4 and 6; `ntm_w` = s (YEARFRAC); shares = attributable profit / EPS of FY0 |
 | Drivers | scenario valuation inputs `sc_ke`, `sc_pb`, `sc_pe` (C:F) | Section 6: Ke offset; P/B and P/E base / bull / bear linked from the Valuation Summary |

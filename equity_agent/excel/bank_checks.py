@@ -9,8 +9,8 @@ from openpyxl.styles import Font
 from ..checks import flag_title
 from ..bank.data import KIND_LABELS
 
-from .base import (F_EPS, F_NUM, F_PCT, F_RS, F_X1, GREY, S_BS, S_CHK, S_COVER, S_DRV, S_SCEN, S_VAL, _head_row, _put,
-                   _title, mark_input, q)
+from .base import (F_EPS, F_NUM, F_PCT, F_RS, F_X1, GREY, S_BS, S_CALC, S_CHK, S_COVER, S_DRV, S_SCEN, S_VAL, _head_row,
+                   _put, _title, mark_input, q)
 from .bank_base import LENDER_NAMED_RANGES, S_BB, S_CAP, S_RI, BankCtx
 from .checks import write_check_table, write_flag_blocks
 from .cover import cover_contents, cover_flags_and_warnings, cover_frame, cover_lines, cover_rows
@@ -176,7 +176,7 @@ def write_bank_cover(wb, ctx: BankCtx):
         ("Analyst inputs", ctx.analyst.path if ctx.analyst is not None else "none"),
     ]
     r = cover_rows(ws, 6, info)
-    r = cover_contents(ws, r + 1, [name for name in wb.sheetnames if name != S_COVER], pal)
+    r = cover_contents(ws, r + 1, [name for name in wb.sheetnames if name not in (S_COVER, S_CALC)], pal)
     r += 2
     ws.cell(r, 2, "How to read this model").font = Font(size=13, bold=True, color=pal.dark)
     notes = [

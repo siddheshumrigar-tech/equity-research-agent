@@ -13,7 +13,7 @@ from openpyxl.utils import get_column_letter
 
 from equity_agent.excel.bank_base import LENDER_SHEETS, S_BB, S_CAP, S_COE, S_RI
 from equity_agent.excel.bank_dashboard import dash_npa_indices, dash_perf_indices
-from equity_agent.excel.base import S_BS, S_CHK, S_COVER, S_DASH, S_DRV, S_IS, S_PEERS, S_Q, S_SCEN, S_VAL
+from equity_agent.excel.base import S_BS, S_CALC, S_CHK, S_COVER, S_DASH, S_DRV, S_IS, S_PEERS, S_Q, S_SCEN, S_VAL
 from lender_utils import LENDERS, lender_result
 from lender_workbook_utils import (SCEN_INDEX, _tmp, case_result, case_values, case_workbook, compare, expected_cells,
                                    scenario_valuation)
@@ -464,15 +464,15 @@ def test_workbook_excludes_negative_leg_and_guards_non_positive_target(tmp_path)
 
 @pytest.mark.parametrize("sym", LENDERS)
 def test_dashboard_formulas_charts_and_parity(sym):
-    """Every KPI, historical/forecast performance cell and quarterly NPA cell on Dashboard is a live formula
+    """Every KPI, historical/forecast performance cell and quarterly NPA cell on Dashboard_Calc is a live formula
     recalculating to the Python engine across all five lender fixtures."""
     res = lender_result(sym)
     path, cmap = case_workbook(sym)
     wb = openpyxl.load_workbook(path)
-    ws = wb[S_DASH]
-    D_ = cmap["rows"][S_DASH]
+    ws = wb[S_CALC]
+    D_ = cmap["rows"][S_CALC]
     is_formula = lambda c: isinstance(c.value, str) and c.value.startswith("=")
-    assert len(ws._charts) == 4
+    assert len(wb[S_DASH]._charts) == 8
     # Every KPI cell is a live formula
     for key in ("kpi_price", "kpi_target", "kpi_ri", "kpi_pb", "kpi_pe", "kpi_etr", "kpi_rating",
                 "kpi_scenario", "kpi_ke", "kpi_cur_pb", "kpi_tgt_pb", "kpi_checks"):
@@ -493,10 +493,10 @@ def test_dashboard_formulas_charts_and_parity(sym):
             assert is_formula(c) and "Quarterly" in c.value, (sym, key, j, c.value)
     # Recalculated values match Python engine
     vals = case_values(sym)
-    assert vals[("DASHBOARD", f"C{D_['kpi_target']}")] == pytest.approx(res.valuation.target_price, abs=0.005)
-    assert vals[("DASHBOARD", f"C{D_['kpi_rating']}")] == res.valuation.rating
-    assert vals[("DASHBOARD", f"C{D_['kpi_scenario']}")] == "Base"
-    assert vals[("DASHBOARD", f"C{D_['kpi_checks']}")] == "OK"
+    assert vals[("DASHBOARD_CALC", f"C{D_['kpi_target']}")] == pytest.approx(res.valuation.target_price, abs=0.005)
+    assert vals[("DASHBOARD_CALC", f"C{D_['kpi_rating']}")] == res.valuation.rating
+    assert vals[("DASHBOARD_CALC", f"C{D_['kpi_scenario']}")] == "Base"
+    assert vals[("DASHBOARD_CALC", f"C{D_['kpi_checks']}")] == "OK"
     # Cover Page table of contents lists Dashboard right after Cover Page
     cover = wb[S_COVER]
     cover_formulas = " ".join(str(c.value) for row in cover.iter_rows() for c in row if c.value)
@@ -513,11 +513,11 @@ def test_dashboard_graceful_when_npa_not_reported():
     res.fin.quarters.pop("net_npa", None)
     res.fin.npa_view = ""
     wb = build_lender_workbook(res)
-    ws = wb[S_DASH]
-    D_ = wb.lender_map["rows"][S_DASH]
+    ws = wb[S_CALC]
+    D_ = wb.lender_map["rows"][S_CALC]
     assert ws.cell(D_["gross_npa"], 2).value == "not reported on Screener"
     assert ws.cell(D_["net_npa"], 2).value == "not reported on Screener"
-    assert len(ws._charts) == 4
+    assert len(wb[S_DASH]._charts) == 8
 
 
 def test_fixture_cases_are_the_snapshot_cases():

@@ -591,11 +591,13 @@ def _logo_image(png: bytes):
     return xl
 
 
-def build_dashboard(wb, ctx: Ctx):
+def dashboard_header(wb, ws, ctx: Ctx, cards, kpi_rows: dict, info_row: int):
+    """The standard Dashboard header on ``ws``: view settings and column widths, banner with logo (B1:E5),
+    Financial Year selector (B6:C7 / E6, list validation, ``wb.year_spinner``), the KPI cards F1:S7 and the share
+    box T1:X7. ``cards``: (title, key, number format, is_ratio, good_when_up) as ``CARDS``; ``kpi_rows[key]``: the
+    Dashboard_Calc row with the selected-year value in B and the change in D; ``info_row``: the first of the seven
+    share-info rows on Dashboard_Calc (``SHARE_BOX`` order, value in B)."""
     pal, fin = ctx.palette, ctx.fin
-    lay = build_calc(wb, ctx)
-    calc = wb[S_CALC]
-    ws = wb[S_DASH]
     ws.sheet_view.showGridLines = False
     ws.sheet_view.showRowColHeaders = False
     ws.sheet_view.zoomScale = 90
@@ -655,7 +657,7 @@ def build_dashboard(wb, ctx: Ctx):
     # KPI cards F1:S7
     card_fill = _fill(pal.card_bg)
     sep = Side(style="medium", color="FFFFFF")
-    for k, (title, key, fmt, is_ratio, good_when_up) in enumerate(CARDS):
+    for k, (title, key, fmt, is_ratio, good_when_up) in enumerate(cards):
         c1, c2 = 6 + 2 * k, 7 + 2 * k
         L1, L2 = get_column_letter(c1), get_column_letter(c2)
         for r in range(1, 8):
@@ -663,7 +665,7 @@ def build_dashboard(wb, ctx: Ctx):
                 cell = ws.cell(r, col)
                 cell.fill = card_fill
                 cell.border = Border(left=sep if col == c1 else None, right=sep if col == c2 else None)
-        crow = lay.kpi[key]
+        crow = kpi_rows[key]
         ws.merge_cells(f"{L1}1:{L2}2")
         t = ws[f"{L1}1"]
         t.value = title + ("" if is_ratio else " (₹ Cr)")
@@ -711,7 +713,7 @@ def build_dashboard(wb, ctx: Ctx):
         a = ws.cell(r, 21, label)
         a.font = Font(name="Calibri", size=10, color="404040")
         a.alignment = Alignment(horizontal="left", vertical="center", indent=1)
-        b = ws.cell(r, 23, f"={q(S_CALC)}!$B${lay.info + k}")
+        b = ws.cell(r, 23, f"={q(S_CALC)}!$B${info_row + k}")
         b.font = Font(name="Calibri", size=10 if key == "industry" else 11, bold=True)
         b.alignment = Alignment(horizontal="center" if key in ("rating", "checks") else "left", vertical="center",
                                 shrink_to_fit=True, indent=0 if key in ("rating", "checks") else 1)
@@ -734,6 +736,14 @@ def build_dashboard(wb, ctx: Ctx):
                                                   font=Font(color="006100", bold=True), fill=_fill("C6EFCE")))
     ws.conditional_formatting.add(cc, FormulaRule(formula=[f'LEFT(${cc[0]}${cc[1:]},4)="FAIL"'],
                                                   font=Font(color="9C0006", bold=True), fill=_fill("FFC7CE")))
+
+
+def build_dashboard(wb, ctx: Ctx):
+    fin = ctx.fin
+    lay = build_calc(wb, ctx)
+    calc = wb[S_CALC]
+    ws = wb[S_DASH]
+    dashboard_header(wb, ws, ctx, CARDS, lay.kpi, lay.info)
 
     add_charts(ws, calc, lay, ctx)
 
