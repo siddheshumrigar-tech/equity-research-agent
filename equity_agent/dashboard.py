@@ -43,7 +43,7 @@ CHART_BG = "F2F2F2"
 
 # Tesla column widths; F..S hold the seven 2-column KPI cards; T..X the share box (header T, labels U:V,
 # values W:X). E is wide enough for the year and the up / down spin button on its right edge.
-COL_WIDTHS = {"A": 1.5, "B": 11.2, "C": 11.2, "D": 1.5, "E": 16.5, "T": 16, "U": 13, "V": 10, "W": 13,
+COL_WIDTHS = {"A": 1.5, "B": 11.2, "C": 11.2, "D": 1.5, "E": 19, "T": 16, "U": 13, "V": 10, "W": 13,
               "X": 15, "Y": 11.2, "Z": 11.2}
 YEAR_CELL = "E6"
 SPINNER_W_PX = 20  # spin button width; it covers the right edge of E6:E7
@@ -642,12 +642,12 @@ def dashboard_header(wb, ws, ctx: Ctx, cards, kpi_rows: dict, info_row: int):
     ws["E6"].font = Font(name="Calibri", size=18, bold=True, color="E7E6E6" if pal.text_on_dark == "FFFFFF" else "000000")
     ws["E6"].alignment = Alignment(horizontal="center", vertical="center")
     mark_input(ws["E6"], bold=True)  # the one input style (Drivers!C4 and the Drivers inputs use it too)
-    ws["E6"].number_format = f'[>={fin.years[-1] + 1}]0" E";[>0]0" A";0'  # 2026 A (reported) / 2027 E (forecast)
+    ws["E6"].number_format = f'[>={fin.years[-1] + 1}]0" E";0'  # 2026 (reported) / 2027 E (forecast)
     ws["E7"].fill = _fill(INPUT_FILL)
     dv = DataValidation(type="list", formula1='"' + ",".join(str(y) for y in ctx.years) + '"', allow_blank=False,
                         showDropDown=False)
     dv.promptTitle = "Financial Year"
-    dv.prompt = "Pick a fiscal year (A = reported, E = forecast)"
+    dv.prompt = "Pick a fiscal year (E = forecast)"
     ws.add_data_validation(dv)
     dv.add("E6")
     # up / down spin button next to the year; openpyxl cannot write form controls, so write_model adds it to the

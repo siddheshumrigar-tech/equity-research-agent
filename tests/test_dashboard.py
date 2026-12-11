@@ -193,7 +193,7 @@ def test_selected_year_shows_a_or_e_and_moves_highlights(built_tcs, res_tcs, tmp
     ws = wb_tcs["Dashboard"]
     fin = res_tcs.fin
     first_fc = fin.years[-1] + 1
-    assert ws["E6"].number_format == f'[>={first_fc}]0" E";[>0]0" A";0'
+    assert ws["E6"].number_format == f'[>={first_fc}]0" E";0'
     y = first_fc + 2
     vals = _recalc_modified(built_tcs.xlsx_path, tmp_path, {("Dashboard", "E6"): y})
     i = fin.n + 2

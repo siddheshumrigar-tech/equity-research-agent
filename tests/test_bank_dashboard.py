@@ -32,7 +32,7 @@ def test_standard_layout_and_charts(sym):
     ws = wb[S_DASH]
     merged = {str(m) for m in ws.merged_cells.ranges}
     assert {"B6:C7", "E6:E7", "T1:T7", "F1:G2", "R3:S4"} <= merged
-    assert ws.column_dimensions["A"].width == 1.5 and ws.column_dimensions["E"].width == 16.5
+    assert ws.column_dimensions["A"].width == 1.5 and ws.column_dimensions["E"].width == 19
     assert ws.sheet_view.showGridLines is False and ws.sheet_view.showRowColHeaders is False
     assert ws["E6"].value == res.fin.years[-1]
     dvs = ws.data_validations.dataValidation

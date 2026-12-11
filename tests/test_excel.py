@@ -65,7 +65,7 @@ def test_dashboard_layout(wb_tata, fin_tata):
         assert rng in merged
     assert ws["B6"].value == "Financial Year"
     assert ws["E6"].value == fin_tata.years[-1]
-    assert ws.column_dimensions["A"].width == 1.5 and ws.column_dimensions["E"].width == 16.5
+    assert ws.column_dimensions["A"].width == 1.5 and ws.column_dimensions["E"].width == 19
     dvs = [dv for dv in ws.data_validations.dataValidation if "E6" in str(dv.sqref)]
     assert len(dvs) == 1
     lst = dvs[0].formula1.strip('"')
