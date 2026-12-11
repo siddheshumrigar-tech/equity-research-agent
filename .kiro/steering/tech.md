@@ -37,7 +37,8 @@ python scripts/canary.py                           # live layout check on two ti
 ```
 
 Environment switches: `EQUITY_AGENT_CACHE_VALUES=0` skips saving calculated values, `EQUITY_AGENT_NO_HISTORY=1`
-switches off the estimate history (set in `tests/conftest.py`). Email uses the `SMTP_*` variables.
+switches off the estimate history (set in `tests/conftest.py`), `EQUITY_AGENT_AR_COVER=0` switches off the
+annual-report cover page. Email uses the `SMTP_*` variables.
 
 ## Engineering rules
 
@@ -53,7 +54,8 @@ switches off the estimate history (set in `tests/conftest.py`). Email uses the `
 * Coverage mode runs tickers sequentially and produces drafts only. Batch exit code: 0 when every ticker ended ok
   or rejected (exit 2 or 3), 5 when the only failures are network failures, 1 otherwise.
 * Guidance scoring, the track record and the coverage table are read-only views: they never change a model number.
-* A report run fetches Screener and yfinance only. Exchange filings enter through `--fetch-filing`; market inputs
+* A report run fetches Screener and yfinance only, plus decorative brand assets (logo, annual-report cover image),
+  which change no number. Exchange filings enter through `--fetch-filing`; market inputs
   change only through `scripts/refresh_market_inputs.py --write`. Neither happens implicitly.
 * A draft (`*_analyst_inputs.draft.json`, or any analyst inputs carrying `draft` / `_draft`) is never applied.
 * Fail loudly with the documented exit code instead of guessing.

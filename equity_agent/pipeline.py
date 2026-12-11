@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 from .analyst_inputs import AnalystInputs, load_analyst_inputs
+from .annual_cover import get_annual_cover
 from .brand import Palette, get_brand
 from .checks import Flag, company_flags, high_flags, model_flags, run_checks
 from .config import with_defaults
@@ -59,6 +60,7 @@ class RunResult:
     estimate_changes: List[dict] = field(default_factory=list)  # history.changes(previous, this record)
     history_path: Optional[str] = None
     documents: List[dict] = field(default_factory=list)  # primary-source links from the Screener page
+    ar_cover: object = None  # annual_cover.AnnualCover or None: first-page artwork
     segment_history: object = None  # filings.SegmentHistory from the filings supplied for the company, or None
     pledge_filings: List[dict] = field(default_factory=list)  # parsed shareholding-pattern XBRL filings
     filing_notes: List[str] = field(default_factory=list)
@@ -188,6 +190,7 @@ def analyse(symbol: str, cache_dir: str | Path = "cache", offline: bool = False,
         flags.insert(len(model_flags(flags)), gap)
     mc = monte_carlo_mod.for_run(fin, drivers, val, cfg, analyst=analyst)
     palette = get_brand(fin.symbol, fin.logo_url, fin.website, client)
+    ar_cover = get_annual_cover(fin.symbol, list(getattr(raw, "documents", []) or []), client)
     warnings = (list(fin.warnings) + list(rb.warnings) + list(drivers.notes) + list(md.warnings) + list(snap.warnings) + list(val.warnings)
                 + peer_warn + discover_warn
                 + (list(peers.warnings) if peers else []))
@@ -199,7 +202,7 @@ def analyse(symbol: str, cache_dir: str | Path = "cache", offline: bool = False,
                         pledge_filings=None if has_pledge else pledge_filings)
     return RunResult(fin=fin, drivers=drivers, forecast=forecast, valuation=val, palette=palette, market=md, cfg=cfg,
                      peers=peers, technicals=tech, snapshot=snap, flags=flags, analyst=analyst, warnings=warnings,
-                     documents=list(getattr(raw, "documents", []) or []), segment_history=seg_hist,
+                     documents=list(getattr(raw, "documents", []) or []), ar_cover=ar_cover, segment_history=seg_hist,
                      pledge_filings=list(pledge_filings), filing_notes=filing_notes, draft_inputs=draft,
                      monte_carlo=mc, consensus=cons)
 

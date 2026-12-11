@@ -1,0 +1,214 @@
+"""Annual-report cover artwork for the PDF report's first page.
+
+The newest annual report linked on the company's Screener page (``documents.parse_documents``) is downloaded and its
+cover page found among the first ``SCAN_PAGES`` pages (a BSE filing usually starts with the exchange covering letter,
+so the cover is page 2). On a designed annual-report cover the title and the year ("Annual Report 2025-26") are vector
+text drawn over a raster artwork, so the largest page-covering image on that page is the artwork without the words:
+it is taken as it is, cropped to the part on the page. No renderer or OCR is needed (none is a dependency here), and
+no words can leak into the picture because none are part of it.
+
+A page is a cover when it has few words (``MAX_WORDS``) including a title word or a year range, at least one visible
+text-showing operator and an axis-aligned image XObject covering ``MIN_COVERAGE`` of the page with a short edge of
+``MIN_EDGE_PX`` pixels. A scanned filing (visible image, invisible OCR text) is rejected: there the words are in the
+picture. Fallbacks: no annual-report link, a blocked host, offline with nothing cached, no such page, any error ->
+``None`` and the report starts with its usual front page.
+
+Cache: ``<cache_dir>/<SYMBOL>/assets/ar_cover.json`` (url, title, period, page, status 'ok' or 'none', reason, size)
+and ``ar_cover.jpg``; the downloaded ``annual_report.pdf`` is deleted after extraction. A result is reused while the
+newest annual-report URL is unchanged. ``EQUITY_AGENT_AR_COVER=0`` switches the feature off.
+"""
+from __future__ import annotations
+
+import io
+import json
+import os
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from typing import List, Optional
+
+ENV = "EQUITY_AGENT_AR_COVER"  # "0" = off
+SCAN_PAGES = 6
+MAX_WORDS = 40
+MIN_COVERAGE = 0.5
+MIN_EDGE_PX = 500
+MAX_EDGE_PX = 1600
+# title words matched one by one (TCS's cover text extracts as '/A.caltnnual Report'), or a year range
+TITLE_RE = re.compile(r"annual|integrated|report|20\d\d\s*[-\u2013]\s*\d{2,4}", re.I)
+TEXT_OPS = (b"Tj", b"TJ", b"'", b'"')
+PDF_NAME = "annual_report.pdf"
+JSON_NAME = "ar_cover.json"
+JPG_NAME = "ar_cover.jpg"
+
+
+@dataclass
+class AnnualCover:
+    image: bytes  # JPEG
+    width: int
+    height: int
+    period: Optional[str]
+    title: str
+    url: str
+    page: int
+
+
+def latest_annual_report(documents) -> Optional[dict]:
+    """The newest annual report with a working scripted download (by FY number, else the first listed: Screener lists
+    newest first)."""
+    docs = [d for d in documents or [] if d.get("type") == "annual_report" and d.get("scripted_download") == "ok"
+            and d.get("url")]
+    if not docs:
+        return None
+
+    def fy(d):
+        m = re.search(r"(\d{2,4})", str(d.get("period") or ""))
+        return int(m.group(1)) % 100 if m else -1
+
+    best = max(fy(d) for d in docs)
+    return next(d for d in docs if fy(d) == best)
+
+
+def _mult(m, n):
+    """m x n for PDF matrices [a b c d e f] (m applied first)."""
+    a, b, c, d, e, f = m
+    a2, b2, c2, d2, e2, f2 = n
+    return (a * a2 + b * c2, a * b2 + b * d2, c * a2 + d * c2, c * b2 + d * d2, e * a2 + f * c2 + e2,
+            e * b2 + f * d2 + f2)
+
+
+def _scan(page, reader):
+    """(visible text ops, invisible text ops, [(xobject, (x0, y0, x1, y1), flip_x, flip_y)]) of a page."""
+    from pypdf.generic import ContentStream
+    contents = page.get_contents()
+    if contents is None:
+        return 0, 0, []
+    res = page.get("/Resources")
+    res = res.get_object() if res is not None else {}
+    xobjs = res.get("/XObject")
+    xobjs = xobjs.get_object() if xobjs is not None else {}
+    ctm, mode, stack = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0), 0, []
+    visible = invisible = 0
+    placed = []
+    for operands, op in ContentStream(contents, reader).operations:
+        if op == b"q":
+            stack.append((ctm, mode))
+        elif op == b"Q":
+            if stack:
+                ctm, mode = stack.pop()
+        elif op == b"cm" and len(operands) == 6:
+            ctm = _mult(tuple(float(v) for v in operands), ctm)
+        elif op == b"Tr" and operands:
+            mode = int(operands[0])
+        elif op in TEXT_OPS:
+            if mode == 3:
+                invisible += 1
+            else:
+                visible += 1
+        elif op == b"Do" and operands:
+            xo = xobjs.get(operands[0]) if hasattr(xobjs, "get") else None
+            xo = xo.get_object() if xo is not None else None
+            if xo is None or xo.get("/Subtype") != "/Image":
+                continue
+            a, b, c, d, e, f = ctm
+            if b != 0 or c != 0 or a == 0 or d == 0:
+                continue  # rotated or skewed placement
+            placed.append((xo, (min(e, e + a), min(f, f + d), max(e, e + a), max(f, f + d)), a < 0, d < 0))
+    return visible, invisible, placed
+
+
+def extract_cover(pdf_bytes: bytes) -> tuple:
+    """(PIL RGB image of the cover artwork, 1-based page number), or (None, reason) with reason 'no cover page',
+    'no artwork image' or 'title text only invisible'."""
+    from PIL import Image, ImageOps
+    from pypdf import PdfReader
+    reader = PdfReader(io.BytesIO(pdf_bytes))
+    candidates = invisible_only = 0
+    for i, page in enumerate(reader.pages[:SCAN_PAGES]):
+        if int(page.get("/Rotate", 0) or 0) % 360:
+            continue
+        text = page.extract_text() or ""
+        if len(text.split()) > MAX_WORDS or not TITLE_RE.search(text):
+            continue
+        candidates += 1
+        visible, invisible, placed = _scan(page, reader)
+        mb = page.mediabox
+        px0, py0, px1, py1 = float(mb.left), float(mb.bottom), float(mb.right), float(mb.top)
+        area = (px1 - px0) * (py1 - py0)
+        best = None
+        for xo, (x0, y0, x1, y1), fx, fy in placed:
+            cx0, cy0, cx1, cy1 = max(x0, px0), max(y0, py0), min(x1, px1), min(y1, py1)
+            if cx1 <= cx0 or cy1 <= cy0 or area <= 0:
+                continue
+            cover = (cx1 - cx0) * (cy1 - cy0)
+            if cover / area < MIN_COVERAGE or min(int(xo.get("/Width", 0)), int(xo.get("/Height", 0))) < MIN_EDGE_PX:
+                continue
+            if best is None or cover > best[0]:
+                best = (cover, xo, (x0, y0, x1, y1), (cx0, cy0, cx1, cy1), fx, fy)
+        if best is None:
+            continue
+        if not visible:
+            invisible_only += 1  # a scan: the words are in the picture
+            continue
+        _, xo, (x0, y0, x1, y1), (cx0, cy0, cx1, cy1), fx, fy = best
+        img = xo.decode_as_image().convert("RGB")
+        if fx:
+            img = ImageOps.mirror(img)
+        if fy:
+            img = ImageOps.flip(img)
+        w, h = img.size
+        box = (round((cx0 - x0) / (x1 - x0) * w), round((y1 - cy1) / (y1 - y0) * h),
+               round((cx1 - x0) / (x1 - x0) * w), round((y1 - cy0) / (y1 - y0) * h))
+        if box != (0, 0, w, h):
+            img = img.crop(box)
+        if max(img.size) > MAX_EDGE_PX:
+            img.thumbnail((MAX_EDGE_PX, MAX_EDGE_PX), Image.LANCZOS)
+        return img, i + 1
+    if not candidates:
+        return None, "no cover page"
+    return None, "title text only invisible" if invisible_only else "no artwork image"
+
+
+def get_annual_cover(symbol: str, documents: List[dict], client) -> Optional[AnnualCover]:
+    """The cover artwork of the newest annual report (cached per URL), or None. Never raises."""
+    try:  # the cover is decorative and must never fail a run
+        if os.environ.get(ENV, "1") == "0":
+            return None
+        doc = latest_annual_report(documents)
+        if doc is None:
+            return None
+        url, title, period = doc["url"], doc.get("title") or "", doc.get("period")
+        assets = Path(client.cache_dir) / symbol.upper() / "assets"
+        meta_path, jpg_path = assets / JSON_NAME, assets / JPG_NAME
+        if meta_path.exists():
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            if meta.get("url") == url:
+                if meta.get("status") == "none":
+                    return None
+                if meta.get("status") == "ok" and jpg_path.exists():
+                    return AnnualCover(image=jpg_path.read_bytes(), width=int(meta["width"]),
+                                       height=int(meta["height"]), period=meta.get("period"),
+                                       title=meta.get("title") or "", url=url, page=int(meta["page"]))
+        if client.offline:
+            return None
+        data = client.fetch_binary(symbol, PDF_NAME, url)
+        if data is None:
+            return None
+        try:
+            img, info = extract_cover(data)
+        finally:
+            (assets / PDF_NAME).unlink(missing_ok=True)
+        meta = {"url": url, "title": title, "period": period, "page": info if img is not None else None,
+                "status": "ok" if img is not None else "none", "reason": None if img is not None else info,
+                "width": img.size[0] if img is not None else None, "height": img.size[1] if img is not None else None}
+        assets.mkdir(parents=True, exist_ok=True)
+        cover = None
+        if img is not None:
+            buf = io.BytesIO()
+            img.save(buf, "JPEG", quality=88)
+            jpg_path.write_bytes(buf.getvalue())
+            cover = AnnualCover(image=buf.getvalue(), width=img.size[0], height=img.size[1], period=period,
+                                title=title, url=url, page=info)
+        meta_path.write_text(json.dumps(meta, indent=1), encoding="utf-8")
+        return cover
+    except Exception:
+        return None

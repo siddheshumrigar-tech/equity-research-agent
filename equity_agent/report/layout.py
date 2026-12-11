@@ -7,7 +7,7 @@ from xml.sax.saxutils import escape
 from typing import List, Optional
 
 from reportlab.lib import colors
-from reportlab.lib.utils import ImageReader
+from reportlab.lib.utils import ImageReader, simpleSplit
 from reportlab.platypus.doctemplate import ActionFlowable, NullActionFlowable, _ktAllow
 from reportlab.platypus.flowables import PageBreak, UseUpSpace
 from reportlab.platypus import (BaseDocTemplate, Flowable, Frame, KeepTogether, NextPageTemplate, PageTemplate,
@@ -20,10 +20,23 @@ FRONT_BAND_H = 46
 FRONT_BAND_GAP = 12  # space between the bottom of the band and the first line of content
 BODY_TOP = 44
 FOOT_H = 34
+COVER_PANEL_H = 250  # title panel at the top of the annual-report cover page
+COVER_STRIP_H = 38  # credit strip at its foot
+
+
+class _Blank(Flowable):
+    """Occupies the cover page's frame (the page itself is drawn by ``ReportDoc._cover_page``)."""
+
+    def wrap(self, aw, ah):
+        return 1, 1
+
+    def draw(self):
+        pass
 
 
 class ReportDoc(BaseDocTemplate):
-    """A4 document with three page templates: ``front`` (header band), ``body`` (one column), ``two_col``."""
+    """A4 document with page templates ``front`` (header band), ``contents``, ``body`` (one column) and ``two_col``,
+    preceded by ``ar_cover`` (annual-report artwork) when the result carries an ``ar_cover``."""
 
     def __init__(self, path, res, theme, final: bool, **kw):
         super().__init__(str(path), pagesize=(PAGE_W, PAGE_H), leftMargin=MARGIN, rightMargin=MARGIN,
@@ -42,7 +55,11 @@ class ReportDoc(BaseDocTemplate):
                       topPadding=0, bottomPadding=0)
         contents = Frame(MARGIN, FOOT_H, CONTENT_W, h_body, id="contents", leftPadding=0, rightPadding=0,
                          topPadding=0, bottomPadding=0)
-        self.addPageTemplates([
+        self.cover = getattr(res, "ar_cover", None)  # annual_cover.AnnualCover: a first page before the front page
+        cover = ([PageTemplate(id="ar_cover", frames=[Frame(0, 0, PAGE_W, PAGE_H, id="ar_cover", leftPadding=0,
+                                                             rightPadding=0, topPadding=0, bottomPadding=0)],
+                               onPage=self._cover_page)] if self.cover else [])
+        self.addPageTemplates(cover + [
             PageTemplate(id="front", frames=[front], onPage=self._front_page),
             PageTemplate(id="contents", frames=[contents], onPage=self._body_page),
             PageTemplate(id="body", frames=[body], onPage=self._body_page),
@@ -58,6 +75,12 @@ class ReportDoc(BaseDocTemplate):
         start afresh each pass."""
         self.layout, self.sections = {}, []
         super().build(flowables, *args, **kw)
+
+    def cover_story(self) -> list:
+        """The annual-report cover page (drawn by ``_cover_page``), or nothing without a cover."""
+        if not self.cover:
+            return []
+        return [NextPageTemplate("front"), _Blank(), PageBreak()]
 
     def handle_keepWithNext(self, flowables):
         """reportlab skips container flowables when it ties a heading to what follows, so a heading before an
@@ -159,21 +182,7 @@ class ReportDoc(BaseDocTemplate):
         top = PAGE_H - FRONT_BAND_TOP
         cv.setFillColor(c(t.band))
         cv.rect(0, top - FRONT_BAND_H, PAGE_W, FRONT_BAND_H, stroke=0, fill=1)
-        x = MARGIN
-        logo = self.res.palette.logo_png
-        if logo:
-            try:
-                img = ImageReader(io.BytesIO(logo))
-                iw, ih = img.getSize()
-                h = FRONT_BAND_H - 14
-                w = min(70, iw * h / ih)
-                cv.setFillColor(colors.white)
-                cv.roundRect(x, top - FRONT_BAND_H + 7, w + 8, h, 3, stroke=0, fill=1)
-                cv.drawImage(img, x + 4, top - FRONT_BAND_H + 9, width=w, height=h - 4, preserveAspectRatio=True,
-                             mask="auto")
-                x += w + 16
-            except Exception:
-                pass
+        x = self._draw_logo(cv, MARGIN, top - FRONT_BAND_H + 7, FRONT_BAND_H - 14)
         cv.setFillColor(colors.white)
         cv.setFont(FONT_B, 10.5)
         cv.drawString(x, top - 19, "EQUITY RESEARCH  |  INDIA")
@@ -186,6 +195,74 @@ class ReportDoc(BaseDocTemplate):
         cv.drawRightString(PAGE_W - MARGIN, top - 32, date.fromisoformat(v.valuation_date).strftime("%d %B %Y"))
         cv.restoreState()
         self._footer(cv)
+        self._watermark(cv)
+
+    def _draw_logo(self, cv, x: float, y: float, h: float) -> float:
+        """The company logo on a white rounded box (bottom-left ``x``, ``y``; height ``h``); returns the x after it."""
+        logo = self.res.palette.logo_png
+        if logo:
+            try:
+                img = ImageReader(io.BytesIO(logo))
+                iw, ih = img.getSize()
+                w = min(70, iw * h / ih)
+                cv.setFillColor(colors.white)
+                cv.roundRect(x, y, w + 8, h, 3, stroke=0, fill=1)
+                cv.drawImage(img, x + 4, y + 2, width=w, height=h - 4, preserveAspectRatio=True, mask="auto")
+                x += w + 16
+            except Exception:
+                pass
+        return x
+
+    def _cover_page(self, cv, doc):
+        """Annual-report artwork over the whole page, our title panel on top and the image credit at the foot."""
+        t, f, v, cover = self.theme, self.res.fin, self.res.valuation, self.cover
+        cv.saveState()
+        p = cv.beginPath()
+        p.rect(0, 0, PAGE_W, PAGE_H)
+        cv.clipPath(p, stroke=0, fill=0)
+        scale = max(PAGE_W / cover.width, PAGE_H / cover.height)  # cover-fit, centred
+        w, h = cover.width * scale, cover.height * scale
+        cv.drawImage(ImageReader(io.BytesIO(cover.image)), (PAGE_W - w) / 2, (PAGE_H - h) / 2, width=w, height=h)
+        band = c(t.band)
+        cv.setFillColor(colors.Color(band.red, band.green, band.blue, alpha=0.88))
+        cv.rect(0, PAGE_H - COVER_PANEL_H, PAGE_W, COVER_PANEL_H, stroke=0, fill=1)
+        top = PAGE_H - 24
+        x = self._draw_logo(cv, MARGIN, top - 34, 34)
+        cv.setFillColor(colors.white)
+        cv.setFont(FONT_B, 10.5)
+        cv.drawString(x, top - 21, "EQUITY RESEARCH  |  INDIA")
+        size = 28
+        lines = simpleSplit(f.name, FONT_B, size, CONTENT_W)
+        if len(lines) > 2:
+            size = 22
+            lines = simpleSplit(f.name, FONT_B, size, CONTENT_W)
+        y = top - 34 - 14 - size
+        cv.setFont(FONT_B, size)
+        for line in lines[:3]:
+            cv.drawString(MARGIN, y, line)
+            y -= size * 1.12
+        cv.setFont(FONT, 10)
+        cv.drawString(MARGIN, y - 4, f"NSE: {f.symbol}  |  {f.sector}  >  {f.industry}")
+        y -= 32
+        stage = "Initiating coverage" if self.final else "Model draft (narrative pending)"
+        cv.setFont(FONT_B, 13)
+        cv.drawString(MARGIN, y, "Equity Research Report")
+        cv.setFont(FONT, 9)
+        cv.drawString(MARGIN, y - 14, f"{stage}  |  {date.fromisoformat(v.valuation_date):%d %B %Y}")
+        cv.setFont(FONT_B, 11)
+        cv.drawString(MARGIN, y - 34, f"{v.rating}  |  CMP {RS}{f.price:,.0f}  |  12m target {RS}"
+                                      f"{v.target_price:,.0f}")
+        cv.setFillColor(colors.Color(1, 1, 1, alpha=0.85))
+        cv.rect(0, 0, PAGE_W, COVER_STRIP_H, stroke=0, fill=1)
+        period = f" {cover.period}" if cover.period else ""
+        source = "BSE filing" if "bseindia" in (cover.url or "") else "company filing"
+        cv.setFont(FONT, 7)
+        cv.setFillColor(c(INK))
+        cv.drawString(MARGIN, 23, f"Cover image: {f.name} annual report{period} ({source}, page {cover.page})")
+        cv.setFillColor(c(MUTED))
+        cv.drawString(MARGIN, 12, "Model-generated research for education; not investment advice and not a "
+                                  "SEBI-registered research report.")
+        cv.restoreState()
         self._watermark(cv)
 
     def _body_page(self, cv, doc):

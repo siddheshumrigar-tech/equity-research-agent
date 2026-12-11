@@ -36,7 +36,7 @@ def write_lender_report(path, res) -> str:
         final = res.narrative is not None
         doc = ReportDoc(path, res, theme, final=final)
         r = R(res=res, theme=theme, charts=Charts(theme, tmp), ex=Exhibits(theme), tmp=tmp, front_h=doc.front_height)
-        story = [NextPageTemplate("contents")]
+        story = doc.cover_story() + [NextPageTemplate("contents")]
         story += bank_front.front_page(r)
         story += [PageBreak(), NextPageTemplate("body")]
         story += contents_page(r)

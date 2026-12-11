@@ -15,6 +15,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import List, Optional
 
+from ..annual_cover import get_annual_cover
 from ..brand import Palette, get_brand
 from ..checks import Flag, company_flags, high_flags, model_flags
 from ..config import with_defaults
@@ -58,6 +59,7 @@ class LenderResult:
     narrative: object = None
     warnings: List[str] = field(default_factory=list)
     documents: List[dict] = field(default_factory=list)
+    ar_cover: object = None  # annual_cover.AnnualCover or None: first-page artwork
     xlsx_path: Optional[str] = None
     pdf_path: Optional[str] = None
     summary_path: Optional[str] = None
@@ -180,6 +182,7 @@ def analyse_lender(symbol: str, cache_dir: str | Path = "cache", offline: bool =
                          terminal_growth=analyst.terminal_growth if analyst else None,
                          monte_carlo=monte_carlo)
     palette = get_brand(fin.symbol, fin.logo_url, fin.website, client)
+    ar_cover = get_annual_cover(fin.symbol, list(getattr(raw, "documents", []) or []), client)
     scen = {s: (forecast if s == "base" else run_bank_forecast(fin, drivers, s, n_years))
             for s in ("base", "bull", "bear")}
     warnings = (list(lr.warnings) + list(fin.warnings) + list(drivers.notes) + list(md.warnings)
@@ -190,7 +193,8 @@ def analyse_lender(symbol: str, cache_dir: str | Path = "cache", offline: bool =
                         market=md, cfg=cfg, detection=detection, palette=palette, peers=peers, technicals=tech,
                         snapshot=snap, flags=flags, analyst=analyst, build=build, group=group,
                         scenario_forecasts=scen, warnings=warnings,
-                        documents=list(getattr(raw, "documents", []) or []), monte_carlo=mc, consensus=cons)
+                        documents=list(getattr(raw, "documents", []) or []), ar_cover=ar_cover, monte_carlo=mc,
+                        consensus=cons)
 
 
 # --------------------------------------------------------------------------- #
