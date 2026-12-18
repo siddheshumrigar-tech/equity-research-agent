@@ -136,6 +136,89 @@ def test_small_images_are_not_artwork(box, img):
     assert ac.extract_cover(_filing(image_box=box, img=img)) == (None, "no artwork image")
 
 
+TILES = [(200, 60, 60), (60, 180, 60), (60, 60, 200), (200, 200, 60)]  # top-left, top-right, bottom-left, -right
+TOP = (230, 120, 230)  # a small tile painted last over the middle
+
+
+def _collage_filing(parts, bg=None, invisible=False) -> bytes:
+    """A covering letter, then a collage cover: ``parts`` [(image, x, y, w, h, rotate)] drawn in order over an optional
+    vector background rectangle ``bg`` (RGB 0-1) on the lower 70% of the page, and the black vector title."""
+    buf = io.BytesIO()
+    cv = canvas.Canvas(buf, pagesize=A4)
+    _letter(cv)
+    if bg:
+        cv.setFillColorRGB(*bg)
+        cv.rect(0, 0, PW, PH * 0.7, fill=1, stroke=0)
+    for img, x, y, w, h, rot in parts:
+        cv.saveState()
+        cv.translate(x, y)
+        cv.rotate(rot)
+        cv.drawImage(ImageReader(img), 0, 0, width=w, height=h, mask="auto" if img.mode == "RGBA" else None)
+        cv.restoreState()
+    t = cv.beginText(60, 60)
+    t.setFont("Helvetica-Bold", 40)
+    if invisible:
+        t.setTextRenderMode(3)
+    t.setFillColorRGB(0, 0, 0)
+    t.textLine(TITLE)
+    cv.drawText(t)
+    cv.showPage()
+    cv.save()
+    return buf.getvalue()
+
+
+def _tiles(px=(300, 420)):
+    """Four tiles over the top 60% of the page (15% each, no single artwork), then a small one on top."""
+    w, h = PW / 2, PH * 0.3
+    boxes = [(0, PH - h), (w, PH - h), (0, PH - 2 * h), (w, PH - 2 * h)]
+    parts = [(Image.new("RGB", px, col), x, y, w, h, 0) for col, (x, y) in zip(TILES, boxes)]
+    return parts + [(Image.new("RGB", (100, 100), TOP), PW / 2 - 40, PH - h - 40, 80, 80, 0)]
+
+
+def _near(a, b, tol=6):
+    return all(abs(x - y) <= tol for x, y in zip(a, b))
+
+
+@pytest.mark.parametrize("bg,colour", [((0.2, 0.4, 0.6), (51, 102, 153)), (None, (255, 255, 255))])
+def test_collage_cover_composes_the_images_on_the_background_colour(bg, colour):
+    img, page = ac.extract_cover(_collage_filing(_tiles(), bg=bg))
+    assert page == 2 and img.mode == "RGB"
+    assert abs(img.width / img.height - PW / PH) < 0.01 and min(img.size) >= ac.MIN_EDGE_PX
+    w, h = img.size
+    for col, (fx, fy) in zip(TILES, [(0.25, 0.15), (0.75, 0.15), (0.25, 0.45), (0.75, 0.45)]):
+        assert _near(img.getpixel((int(fx * w), int(fy * h))), col)
+    assert _near(img.getpixel((w // 2, int(0.3 * h))), TOP)  # paint order: the last image is on top
+    for xy in ((10, h - 10), (w // 2, int(0.8 * h)), (w - 10, int(0.65 * h))):
+        assert _near(img.getpixel(xy), colour)  # outside the images: the page's background colour
+    assert img.convert("L").getextrema()[0] >= 30  # the black vector title is not in it
+
+
+def test_collage_cover_places_rotated_images():
+    left_red = Image.new("RGB", (1000, 700), (220, 40, 40))
+    left_red.paste((40, 40, 220), (500, 0, 1000, 700))  # right half blue
+    # rotated 90 degrees counter-clockwise over the whole page: the image's left half lands on the lower half
+    img, page = ac.extract_cover(_collage_filing([(left_red, PW, 0, PH, PW, 90)]))
+    assert page == 2
+    assert _near(img.getpixel((img.width // 2, int(img.height * 0.9))), (220, 40, 40))
+    assert _near(img.getpixel((img.width // 2, int(img.height * 0.1))), (40, 40, 220))
+
+
+def test_collage_transparent_parts_show_the_background():
+    cut = Image.new("RGBA", (300, 420), (255, 255, 255, 0))
+    cut.paste((200, 60, 60, 255), (100, 100, 200, 300))
+    parts = [(cut if i == 0 else im, x, y, w, h, r) for i, (im, x, y, w, h, r) in enumerate(_tiles()[:4])]
+    parts.append((Image.new("RGB", (300, 420), (60, 180, 60)), 0, PH * 0.1, PW / 2, PH * 0.3, 0))
+    img, _ = ac.extract_cover(_collage_filing(parts, bg=(0.2, 0.4, 0.6)))
+    assert _near(img.getpixel((5, 5)), (51, 102, 153))  # transparent corner of the first tile
+    assert _near(img.getpixel((int(img.width * 0.25), int(img.height * 0.15))), (200, 60, 60))
+
+
+def test_collage_rejections():
+    assert ac.extract_cover(_collage_filing(_tiles()[:2])) == (None, "no artwork image")  # 30% of the page
+    assert ac.extract_cover(_collage_filing(_tiles(px=(150, 210)))) == (None, "no artwork image")  # too coarse
+    assert ac.extract_cover(_collage_filing(_tiles(), invisible=True)) == (None, "title text only invisible")
+
+
 def test_latest_annual_report_picks_the_newest_downloadable_link():
     docs = [dict(DOC, period="FY25", url="https://a/25.pdf"), dict(DOC, period="FY27", url="https://a/27.pdf",
                                                                     scripted_download="blocked"),
