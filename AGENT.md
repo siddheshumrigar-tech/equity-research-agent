@@ -426,6 +426,32 @@ python generate_equity_report.py --ticker <SYMBOL> --render
 Re-uses the cached data (numbers do not move between draft and final), applies the analyst
 inputs, validates the narrative and writes the final Excel, PDF and summary.
 
+## 4a. Check pass - before you share the report
+
+A render with exit 0 and empty `narrative_lint` can still carry wrong figures, stale facts and citations that do not
+support their claim; lint checks form, not truth. After the first final render, check the two files once before you
+share the result. If your host can start a second agent or session, give it this pass: it has not written the text
+and reads it more critically. Otherwise do it yourself as a separate pass, after a break from writing.
+
+Check against the post-render `<SYMBOL>_summary.json`, `<SYMBOL>_research_pack.json` and the cited sources:
+
+1. **Every number in the narrative.** Each token is used for its own quantity (`{{margin_fy1}}` is not last year's
+   margin). No model number is typed where a token exists (including `{{promoter_holding}}` and the lender tokens).
+   Every typed figure matches its source: value, unit, period, standalone or consolidated basis.
+2. **Analyst inputs.** History values match the cited filing; forecast entries match the guidance or source given.
+3. **Flags.** Every high flag in the final `summary.json` and in the draft `flags_to_answer` has a `flag_responses`
+   entry that gives the cause.
+4. **Citations.** Open the cited source for each claim you have not already confirmed: it supports the claim, its date
+   is right, and a status (a case pending, a deal completed) is still current. Every `[n]` is in `sources` and no
+   `sources` entry cites the tool's own files (`analyst_inputs.json`, `summary.json`).
+5. **Consistency.** The thesis agrees with the forecast (for example a slowing price element and the revenue
+   growth path), the same figure is not given two values without saying why (standalone against consolidated), and
+   an upside or downside risk is not already in the base case.
+
+Correct only the errors you find; do not rewrite the argument. Keep a short list (location, before, after, reason),
+then run `--render` again until exit 0 and pass the list on with the result. In a test on HINDUNILVR, TCS and SBIN
+this pass took about 10 minutes per report and fixed 4 to 12 errors in each.
+
 ## 5. Read the result
 
 Read `output/<SYMBOL>_summary.json`:

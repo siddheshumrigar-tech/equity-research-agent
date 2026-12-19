@@ -32,5 +32,7 @@ the render.
     only on `narrative_rules.risk_shock_drivers`, and in the analyst inputs `bank_build` / `bank_group` instead of
     `driver_overrides`, `revenue_build`, `sotp`, `peers` and `segments` (those are rejected).
 
-After writing, run `python generate_equity_report.py --ticker <SYMBOL> --render` and pass `summary.json` rating,
-target, flags, warnings and `narrative_lint` on to the user.
+After writing, run `python generate_equity_report.py --ticker <SYMBOL> --render`. Then do the check pass in
+`AGENT.md` 4a (numbers, flags, citations, consistency; a second agent if your host has one), correct the errors,
+render again, and pass `summary.json` rating, target, flags, warnings, `narrative_lint` and the list of corrections
+on to the user.
