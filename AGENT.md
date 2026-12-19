@@ -28,6 +28,9 @@ and `<SYMBOL>_research_pack.json`. When results filings were supplied (section 3
 
 ## 3. Step 2 - research and write two files
 
+**By default step 2 runs as a team of agents: four researchers in parallel, one writer and one checker (section
+3e).** This section is the contract every agent in the team follows.
+
 Read `<SYMBOL>_research_pack.json`. It contains the model numbers, the **flags you must
 answer** (`flags_to_answer`), peers, quarterly results, shareholding, technicals, the
 `tokens` you may use in text, and the schemas (`narrative_schema`, `analyst_inputs_schema`).
@@ -417,6 +420,45 @@ to get the distribution of the 12-month target around the base case (2,000 draws
 margin, capex, WACC and terminal growth; fixed seed). It is a stored result shown in the PDF, the workbook
 ("Monte Carlo" sheet, labelled as a snapshot) and `summary.json`; it never changes the target or the rating.
 
+## 3e. Step 2 as a team (default)
+
+Run step 2 as three phases, each with its own agent. In blind tests on HINDUNILVR, TCS and SBIN (December 2026) the
+team's report ranked first in all five comparisons (42-43 of 45 points against 30-36 for one agent, with or without a
+longer research brief). It costs about 3.5 times the credits of one agent and takes about twice as long (about 45
+minutes per report).
+
+**Working folder:** `<output>/research/<SYMBOL>/`, where `<output>` is the step-1 output folder (`output/` by
+default). First copy `<SYMBOL>_research_pack.json` there as `research_pack.draft.json`: `--render` overwrites the pack,
+and the checker needs the draft `flags_to_answer`.
+
+1. **Researchers (four, in parallel).** Each reads the research pack and this file, researches one area and writes
+   notes to `notes/<file>` in the working folder:
+
+   | Notes file | Area |
+   |---|---|
+   | `business-segments.md` | Business and segments, segment revenue and the KPIs for the revenue build (`revenue_build.detected_template`, `required_kpis`); for a lender advances, NIM, cost to income, credit cost, CASA, capital adequacy and subsidiaries with stakes and values for `bank_group`. Management guidance and its track record |
+   | `industry-peers.md` | Industry size, growth and structure, regulation, market share, competitors and peers, evidence for every Porter force and PESTLE factor |
+   | `governance-flags.md` | Management and board, capital allocation, governance and ESG. The cause of every flag in `flags_to_answer` and `all_flags`, from primary sources. Promoter holding and pledge from the shareholding-pattern filing |
+   | `risks-catalysts-news.md` | Risks, each with a proposed shock on a driver from the pack (`drivers`; for a lender `narrative_rules.risk_shock_drivers`) or an estimated impact, and a mitigant. Catalysts with dates, recent news, corporate actions |
+
+   Write notes, not report prose. Each entry gives the fact, its numbers verbatim with unit, period and basis
+   (standalone or consolidated) and a source (type, title, url or document, date). End with open questions.
+   Researchers do not write `narrative.json` or `analyst_inputs.json`, do not run `generate_equity_report.py` (only
+   step 1 fetches Screener and BSE data into the cache; reading an exchange filing as a source is fine) and do not edit
+   each other's notes.
+2. **Writer (after all four researchers).** Reads the four notes files and the pack, researches any gaps itself, and
+   owns the thesis, the rating discussion and every section. Where two notes disagree, it chooses one and says why.
+   It writes both files under the section 3 rules, checks that assumptions taken from outside series (exchange rates,
+   commodity prices, interest rates) are close to their current level, and runs `--render` until exit 0.
+3. **Checker (a fresh agent, after the writer).** Does the check pass in section 4a and the final render.
+
+The agents work through these files only: notes to the writer, the writer's files to the checker.
+
+**Without a team.** A host that cannot start other agents runs the same phases itself, in order: notes by area into
+the same files, then the writing, then the check pass as a separate pass. For a quick screen of many companies (or
+when the user asks for a quick report), one agent may write the report directly, but the check pass (section 4a)
+is never skipped. A coverage batch (section 6) gives drafts only: run the team for each ticker you publish.
+
 ## 4. Step 3 - final render
 
 ```bash
@@ -429,29 +471,52 @@ inputs, validates the narrative and writes the final Excel, PDF and summary.
 ## 4a. Check pass - before you share the report
 
 A render with exit 0 and empty `narrative_lint` can still carry wrong figures, stale facts and citations that do not
-support their claim; lint checks form, not truth. After the first final render, check the two files once before you
-share the result. If your host can start a second agent or session, give it this pass: it has not written the text
-and reads it more critically. Otherwise do it yourself as a separate pass, after a break from writing.
+support their claim; lint checks form, not truth. After the writer's final render, an agent that did not write the
+text checks both files: the checker in the team (section 3e). A host that cannot start another agent does it itself
+as a separate pass.
 
-Check against the post-render `<SYMBOL>_summary.json`, `<SYMBOL>_research_pack.json` and the cited sources:
+**Inputs:** the post-render `<SYMBOL>_summary.json` and `<SYMBOL>_research_pack.json`, `research_pack.draft.json` in
+the working folder (its `flags_to_answer` are the draft's flags; the render overwrites the pack), the notes and the
+cited sources.
 
-1. **Every number in the narrative.** Each token is used for its own quantity (`{{margin_fy1}}` is not last year's
-   margin). No model number is typed where a token exists (including `{{promoter_holding}}` and the lender tokens).
-   Every typed figure matches its source: value, unit, period, standalone or consolidated basis.
-2. **Analyst inputs.** History values match the cited filing; forecast entries match the guidance or source given.
-3. **Flags.** Every high flag in the final `summary.json` and in the draft `flags_to_answer` has a `flag_responses`
-   entry that gives the cause.
-4. **Citations.** Open the cited source for each claim you have not already confirmed: it supports the claim, its date
-   is right, and a status (a case pending, a deal completed) is still current. Every `[n]` is in `sources` and no
-   `sources` entry cites the tool's own files (`analyst_inputs.json`, `summary.json`).
-5. **Consistency.** The thesis agrees with the forecast (for example a slowing price element and the revenue
-   growth path), the same figure is not given two values without saying why (standalone against consolidated), and
-   an upside or downside risk is not already in the base case.
+**What to check, in this order.** If time runs short, finish the earlier items first and list what you did not check.
 
-Correct only the errors you find; do not rewrite the argument. Keep a short list (location, before, after, reason),
-then run `--render` again until exit 0 and pass the list on with the result. In a test on HINDUNILVR, TCS and SBIN
-this pass took about 10 minutes per report and fixed 4 to 12 errors in each.
+1. **Valuation and forecast inputs.** Every `analyst_inputs.json` entry matches its source (history values the cited
+   filing, forecasts the guidance or source given). Assumptions taken from outside series (exchange rates, commodity
+   prices, interest rates) are close to their current level, or the text says why not. A FY27 USD/INR of 95.5
+   against a spot rate of about 92.4 made one test report unpublishable.
+2. **Flags.** Every high flag in the final `summary.json` and in the draft `flags_to_answer` has a `flag_responses`
+   entry that gives the cause. A response to a flag the final render cleared or downgraded may stay if it is still
+   true.
+3. **Tokens.** Each token is used for its own quantity (`{{margin_fy1}}` is not last year's margin). The pack gives
+   token values, not definitions: when a token's meaning is not clear from its name and value, do not use it in a
+   sentence that depends on a guess. Describe the quantity in words without typing the number, or leave it out.
+4. **Typed numbers.** No model number is typed where a token exists (including `{{promoter_holding}}` and the lender
+   tokens). Every typed figure matches its source: value, unit, period and basis.
+5. **Stale facts and citations.** A status (a legal case pending, a deal completed, a term of office) is still
+   current at the report date. Each `[n]` supports its claim and its date is right. Every `[n]` is in `sources`, and
+   no source is one of the tool's own files (`analyst_inputs.json`, `summary.json`). Open primary sources first. A PDF
+   that a text fetch cannot read goes in the list as not checked.
+6. **Consistency.** The thesis agrees with the forecast (for example a slowing price element and the revenue growth
+   path). The same figure is not given two values without saying why (standalone against consolidated). An upside or
+   downside risk is not already in the base case. A risk sized as an analyst estimate matches its stated basis.
 
+**What counts as an error:**
+* a wrong value, unit, period or basis
+* a claim its source does not make, including a company claim presented as an industry fact and a qualifier
+  ("largest", "fastest") the source does not support
+* a stale status
+* a token used for another quantity, or a typed model number
+* an inconsistency from item 6
+
+A figure that is right on a different basis (turnover against revenue, standalone against consolidated) is an error
+only when the text does not name its basis.
+
+**How to correct.** Fix only errors; do not rewrite the argument or change the rating on your own view. A fix may
+change an `analyst_inputs.json` entry (with its source) and may add a source when the cited one is stale. Write
+`check.md` in the working folder: one table row per correction (location as the field path, before, after, reason)
+and one line per item you could not check. Then run `--render` until exit 0 and pass the list on with the result
+(section 5). In the tests this pass took 7-12 minutes and fixed 4-12 errors per report.
 ## 5. Read the result
 
 Read `output/<SYMBOL>_summary.json`:

@@ -9,6 +9,11 @@ Use this when you act as the host agent and write `output/<SYMBOL>_narrative.jso
 `output/<SYMBOL>_analyst_inputs.json`. The full contract is in `AGENT.md`; these are the rules that most often fail
 the render.
 
+By default, run step 2 as a team (`AGENT.md` 3e). Four researchers work in parallel and write notes to
+`output/research/<SYMBOL>/notes/`. One writer then writes both files and renders. A fresh checker then does the check
+pass (`AGENT.md` 4a) and the final render. Copy the research pack to `output/research/<SYMBOL>/research_pack.draft.json`
+before the first render. Every agent in the team follows the rules below.
+
 1. Read `output/<SYMBOL>_research_pack.json` first: `flags_to_answer`, `tokens`, `drivers`, `narrative_schema`,
    `analyst_inputs_schema`, `revenue_build.detected_template` and `required_kpis`.
 2. Research primary sources first: annual report, earnings-call transcripts, investor presentations, exchange
@@ -33,6 +38,6 @@ the render.
     `driver_overrides`, `revenue_build`, `sotp`, `peers` and `segments` (those are rejected).
 
 After writing, run `python generate_equity_report.py --ticker <SYMBOL> --render`. Then do the check pass in
-`AGENT.md` 4a (numbers, flags, citations, consistency; a second agent if your host has one), correct the errors,
-render again, and pass `summary.json` rating, target, flags, warnings, `narrative_lint` and the list of corrections
-on to the user.
+`AGENT.md` 4a. It covers inputs and outside assumptions, flags, tokens, typed numbers, stale facts and citations, and
+consistency. Correct the errors, render again, and pass `summary.json` rating, target, flags, warnings,
+`narrative_lint` and `check.md` on to the user.

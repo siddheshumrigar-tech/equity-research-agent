@@ -106,6 +106,13 @@ flowchart LR
 
 **Step 2: final render.** `--render` reuses the cached data, so the numbers match the draft. It validates the narrative, applies the analyst inputs and writes the final files. Each final render also appends a line to `output/history/<SYMBOL>.jsonl`, which the next report uses for the change in estimates and the target-price history. The host agent then reads `summary.json` and passes the rating, target, flags and warnings on to the user.
 
+**The research runs as a team by default.** Four researchers work in parallel, one each on business and segments,
+industry and peers, governance and flags, and risks and catalysts, and write sourced notes. One writer then writes
+both files from the notes and renders. A fresh checker then checks every number, flag and citation, corrects the
+errors it finds and does the final render. In blind tests on three companies this team's report ranked first every
+time. It took about twice as long as one agent (about 45 minutes per report) and about 3.5 times the cost. A host
+that cannot start other agents runs the same phases itself. See [AGENT.md](AGENT.md) sections 3e and 4a.
+
 ### Guardrails
 
 * **Numbers come from data.** Narrative text uses tokens such as `{{target_price}}`. Unknown tokens and citations are errors, and an uncited number raises a lint warning.
