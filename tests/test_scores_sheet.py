@@ -35,8 +35,8 @@ def test_scores_sheet_matches_python(which, request):
         row = R[split_label(labels[key])[0]]
         for i, w in enumerate(want):
             got = vals.get((SHEET, f"{get_column_letter(2 + i)}{row}"))
-            if w is None:
-                assert got in ("n/a", None), (key, i, got)
+            if w is None:  # a blank cell is None from LibreOffice and "empty" from the formulas engine
+                assert got in ("n/a", None) or str(got) == "empty", (key, i, got)
             elif isinstance(w, str):
                 assert got == w, (key, i, got)
             else:
