@@ -23,7 +23,7 @@ def _load(which, request):
     return res, built, openpyxl.load_workbook(built.xlsx_path)
 
 
-@pytest.mark.parametrize("which", ["tcs", "asian"])
+@pytest.mark.parametrize("which", ["tcs", "asian", "reliance"])  # RELIANCE has Cash-backed Sloan years
 def test_scores_sheet_matches_python(which, request):
     res, _, wb = _load(which, request)
     vals = request.getfixturevalue(f"recalc_{which}")

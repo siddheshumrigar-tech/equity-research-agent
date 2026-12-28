@@ -256,7 +256,7 @@ def technical_view(r: R, num: int) -> list:
         out.append(r.ex.make("Momentum and risk indicators", _risk_table(r, t),
                              f"yfinance daily closes, last {CHART_DAYS} sessions; EMAs seeded with the simple average "
                              "of their first n closes; Bollinger SD = population SD of the last 20 closes; %B = "
-                             "(close - lower) / (upper - lower); volatility = sample SD of daily returns x sqrt(252); "
+                             "(snapshot price - lower) / (upper - lower); volatility = sample SD of daily returns x sqrt(252); "
                              "Sharpe = (mean daily return x 252 - risk-free rate) / volatility, risk-free rate from "
                              "config/market.json; drawdown = close / running high - 1."))
     return out

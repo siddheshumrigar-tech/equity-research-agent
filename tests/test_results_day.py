@@ -1,10 +1,12 @@
 """Step 6: results-day refresh. Two saved states of a fixture (see tests/coverage_helpers.py): the earlier one is
 the fixture without its newest quarter column. Offline; the 'new results' check reads the cached page."""
 import json
+import os
+from datetime import datetime
 
 import pytest
 
-from equity_agent import cli, history, results_day
+from equity_agent import cli, config, history, results_day
 from equity_agent.errors import NetworkError
 
 from conftest import FIXTURES
@@ -40,22 +42,45 @@ def test_cached_latest_quarter_of_the_two_states(tmp_path):
     assert results_day.cached_latest_quarter(FIXTURES, "NOPE") is None
 
 
+VALUATION_DATE = "2026-12-19"  # EXTREME_UPSIDE on the earlier state depends on the valuation date
+
+
 @pytest.fixture(scope="module")
 def refreshed(tmp_path_factory):
     """Draft on the earlier state, a check that finds nothing new, then the refresh on the newer state."""
     tmp = tmp_path_factory.mktemp("results_day")
+    raw = json.loads(config.CONFIG_PATH.read_text(encoding="utf-8"))
+    pinned = tmp / "market.json"
+    pinned.write_text(json.dumps({**raw, "valuation_date": VALUATION_DATE}), encoding="utf-8")
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(config, "CONFIG_PATH", pinned)
+        return _refresh(tmp)
+
+
+def _dated(folder):
+    """The price date is the cached page's file time: set it to the valuation date, whatever the checkout's is."""
+    ts = datetime.fromisoformat(f"{VALUATION_DATE}T12:00:00").timestamp()
+    for path in folder.rglob("*"):
+        if path.is_file():
+            os.utime(path, (ts, ts))
+
+
+def _refresh(tmp):
     out, cache = tmp / "out", tmp / "cache"
     out.mkdir()
-    copy_fixture("TCS", cache, earlier=True)
+    _dated(copy_fixture("TCS", cache, earlier=True))
     (out / "TCS_analyst_inputs.json").write_text(json.dumps(GUIDANCE), encoding="utf-8")
     base = ["--ticker", "TCS", "--offline", "--cache-dir", str(cache), "--output-dir", str(out), "--no-pdf"]
     assert run(*base) == 0
     first = summary(out)
     assert run(*base, "--refresh-if-new-results") == 0  # same quarter: nothing is re-run
     unchanged = summary(out)
-    copy_fixture("TCS", cache)  # Screener now shows the next quarter
+    _dated(copy_fixture("TCS", cache))  # Screener now shows the next quarter
     code = run(*base, "--refresh-if-new-results")
-    return {"out": out, "first": first, "unchanged": unchanged, "code": code, "second": summary(out)}
+    plain = tmp / "plain"  # the newer state without the guidance file, at the same valuation date
+    assert run("--ticker", "TCS", "--offline", "--cache-dir", str(cache), "--output-dir", str(plain), "--no-pdf") == 0
+    return {"out": out, "first": first, "unchanged": unchanged, "code": code, "second": summary(out),
+            "plain": summary(plain)}
 
 
 def test_no_new_quarter_means_no_rerun(refreshed):
@@ -85,7 +110,7 @@ def test_new_quarter_reruns_and_writes_the_what_changed_note(refreshed):
     assert note["flags"]["cleared"]["model"] == ["EXTREME_UPSIDE"] and note["flags"]["new"] == {"model": [], "company": []}
 
 
-def test_guidance_is_scored_once_the_new_quarter_is_loaded(refreshed, res_tcs):
+def test_guidance_is_scored_once_the_new_quarter_is_loaded(refreshed):
     before = {e["id"]: e for e in refreshed["first"]["guidance_scoring"]["entries"]}
     after = {e["id"]: e for e in refreshed["second"]["guidance_scoring"]["entries"]}
     assert before["q2rev"]["status"] == "not_scored" and "not reported yet" in before["q2rev"]["reason"]
@@ -94,7 +119,7 @@ def test_guidance_is_scored_once_the_new_quarter_is_loaded(refreshed, res_tcs):
     note = json.loads((refreshed["out"] / "TCS_what_changed.json").read_text(encoding="utf-8"))
     assert [e["id"] for e in note["guidance_scored"]] == ["q2rev"]
     # guidance never moves the model: the same data without the guidance file gives the same target
-    assert refreshed["second"]["valuation"]["target_price"] == pytest.approx(res_tcs.valuation.target_price, abs=0.01)
+    assert refreshed["second"]["valuation"]["target_price"] == refreshed["plain"]["valuation"]["target_price"]
 
 
 def test_note_is_readable(refreshed):

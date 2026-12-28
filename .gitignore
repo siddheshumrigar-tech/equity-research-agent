@@ -36,3 +36,7 @@ credentials.json
 /build/
 /dist/
 *.egg-info/
+
+# Local agent working files and run log
+/.agents/
+/memory/

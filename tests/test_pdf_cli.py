@@ -46,7 +46,8 @@ def test_front_page_fits_and_matches_summary(built_tata, built_asian):
         assert "Key financials and valuation" not in p2
         data = json.loads(Path(b.summary_path).read_text(encoding="utf-8"))
         assert data["valuation"]["rating"] == v.rating
-        assert f"{data['valuation']['target_price']:,.0f}" in p1
+        # the summary holds 2 dp; formatting that to 0 dp can round differently from page 1 (e.g. 694.501)
+        assert data["valuation"]["target_price"] == pytest.approx(v.target_price, abs=0.006)
 
 
 def test_exhibits_numbered_in_order(built_tata):

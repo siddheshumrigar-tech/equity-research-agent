@@ -622,7 +622,8 @@ Read `output/<SYMBOL>_summary.json`:
   `ohl_*`, `slo_ratio`, `mon_t1`..`mon_t6`, `gra_number`, `grb_ey`), `zones` (zone text per year) and
   `row_labels` (the Scores sheet label of every key). Read it to name the component behind a score flag before
   you answer it. Sloan zones are one-sided: Warning above +10%, Danger above +25%, Cash-backed below -10% (not a
-  warning). Montier C2-C4 count only a rise of at least 1 day
+  warning). Montier C2-C4 count only a rise of at least 1 day. The research pack rounds these values to 4
+  decimals; the summary keeps 6.
 
 **Optional outputs.**
 
