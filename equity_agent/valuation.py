@@ -642,6 +642,8 @@ class Valuation:
     target_grid_sotp: List[List[float]] = field(default_factory=list)
     # legs left out of the blend because their value is not positive: method -> reason (METHOD_NOT_MEANINGFUL flag)
     excluded_methods: Dict[str, str] = field(default_factory=dict)
+    # dividend discount model: a cross-check only, never in the blend, the target or the rating (``dividend_discount``)
+    ddm: Optional[object] = None
 
     @property
     def pe_median(self) -> Optional[float]:
@@ -1086,6 +1088,93 @@ def _reverse_dcf(fin: CompanyFinancials, drivers: Drivers, scenario: str, wacc: 
         else:
             lo, vlo = mid, vm
     return (lo + hi) / 2, table
+
+
+@dataclass
+class DDMResult:
+    """Two-stage dividend discount model on the model's own forecast: a cross-check only (never in the blend, the
+    target or the rating). Explicit: forecast DPS, timed and discounted at Ke like the DCF (FY1 stub share,
+    mid-period from the bridge balance sheet). Terminal: DPS6 = EPS5 x (1 + g) x (1 - g / ROE5), TV = DPS6 / (Ke - g)
+    on the year-5 factor. Value today = (PV of dividends + PV of TV) x (1 + Ke - dividend yield) ^ gap; 12 months =
+    today x (1 + Ke - dividend yield). n/a (``reason`` set) when Ke - g is below the minimum spread, ROE5 <= g or
+    EPS5 <= 0."""
+    years: List[str]
+    eps: List[float]
+    dps: List[Optional[float]]
+    payout: List[Optional[float]]
+    frac: List[float]
+    period: List[float]
+    df: List[float]
+    pv: List[float]
+    ke: float
+    g: float
+    min_spread: float
+    roe_last: Optional[float]
+    payout_terminal: Optional[float]
+    dps_terminal: Optional[float]
+    tv: Optional[float]
+    pv_tv: Optional[float]
+    sum_pv: float
+    value_bs: Optional[float]
+    gap: float
+    dividend_yield: float
+    value: Optional[float]
+    value_12m: Optional[float]
+    price: float
+    target: float
+    vs_price: Optional[float]  # 12-month DDM value / price - 1
+    vs_target: Optional[float]  # 12-month DDM value / 12-month target - 1
+    reason: Optional[str] = None
+
+    def to_dict(self) -> dict:
+        from dataclasses import asdict
+
+        return asdict(self)
+
+
+def dividend_discount(res, cfg: Optional[dict] = None) -> DDMResult:
+    """DDM cross-check for a pipeline result (``fin``, ``forecast``, ``drivers``, ``valuation``); see ``DDMResult``.
+    EPS and DPS are the Ratios series (``ratios.extended``), ROE5 the final forecast year's ROE on average equity
+    (``ratios.annual``)."""
+    from .ratios import annual, extended
+
+    cfg = with_defaults(cfg)
+    v, fc, n = res.valuation, res.forecast, res.fin.n
+    nf = len(fc.years)
+    ext, ann = extended(res), annual(res)
+    eps, dps = list(ext["eps"][n:n + nf]), list(ext["dps"][n:n + nf])
+    frac, period = list(v.year_fraction[:nf]), list(v.periods[:nf])
+    ke, g, spread, dy, gap = v.ke, v.terminal_growth, min_spread(cfg), v.dividend_yield, v.bridge_gap_years
+    df = [1.0 / (1.0 + ke) ** p for p in period]
+    pv = [(d or 0.0) * x * f for d, x, f in zip(dps, frac, df)]
+    payout = [d / e if d is not None and e is not None and e > 0 else None for d, e in zip(dps, eps)]
+    roe5, eps5 = ann["roe"][-1], eps[-1]
+    reason = None
+    if ke - g < spread:
+        reason = (f"cost of equity {ke:.2%} minus terminal growth {g:.2%} is below the minimum spread "
+                  f"{spread:.2%}")
+    elif roe5 is None or roe5 <= g:
+        reason = (f"final forecast-year ROE ({'n/a' if roe5 is None else f'{roe5:.2%}'}) is not above terminal "
+                  f"growth {g:.2%}, so the terminal payout 1 - g / ROE is not meaningful")
+    elif eps5 <= 0:
+        reason = f"final forecast-year EPS is not positive (Rs {eps5:,.2f})"
+    payout_t = 1.0 - g / roe5 if roe5 is not None and roe5 > g else None
+    dps_t = eps5 * (1.0 + g) * payout_t if payout_t is not None and eps5 > 0 else None
+    sum_pv = sum(pv)
+    tv = pv_tv = value_bs = value = value_12m = vs_price = vs_target = None
+    if reason is None:
+        tv = dps_t / (ke - g)
+        pv_tv = tv * df[-1]
+        value_bs = sum_pv + pv_tv
+        value = value_bs * (1.0 + ke - dy) ** gap
+        value_12m = value * (1.0 + ke - dy)
+        vs_price = value_12m / v.price - 1 if v.price else None
+        vs_target = value_12m / v.target_price - 1 if v.target_price else None
+    return DDMResult(years=list(fc.year_labels), eps=eps, dps=dps, payout=payout, frac=frac, period=period, df=df,
+                     pv=pv, ke=ke, g=g, min_spread=spread, roe_last=roe5, payout_terminal=payout_t,
+                     dps_terminal=dps_t, tv=tv, pv_tv=pv_tv, sum_pv=sum_pv, value_bs=value_bs, gap=gap,
+                     dividend_yield=dy, value=value, value_12m=value_12m, price=v.price, target=v.target_price,
+                     vs_price=vs_price, vs_target=vs_target, reason=reason)
 
 
 def _main(argv):

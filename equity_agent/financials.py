@@ -505,6 +505,24 @@ def build_financials(raw: RawCompany) -> CompanyFinancials:
     # Screener's "Financial liabilities" financing line = lease principal repaid (Ind AS 116); interest is separate
     lease_rep = _sched_series(cff_items, "Financial liabilities", labels) if cff_items else None
     L["lease_repaid"] = [abs(v) for v in lease_rep] if lease_rep is not None else [0.0] * len(labels)
+    # gross repayment (incl. rolled-over short-term debt; DSCR) and equity raised (Piotroski); absent -> 0
+    rep = _sched_series(cff_items, "Repayment of borrowings", labels) if cff_items else None
+    L["repayment_of_borrowings"] = [abs(v) for v in rep] if rep is not None else [0.0] * len(labels)
+    pro = _sched_series(cff_items, "Proceeds from shares", labels) if cff_items else None
+    L["proceeds_from_shares"] = list(pro) if pro is not None else [0.0] * len(labels)
+    # capital allocation (equity_agent/capital_allocation.py): treasury investments, acquisitions (outflow
+    # positive), gross new borrowing and interest paid; absent -> 0
+    for key, name in (("investments_purchased", "Investments purchased"), ("investments_sold", "Investments sold")):
+        s = _sched_series(cfi_items, name, labels) if cfi_items else None
+        L[key] = [abs(v) for v in s] if s is not None else [0.0] * len(labels)
+    acq = [_sched_series(cfi_items, name, labels) if cfi_items else None
+           for name in ("Acquisition of companies", "Invest in subsidiaries", "Investment in group cos")]
+    acq = [a for a in acq if a is not None]
+    L["acquisitions"] = [-sum(vals) or 0.0 for vals in zip(*acq)] if acq else [0.0] * len(labels)
+    for key, name in (("proceeds_from_borrowings", "Proceeds from borrowings"),
+                      ("interest_paid_fin", "Interest paid fin")):
+        s = _sched_series(cff_items, name, labels) if cff_items else None
+        L[key] = [abs(v) for v in s] if s is not None else [0.0] * len(labels)
     if lease_rep is None and any(L["lease_liabilities"]):
         warnings.append("Lease principal repaid ('Financial liabilities' in financing cash flow) not reported; lease "
                         "liabilities grow with revenue in the forecast.")

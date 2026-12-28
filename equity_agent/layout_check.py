@@ -58,8 +58,10 @@ TOP_RATIOS = {"required": ("Current Price", "Market Cap"),
 SCHEDULE_ITEMS = {
     "required": {("balance-sheet", "Other Liabilities"): ("Trade Payables",),
                  ("balance-sheet", "Other Assets"): ("Trade receivables", "Cash Equivalents")},
-    "optional": {("cash-flow", "Cash from Investing Activity"): ("Fixed assets purchased",),
-                 ("cash-flow", "Cash from Financing Activity"): ("Dividends paid",)},
+    "optional": {("cash-flow", "Cash from Investing Activity"): ("Fixed assets purchased", "Investments purchased",
+                                                                 "Investments sold"),
+                 ("cash-flow", "Cash from Financing Activity"): ("Dividends paid", "Repayment of borrowings",
+                                                                 "Proceeds from borrowings", "Interest paid fin")},
 }
 
 # Lender (bank / NBFC) Screener layout (equity_agent/bank/financials.py).

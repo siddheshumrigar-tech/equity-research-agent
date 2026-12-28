@@ -10,13 +10,17 @@ Writes to ./output:
     {SYMBOL}_research_pack.json        numbers, flags and schemas for the host agent's narrative
     {SYMBOL}_analyst_inputs.draft.json only when results filings were supplied (--fetch-filing): segment history
                                        pre-filled with sources, forecasts empty; never read by the engine
+    {SYMBOL}_earnings_preview.json/.pdf  with --earnings-preview (next quarter: model vs consensus)
+    {SYMBOL}_earnings_recap.json/.pdf    with --earnings-recap (latest quarter vs the earlier estimate)
+    {SYMBOL}_Pitch_Deck.pptx           with --pptx (16:9 pitch deck from the same numbers as the PDF)
 
 Coverage mode (a list instead of one ticker; drafts only, see equity_agent/batch.py):
 
     equity-agent --tickers TCS,TATATECH,ASIANPAINT
     equity-agent --watchlist watchlist.txt          (one symbol per line, '#' comments)
 
-writes the per-ticker files above plus coverage.json, coverage.xlsx and coverage.pdf. The batch exits 0 when
+writes the per-ticker files above plus coverage.json, coverage.xlsx and coverage.pdf (with --sector-report also
+sector_report.json and sector_report.pdf, equity_agent/sector_report.py). The batch exits 0 when
 every ticker ended ok or was cleanly rejected (exit 2 or 3), 5 when the only failures are network failures,
 1 otherwise.
 
@@ -134,6 +138,21 @@ def build_parser() -> argparse.ArgumentParser:
                     help="Results-day refresh: re-run (with fresh data) only when Screener shows a newer quarter "
                          "than the last result for the ticker, and write <SYMBOL>_what_changed.json / .md. "
                          "Works with --ticker and in coverage mode")
+    notes = ap.add_mutually_exclusive_group()
+    notes.add_argument("--earnings-preview", action="store_true",
+                       help="Also write <SYMBOL>_earnings_preview.json / .pdf: the next quarter's model estimate "
+                            "(last year's seasonality) next to the year-ago quarter and the sourced quarterly "
+                            "consensus (analyst inputs consensus.quarters). --ticker only; non-financial companies")
+    notes.add_argument("--earnings-recap", action="store_true",
+                       help="Also write <SYMBOL>_earnings_recap.json / .pdf: the latest quarter against the model's "
+                            "earlier estimate and the quarterly consensus (beat / in line / miss) and what changed. "
+                            "--ticker only; with --refresh-if-new-results it is written only when a re-run happened")
+    ap.add_argument("--pptx", action="store_true",
+                    help="Also write <SYMBOL>_Pitch_Deck.pptx, a 16:9 pitch deck from the same numbers as the PDF "
+                         "(coverage mode: one per ticker). Non-financial companies only")
+    ap.add_argument("--sector-report", action="store_true",
+                    help="Coverage mode only: also write sector_report.json / sector_report.pdf, a sector view of "
+                         "the list (per-company ratios and health scores, sums and medians)")
     ap.add_argument("--fresh-hours", type=float, default=24.0, metavar="H",
                     help="Coverage mode: a re-run skips tickers with a result younger than this (default 24)")
     return ap
@@ -168,6 +187,9 @@ def main(argv=None) -> int:
     if args.monte_carlo:
         os.environ["EQUITY_AGENT_MONTE_CARLO"] = "1"
     if args.ticker is None:
+        for flag, value in (("--earnings-preview", args.earnings_preview), ("--earnings-recap", args.earnings_recap)):
+            if value:
+                ap.error(f"{flag} works with --ticker only: an earnings note is written for one company.")
         for flag, value in (("--render", args.render), ("--narrative", args.narrative), ("--email", args.email),
                             ("--analyst-inputs", args.analyst_inputs), ("--fetch-filing", args.fetch_filing)):
             if value:
@@ -178,8 +200,14 @@ def main(argv=None) -> int:
             if err is not None:
                 return err
         return _run_coverage(ap, args)
+    if args.sector_report:
+        ap.error("--sector-report works in coverage mode only (--tickers / --watchlist): a sector report covers a "
+                 "list of companies.")
     if args.refresh_if_new_results and args.render:
         ap.error("--refresh-if-new-results re-runs a draft with fresh data; it cannot be combined with --render.")
+    if args.refresh_if_new_results and args.earnings_preview:
+        ap.error("--earnings-preview is written before results; it cannot be combined with --refresh-if-new-results "
+                 "(use --earnings-recap after new results).")
     if args.refresh_market:
         err = _refresh_market(args)
         if err is not None:
@@ -203,6 +231,12 @@ def _run_single(args) -> int:
     out.mkdir(parents=True, exist_ok=True)
     symbol = _symbol(args.ticker)
     ai_path = Path(args.analyst_inputs) if args.analyst_inputs else out / f"{symbol}_analyst_inputs.json"
+    recap_old = recap_preview = None
+    if getattr(args, "earnings_recap", False):  # what was known before this run replaces it
+        from . import earnings_note, results_day
+
+        recap_old = results_day.known_state(out, symbol)
+        recap_preview = earnings_note.load_preview(out, symbol)
     try:
         if args.fetch_filing:
             from .errors import NetworkError
@@ -231,7 +265,11 @@ def _run_single(args) -> int:
 
             nar_path = Path(args.narrative) if args.narrative else out / f"{symbol}_narrative.json"
             res.narrative = load_narrative(nar_path, res, [f.code for f in high_flags(res.flags)])
-        write_outputs(res, out, make_pdf=not args.no_pdf)
+        make_pptx = bool(getattr(args, "pptx", False))
+        write_outputs(res, out, make_pdf=not args.no_pdf, make_pptx=make_pptx)
+        if make_pptx and getattr(res, "is_lender", False):
+            print(f"note: the pitch deck (--pptx) is for non-financial companies only; none written for {symbol}.",
+                  file=sys.stderr)
     except EquityAgentError as exc:
         _write_error(out, symbol, exc.__class__.__name__, str(exc), exc.exit_code)
         print(f"ERROR ({exc.__class__.__name__}): {exc}", file=sys.stderr)
@@ -250,9 +288,53 @@ def _run_single(args) -> int:
         except Exception as exc:
             summary["email"] = f"failed: {exc}"
         Path(res.summary_path).write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
+    note_files = _earnings_note(args, out, symbol, res, recap_old, recap_preview)
     _log_run(res, out)
     print(_digest(res))
+    if note_files:
+        print(f"Earnings {note_files['kind']}: {note_files['json']}"
+              + (f" and {note_files['pdf']}" if note_files.get("pdf") else ""))
     return 0
+
+
+def _earnings_note(args, out: Path, symbol: str, res, old, preview) -> "dict | None":
+    """--earnings-preview / --earnings-recap: write the note after the outputs. Never changes the exit code."""
+    kind = ("preview" if getattr(args, "earnings_preview", False)
+            else "recap" if getattr(args, "earnings_recap", False) else None)
+    if kind is None:
+        return None
+    if getattr(res, "is_lender", False):
+        print(f"note: earnings {kind} notes are for non-financial companies only; none written for {symbol}.",
+              file=sys.stderr)
+        return None
+    from . import earnings_note
+
+    try:
+        if kind == "preview":
+            note = earnings_note.build_preview(res)
+        else:
+            try:
+                new = json.loads(Path(res.summary_path).read_text(encoding="utf-8"))
+            except (OSError, ValueError, TypeError):
+                new = summary_dict(res)
+            from .history import latest_quarter
+
+            label = latest_quarter(res.fin)  # the recap quarter's own preview survives a later preview run
+            preview = (earnings_note.load_preview(out, symbol, label) if label else None) or preview
+            note = earnings_note.build_recap(res, old, preview, new)
+        return dict(earnings_note.write_note(out, symbol, note, res, make_pdf=not args.no_pdf), kind=kind)
+    except Exception as exc:  # the run's outputs stand; the note is an extra view of them
+        traceback.print_exc()
+        error = f"{exc.__class__.__name__}: {exc}"
+        print(f"note: earnings {kind} note not written ({error})", file=sys.stderr)
+        try:  # exit code stays 0; the summary records the missing note for scripted callers
+            spath = Path(res.summary_path)
+            summ = json.loads(spath.read_text(encoding="utf-8"))
+            summ["earnings_note_error"] = {"kind": kind, "error": error}
+            spath.write_text(json.dumps(summ, indent=2, ensure_ascii=False), encoding="utf-8")
+        except (OSError, ValueError, TypeError):
+            pass
+        return None
 
 
 # --------------------------------------------------------------------------- #
@@ -367,6 +449,20 @@ def _run_coverage(ap, args) -> int:
         cov["table_error"] = f"{exc.__class__.__name__}: {exc}"
         batch.save_coverage(out, cov)
         code = code or 1
+    if getattr(args, "sector_report", False):
+        try:
+            from .sector_report import write_sector_report
+
+            files = write_sector_report(out, cov, make_pdf=not args.no_pdf)
+            cov["files"] = dict(cov.get("files") or {}, **files)
+            if "sector_report_pdf" not in files:
+                cov["files"].pop("sector_report_pdf", None)
+            cov.pop("sector_report_error", None)
+        except Exception as exc:  # the batch result stands; the sector report is a view of it
+            traceback.print_exc()
+            cov["sector_report_error"] = f"{exc.__class__.__name__}: {exc}"
+            code = code or 1
+        batch.save_coverage(out, cov)
     print(_coverage_digest(cov, out))
     return code
 
@@ -385,9 +481,12 @@ def _coverage_digest(cov: dict, out: Path) -> str:
         if e["status"] != "ok":
             lines.append(f"  {e['status'].upper():<8} {e['symbol']:<12} exit {e['exit_code']} ({e.get('error_type')}): "
                          f"{str(e.get('message') or '')[:160]}")
-    for key, label in (("coverage", "JSON: "), ("coverage_xlsx", "Excel:"), ("coverage_pdf", "PDF:  ")):
+    for key, label in (("coverage", "JSON: "), ("coverage_xlsx", "Excel:"), ("coverage_pdf", "PDF:  "),
+                       ("sector_report_json", "Sector report JSON:"), ("sector_report_pdf", "Sector report PDF: ")):
         if cov.get("files", {}).get(key):
             lines.append(f"{label} {out / cov['files'][key]}")
+    if cov.get("sector_report_error"):
+        lines.append(f"Sector report not written: {cov['sector_report_error']}")
     lines.append(f"Exit code {cov['exit_code']} ({cov['exit_code_rule']})")
     return "\n".join(lines)
 
@@ -412,6 +511,7 @@ def _digest(res) -> str:
         f"Report stage: {'final' if res.is_final else 'DRAFT (write the narrative, then run --render)'}",
         f"Excel: {res.xlsx_path}",
         f"PDF:   {res.pdf_path or 'not generated'}",
+    ] + ([f"PPTX:  {res.pptx_path}"] if getattr(res, "pptx_path", None) else []) + [
         f"JSON:  {res.summary_path}",
         f"Pack:  {res.pack_path}",
     ]

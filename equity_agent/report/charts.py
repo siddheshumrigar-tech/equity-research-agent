@@ -158,17 +158,26 @@ class Charts:
         return self._save(fig, name)
 
     def technical(self, name, dates, close, sma50, sma200, rsi, supports, resistances, w, h,
-                  label="Close") -> Optional[str]:
-        """Price with 50/200-day averages and support / resistance lines, RSI(14) in a panel below."""
+                  label="Close", bb_upper=None, bb_lower=None, macd=None, macd_signal=None) -> Optional[str]:
+        """Price with 50/200-day averages and support / resistance lines, RSI(14) in a panel below; with
+        ``macd`` / ``macd_signal`` a third MACD panel, with ``bb_upper`` / ``bb_lower`` a Bollinger band."""
         if len(close) < 20:
             return None
         from datetime import datetime
 
-        fig, (ax, ax2) = plt.subplots(2, 1, figsize=(w / 72, h / 72), sharex=True,
-                                      gridspec_kw={"height_ratios": [3, 1], "hspace": 0.08})
         nan = float("nan")
         x = list(range(len(close)))
         clean = lambda vals: [nan if v is None else v for v in vals]
+        if macd is not None:
+            fig, (ax, ax2, ax3) = plt.subplots(3, 1, figsize=(w / 72, h / 72), sharex=True,
+                                               gridspec_kw={"height_ratios": [3, 1, 1], "hspace": 0.08})
+        else:
+            fig, (ax, ax2) = plt.subplots(2, 1, figsize=(w / 72, h / 72), sharex=True,
+                                          gridspec_kw={"height_ratios": [3, 1], "hspace": 0.08})
+            ax3 = None
+        if bb_upper is not None and bb_lower is not None:
+            ax.fill_between(x, clean(bb_lower), clean(bb_upper), color=self.P, alpha=0.12, lw=0,
+                            label="Bollinger (20, 2)")
         ax.plot(x, close, color=self.P, lw=1.2, label=label)
         ax.plot(x, clean(sma50), color=INK, lw=0.9, label="50-day average")
         ax.plot(x, clean(sma200), color=self.G, lw=0.9, ls="--", label="200-day average")
@@ -187,7 +196,8 @@ class Charts:
             ax.annotate(text, xy=(len(x) - 1, lvl), xytext=(len(x) + len(x) * 0.012, y), textcoords="data",
                         color=col, fontsize=5.8, va="center", ha="left", annotation_clip=False)
         self._ax(ax)
-        ax.legend(loc="lower left", bbox_to_anchor=(0, 1.0), ncol=3, handlelength=1.6, borderaxespad=0.2)
+        ax.legend(loc="lower left", bbox_to_anchor=(0, 1.0), ncol=4 if bb_upper is not None else 3, handlelength=1.6,
+                  borderaxespad=0.2)
         ax2.plot(x, clean(rsi), color=INK, lw=0.8)
         ax2.axhline(70, color="#B91C1C", ls="--", lw=0.6)
         ax2.axhline(30, color="#15803D", ls="--", lw=0.6)
@@ -195,6 +205,19 @@ class Charts:
         ax2.set_yticks([30, 50, 70])
         ax2.set_ylabel("RSI(14)")
         self._ax(ax2)
+        bottom = ax2
+        if ax3 is not None:
+            m, s = clean(macd), clean(macd_signal or [None] * len(macd))
+            hist = [a - b for a, b in zip(m, s)]
+            ax3.bar(x, [0.0 if v != v else v for v in hist], width=0.8, lw=0,
+                    color=["#15803D" if v == v and v >= 0 else "#B91C1C" for v in hist], alpha=0.45)
+            ax3.plot(x, m, color=INK, lw=0.8, label="MACD")
+            ax3.plot(x, s, color=self.P, lw=0.8, ls="--", label="Signal")
+            ax3.axhline(0, color=MUTED, lw=0.5)
+            ax3.set_ylabel("MACD")
+            self._ax(ax3)
+            ax3.legend(loc="upper left", ncol=2, fontsize=5.5, frameon=False, handlelength=1.2, borderaxespad=0.1)
+            bottom = ax3
         # a tick at the first session of every other month
         ticks, labs, prev = [], [], None
         for i, d in enumerate(dates):
@@ -206,9 +229,9 @@ class Charts:
                 ticks.append(i)
                 labs.append(dt.strftime("%b %y"))
             prev = dt.month
-        ax2.set_xticks(ticks)
-        ax2.set_xticklabels(labs)
-        ax2.set_xlim(0, len(x) - 1)
+        bottom.set_xticks(ticks)
+        bottom.set_xticklabels(labs)
+        bottom.set_xlim(0, len(x) - 1)
         p = self.dir / f"{name}.png"
         fig.subplots_adjust(left=0.07, right=0.91, top=0.93, bottom=0.07)
         fig.savefig(p, dpi=DPI)
@@ -268,7 +291,8 @@ class Charts:
         ax.legend(loc="lower left", bbox_to_anchor=(0, 1.0), ncol=legend_cols, handlelength=1.2, borderaxespad=0.2)
         return self._save(fig, name)
 
-    def bars(self, name, labels, values, w, h, n_actual: Optional[int] = None, pct=False, colours=None) -> str:
+    def bars(self, name, labels, values, w, h, n_actual: Optional[int] = None, pct=False, colours=None,
+             rotation: Optional[int] = None) -> str:
         fig, ax = self._fig(w, h)
         if colours is None:
             na = len(labels) if n_actual is None else n_actual
@@ -280,7 +304,7 @@ class Charts:
         else:
             rs_axis(ax, values)
         self._ax(ax)
-        ax.tick_params(axis="x", rotation=90 if len(labels) > 10 else 0)
+        ax.tick_params(axis="x", rotation=rotation if rotation is not None else 90 if len(labels) > 10 else 0)
         return self._save(fig, name)
 
     def grouped_bars(self, name, labels, series: Sequence[tuple], w, h, n_actual: Optional[int] = None) -> str:

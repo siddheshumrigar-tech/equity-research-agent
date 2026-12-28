@@ -10,7 +10,11 @@ Two families (``Flag.category``):
 * ``company``: the flag questions the company's earnings quality or governance (cash conversion, receivable
   days, promoter stake, other income, promoter pledge). Rules and thresholds: ``company_checks`` and
   ``config/market.json`` -> ``checks.company``. These are for non-financial companies. A rule that cannot be
-  measured on the reported data raises nothing (never a guess).
+  measured on the reported data raises nothing (never a guess). The composite financial-health scores of
+  ``scores.py`` add six company flags (``score_flags``: Altman distress, Beneish manipulation, Ohlson distress,
+  high accruals, Montier C-Score, weak Piotroski F-Score) on the published zone cut-offs in config ``scores``:
+  medium on the latest year, high when persistent (``checks.company.score_flag_years``) or severe; industrial
+  pipeline only (``run_checks(..., scores=...)``).
 """
 from __future__ import annotations
 
@@ -51,6 +55,13 @@ FLAG_TITLES = {
     "PROMOTER_STAKE_FALLING": "Promoter stake falling",
     "OTHER_INCOME_DEPENDENCE": "Profit depends on other income",
     "PROMOTER_PLEDGE": "Promoter shares pledged",
+    # company family: composite financial-health scores (scores.py)
+    "ALTMAN_DISTRESS": "Altman Z-Score in the distress zone",
+    "BENEISH_MANIPULATION": "Beneish M-Score above the manipulation cut-off",
+    "OHLSON_DISTRESS": "Ohlson O-Score: high bankruptcy probability",
+    "ACCRUALS_HIGH": "High accruals (Sloan ratio)",
+    "MONTIER_CSCORE_HIGH": "Montier C-Score warns of earnings manipulation",
+    "PIOTROSKI_WEAK": "Weak Piotroski F-Score",
     # lenders (bank/checks.py)
     "RI_MULTIPLES_DIVERGENCE": "Residual income and multiples disagree",
     "SCENARIO_ORDER": "Scenario values out of order",
@@ -67,7 +78,9 @@ FLAG_TITLES = {
 MODEL, COMPANY = "model", "company"
 CATEGORY_TITLES = {MODEL: "Model credibility flags", COMPANY: "Company quality and governance flags"}
 COMPANY_CODES = ("CASH_CONVERSION_WEAK", "RECEIVABLES_STRETCHING", "PROMOTER_STAKE_FALLING",
-                 "OTHER_INCOME_DEPENDENCE", "PROMOTER_PLEDGE", "ROE_BELOW_COE_PREMIUM", "GROSS_NPA_RISING")
+                 "OTHER_INCOME_DEPENDENCE", "PROMOTER_PLEDGE", "ROE_BELOW_COE_PREMIUM", "GROSS_NPA_RISING",
+                 "ALTMAN_DISTRESS", "BENEISH_MANIPULATION", "OHLSON_DISTRESS", "ACCRUALS_HIGH",
+                 "MONTIER_CSCORE_HIGH", "PIOTROSKI_WEAK")
 
 
 def flag_title(code: str) -> str:
@@ -129,8 +142,9 @@ def relative_value(val) -> Optional[float]:
 
 
 def run_checks(fin, drivers, val, md, cfg: Optional[dict] = None, valuation_date: Optional[date] = None,
-               peers=None, snapshot=None, analyst=None) -> List[Flag]:
-    """Model flags, then the company flags (``company_checks``). ``analyst`` supplies the sourced promoter pledge."""
+               peers=None, snapshot=None, analyst=None, scores=None) -> List[Flag]:
+    """Model flags, then the company flags (``company_checks``, then ``score_flags`` when ``scores``, a
+    ``scores.HealthScores``, is given). ``analyst`` supplies the sourced promoter pledge."""
     cfg = with_defaults(cfg)
     c = cfg["checks"]
     flags: List[Flag] = []
@@ -236,7 +250,8 @@ def run_checks(fin, drivers, val, md, cfg: Optional[dict] = None, valuation_date
     note = damodaran_note(cfg, today=vdate)
     if note:
         flags.append(Flag("DAMODARAN_STALE", LOW, note, None))
-    return flags + company_checks(fin, cfg, analyst=analyst)
+    return (flags + company_checks(fin, cfg, analyst=analyst)
+            + (score_flags(scores, cfg) if scores is not None else []))
 
 
 # --------------------------------------------------------------------------- #
@@ -417,6 +432,74 @@ def company_checks(fin, cfg: Optional[dict] = None, analyst=None) -> List[Flag]:
     q = with_defaults(cfg)["checks"]["company"]
     out = [_cash_conversion(fin, q), _receivables(fin, q), _promoter_stake(fin, q), _other_income(fin, q),
            _pledge(analyst, q)]
+    return [f for f in out if f is not None]
+
+
+# --------------------------------------------------------------------------- #
+# Company family: composite financial-health scores (scores.py)
+# --------------------------------------------------------------------------- #
+def _score_flag(code: str, scores, key: str, hit, window: int, fmt, what: str, cut: str, check: str,
+                severe=None, high: bool = True) -> Optional[Flag]:
+    """Medium when the latest year meets ``hit``; high when it meets it in each of the last ``window`` years, or
+    the latest year meets ``severe``. A latest year that is n/a raises nothing."""
+    vals = list(scores.series.get(key) or [])
+    if not vals or vals[-1] is None or not hit(vals[-1]):
+        return None
+    last = vals[-window:]
+    persistent = len(last) == window and all(v is not None and hit(v) for v in last)
+    sev = HIGH if high and (persistent or (severe is not None and severe(vals[-1]))) else MEDIUM
+    labs = [lab.rstrip("A") for lab in scores.labels[-len(last):]]
+    by_year = ", ".join(f"{'n/a' if v is None else fmt(v)} in {lab}" for v, lab in zip(last, labs))
+    return Flag(code, sev, f"{what}: {by_year} ({cut}). {check}.", vals[-1], COMPANY)
+
+
+def score_flags(scores, cfg: Optional[dict] = None) -> List[Flag]:
+    """Flags on the composite scores (category ``company``), cut-offs from config ``scores``; the persistence window
+    is ``checks.company.score_flag_years``. Medium on the latest year, high when persistent (or, for the Sloan
+    ratio, above the danger cut-off); Piotroski is never high. Graham number and Magic Formula raise nothing."""
+    cfg = with_defaults(cfg)
+    sc = cfg["scores"]
+    w = int(cfg["checks"]["company"]["score_flag_years"])
+    alt = sc["altman"]
+    dist = alt["z_distress"] if scores.variant == "z" else alt["z2_distress"]
+    ben, oh, slo, mon, pio = sc["beneish"], sc["ohlson"], sc["sloan"], sc["montier"], sc["piotroski"]
+    yrs = plural(w, "year")
+    floor = float(mon["min_rise_days"])  # Montier C2-C4 materiality (scores.py)
+    out = [
+        _score_flag("ALTMAN_DISTRESS", scores, "alt_z", lambda x: x < dist, w, lambda x: f"{x:.2f}",
+                    scores.variant_label,
+                    f"distress zone below {dist:.2f}; high when in it in each of the last {yrs}; this version "
+                    f"because {scores.variant_reason}",
+                    "Check leverage, losses and the working-capital position, and whether the borrowings falling "
+                    "due can be refinanced"),
+        _score_flag("BENEISH_MANIPULATION", scores, "ben_m", lambda x: x > ben["manipulator_above"], w,
+                    lambda x: f"{x:.2f}", "Beneish M-Score",
+                    f"likely manipulator above {ben['manipulator_above']:.2f}; high when above it in each of the "
+                    f"last {yrs}",
+                    "Check which index drives the score (receivables, margins, asset quality, accruals) and whether "
+                    "revenue recognition, capitalised costs or an acquisition explain it"),
+        _score_flag("OHLSON_DISTRESS", scores, "ohl_p", lambda x: x >= oh["high_p"], w, lambda x: _pct(x, 1),
+                    "Ohlson O-Score probability of bankruptcy",
+                    f"high at {_pct(oh['high_p'])} or more; high flag when there in each of the last {yrs}",
+                    "Check leverage, liquidity (current liabilities against current assets) and recent losses"),
+        _score_flag("ACCRUALS_HIGH", scores, "slo_ratio", lambda x: x > slo["safe_abs"], w,
+                    lambda x: _pct(x, 1), "Sloan accruals ratio",
+                    f"limit +{_pct(slo['safe_abs'])} of average total assets; high above +{_pct(slo['danger_abs'])} "
+                    f"or above +{_pct(slo['safe_abs'])} in each of the last {yrs}",
+                    "Profit is running ahead of cash: check receivables, inventory and other assets building up",
+                    severe=lambda x: x > slo["danger_abs"]),
+        _score_flag("MONTIER_CSCORE_HIGH", scores, "mon_c", lambda x: x >= mon["high_min"], w,
+                    lambda x: f"{x:.0f}/6", "Montier C-Score",
+                    f"high at {mon['high_min']}/6 or more; high flag when there in each of the last {yrs}; "
+                    f"receivable days, inventory days and other assets count only a rise of at least "
+                    f"{floor:g} day{'' if floor == 1 else 's'}",
+                    "Check the warning signs triggered: profit against cash, receivable and inventory days, other "
+                    "assets, the depreciation rate and asset growth"),
+        _score_flag("PIOTROSKI_WEAK", scores, "pio_f", lambda x: x <= pio["weak_max"], w, lambda x: f"{x:.0f}/9",
+                    "Piotroski F-Score", f"weak at {pio['weak_max']}/9 or less; a ranking signal, never high",
+                    "Check which of the nine tests fail: profitability, cash flow, leverage, liquidity, dilution, "
+                    "margins or asset turnover", high=False),
+    ]
     return [f for f in out if f is not None]
 
 

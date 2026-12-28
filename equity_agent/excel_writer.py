@@ -9,8 +9,9 @@ from .excel.workbook import build_workbook, write_model  # noqa: F401  (the entr
 
 from .excel.base import (  # noqa: F401
     BLACK, BLUE, BUILD_FILL, F_DATE, F_DAYS, F_EPS, F_NUM, F_NUM1, F_PCT, F_RS, F_X, F_X1, GREY, INPUT_FILL, LABEL_MAX,
-    OVERRIDE_FILL, READONLY_INPUTS, S_AI, S_BS, S_CALC, S_CB, S_CF, S_CHK, S_COVER, S_DASH, S_DCF, S_DRV, S_IS, S_PEERS,
-    S_PPE, S_Q, S_RAT, S_RB, S_SCEN, S_SCH, S_VAL, S_WACC, S_WC, THIN, YEAR_COL0, Ctx, Value, _comment, _fill,
+    OVERRIDE_FILL, READONLY_INPUTS, S_AI, S_BS, S_CALC, S_CAP, S_CB, S_CF, S_CHK, S_COVER, S_DASH, S_DCF, S_DDM, S_DRV, S_IS,
+    S_PEERS,
+    S_PPE, S_Q, S_RAT, S_RB, S_SCEN, S_SCH, S_SCORES, S_VAL, S_WACC, S_WC, THIN, YEAR_COL0, Ctx, Value, _comment, _fill,
     _head_row, _label, _layout, _period_header, _put, _section, _title, _write_row, mark_input, q, split_label)
 from .excel.layout import (  # noqa: F401
     BS_KEYS, CF_KEYS, IS_KEYS, PPE_KEYS, SCH_KEYS, WC_KEYS, _cb_keys, _rb_keys, build_layouts, rb_provided)
@@ -25,11 +26,14 @@ from .excel.quarterly import (  # noqa: F401
 from .excel.schedules import write_schedules  # noqa: F401
 from .excel.wacc import WACC_ROWS, write_wacc  # noqa: F401
 from .excel.dcf import DCF_LINE_KEYS, DCF_ROWS, HELPER_COL0, _SUM_KEYS, _write_sensitivity, write_dcf  # noqa: F401
+from .excel.ddm import DDM_ROWS, write_ddm  # noqa: F401
 from .excel.peers import PEER_COLS, PEER_HISTORY_LABELS, _write_peer_history, write_peers  # noqa: F401
 from .excel.valuation_summary import (  # noqa: F401
     _rating_formula, _write_linked_sotp, _write_target_sensitivity, write_valuation_summary)
 from .excel.valuation_extras import write_valuation_extras  # noqa: F401
 from .excel.ratios import RAT_KEYS, write_ratios  # noqa: F401
+from .excel.scores import write_scores  # noqa: F401
+from .excel.capital_allocation import CAP_KEYS, write_capital_allocation  # noqa: F401
 from .excel.scenarios import SCEN_INDEX, SCEN_ROWS, write_scenarios  # noqa: F401
 from .excel.checks import CHECK_STATUS_OK, write_checks  # noqa: F401
 from .excel.analyst_inputs import write_analyst_inputs  # noqa: F401

@@ -10,7 +10,9 @@ import json
 from pathlib import Path
 
 from .analyst_inputs import SCHEMA_EXAMPLE as ANALYST_SCHEMA
+from .capital_allocation import capital_allocation
 from .documents import research_pack_block
+from .ratios import operating_leverage
 from .checks import company_flags, high_flags, model_flags
 from .narrative import SCHEMA_EXAMPLE as NARRATIVE_SCHEMA, THESIS_EXHIBITS
 from .narrative import build_tokens
@@ -201,11 +203,18 @@ def build_research_pack(res) -> dict:
             "weights": v.weights, "target": v.target_price, "rating": v.rating,
             "reverse_dcf_growth": v.reverse_dcf_growth,
             "scenarios": {s: sv.__dict__ for s, sv in v.scenarios.items()},
+            # dividend discount cross-check (not in the target or the rating; reason set when n/a)
+            "ddm": v.ddm.to_dict() if getattr(v, "ddm", None) is not None else None,
         },
+        # every health score and component by reported year (Scores sheet); None for lenders
+        "scores": summ.get("scores"),
         "monte_carlo": summ["valuation"].get("monte_carlo"),  # stored simulation of the target (None when switched off)
         "consensus": summ["valuation"].get("consensus"),  # model vs street, comparison only (None when no consensus)
         "quarters": {"labels": f.quarter_labels, **f.quarters},
         "shareholding": {"labels": f.shareholding_labels, **f.shareholding},
+        # uses of cash from operations by reported year and over the window (engine numbers; cite as tokens)
+        "capital_allocation": capital_allocation(res),
+        "operating_leverage": {"years": f.year_labels + fc.year_labels, **operating_leverage(res)},
         "peers": res.peers.to_dict() if res.peers else None,
         "technicals": res.technicals.to_dict() if res.technicals else None,
         "tokens": build_tokens(res),
@@ -214,6 +223,13 @@ def build_research_pack(res) -> dict:
             "thesis_exhibits": THESIS_EXHIBITS,
             "market_share": "One metric for every row (it becomes the exhibit title); shares of the whole market, "
                             "summing to 100% or less (the rest is shown as 'Rest of market').",
+            "market_sizing": "Optional. Each market row (level TAM, SAM or SOM) takes base_year / base_value and "
+                             "optionally target_year / target_value from sourced industry research, with "
+                             "source_ids naming sources[].id; never estimate a market size yourself. base_value > 0; "
+                             "target_year after base_year (FY30 or 2030) with target_value > 0. The engine computes "
+                             "only the CAGR; the first row's metric becomes the exhibit title.",
+            "value_chain": "Optional. At least 2 stages, each {stage, description, company_role: present | partial "
+                           "| absent, key_players?}; descriptions cite sources [n] like any other text.",
         },
         "analyst_inputs_schema": ANALYST_SCHEMA,
         "analyst_inputs_rules": {

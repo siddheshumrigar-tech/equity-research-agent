@@ -8,7 +8,7 @@ from __future__ import annotations
 from reportlab.platypus import Spacer
 
 from ..common import R, pair
-from ..styles import CONTENT_W, HALF_W, RS, data_table, fmt_num, fmt_pct
+from ..styles import CONTENT_W, HALF_W, RS, data_table, fmt_num, fmt_pct, fmt_rs
 
 
 def _value(row: dict, x) -> str:
@@ -43,6 +43,48 @@ def consensus_block(r: R) -> list:
     note = " ".join([cmp["statement"]] + list(cmp.get("notes", [])))
     return [r.ex.make("Model vs consensus (comparison only)", [t, Spacer(1, 2), r.P(note, "small")],
                       f"Model; consensus from {src}")]
+
+
+DDM_TITLE = "Dividend discount model (cross-check, not in the target)"
+
+
+def ddm_block(r: R) -> list:
+    """Two-stage DDM on the model's forecast (``valuation.dividend_discount``): DPS by forecast year, the terminal
+    payout and ROE, PV of dividends and of the terminal value, value today and in 12 months, vs price and target."""
+    d = getattr(r.res.valuation, "ddm", None)
+    if d is None:
+        return []
+    w = CONTENT_W
+    nf = len(d.years)
+    head = [r.P(f"{RS} / share", "thl")] + [r.P(y, "th") for y in d.years] + [r.P("Terminal", "th")]
+    rows = [head,
+            [r.P("EPS", "tdl")] + [r.P(fmt_num(x, 2), "td") for x in d.eps] + [r.P("", "td")],
+            [r.P("Dividend per share (DPS)", "tdl")] + [r.P(fmt_num(x, 2), "td") for x in d.dps]
+            + [r.P(fmt_num(d.dps_terminal, 2), "td")],
+            [r.P("Payout (terminal: 1 - g / ROE)", "tdl")] + [r.P(fmt_pct(x, 0), "td") for x in d.payout]
+            + [r.P(fmt_pct(d.payout_terminal, 0), "td")],
+            [r.P(f"PV of DPS at Ke {fmt_pct(d.ke, 1)}", "tdl")] + [r.P(fmt_num(x, 2), "td") for x in d.pv]
+            + [r.P(fmt_num(d.pv_tv, 2), "td")]]
+    t1 = data_table(r.theme, rows, [w * 0.30] + [w * 0.70 / (nf + 1)] * (nf + 1))
+    pairs = [("Terminal growth / ROE final year", f"{fmt_pct(d.g, 1)} / {fmt_pct(d.roe_last, 1)}"),
+             ("Terminal value (TV)", fmt_num(d.tv, 2)),
+             ("PV of dividends / PV of TV", f"{fmt_num(d.sum_pv, 2)} / {fmt_num(d.pv_tv, 2)}"),
+             ("DDM value today", fmt_rs(d.value)),
+             ("DDM value in 12 months", fmt_rs(d.value_12m)),
+             ("vs price / vs 12-month target", f"{fmt_pct(d.vs_price, 1, True)} / {fmt_pct(d.vs_target, 1, True)}")]
+    body = []
+    for k in range(0, len(pairs), 2):
+        row = []
+        for lab, val in pairs[k:k + 2]:
+            row += [r.P(lab, "tdl"), r.P(val, "tdb" if "value" in lab else "td")]
+        body.append(row)
+    t2 = data_table(r.theme, body, [w * 0.30, w * 0.20, w * 0.30, w * 0.20])
+    note = (f"Not meaningful: {d.reason}." if d.reason else
+            "A cross-check only: the DDM is not part of the blend, the target or the rating. The terminal stage is "
+            f"{fmt_pct(d.pv_tv / d.value_bs if d.value_bs else None, 0)} of the DDM value at the balance-sheet date.")
+    return [r.ex.make(DDM_TITLE, [t1, Spacer(1, 3), t2, Spacer(1, 2), r.P(note, "small")],
+                      "Model; DPS from the forecast payout, discounted at the cost of equity with the DCF timing and "
+                      "rolled at Ke - dividend yield")]
 
 
 def monte_carlo_block(r: R) -> list:

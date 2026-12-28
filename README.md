@@ -27,7 +27,8 @@ Give it an NSE symbol and it returns, built from **reported Screener.in data**:
    valuation and forecast item is a live formula, and the file is saved with calculated values.
 2. **A broker-style PDF research report** (front page with rating, target and data sidebar, contents and bookmarks,
    story in charts, quarterly results, financial analysis, multi-year peer comparison, valuation with scenarios,
-   change in estimates and target-price history, technical view, financial statements, sources and disclosures)
+   change in estimates and target-price history, technical view, financial health scorecard, financial statements,
+   sources and disclosures)
    that uses the same numbers.
 3. **A `summary.json`** and a **`research_pack.json`** for the AI agent (Claude, Hermes, Codex, Cursor) that ran it.
 
@@ -101,7 +102,7 @@ flowchart LR
 
 **Between the steps: research.** The host agent reads `research_pack.json`, which holds the model numbers, the flags it must answer, peers, quarterly results, shareholding and technicals. It researches from primary sources first (annual report, earnings-call transcripts, investor presentations, exchange filings). Then it writes:
 
-* `<SYMBOL>_narrative.json`: thesis, company overview, industry, Porter's five forces, SWOT, PESTLE, ESG, risks (each with a model shock or an estimated impact on the target), corporate actions and the sources list. Every fact carries a citation. Frameworks that are present must be complete.
+* `<SYMBOL>_narrative.json`: thesis, company overview, industry, market sizing (TAM / SAM / SOM, each row sourced) and the value chain, Porter's five forces, SWOT, PESTLE, ESG, risks (each with a model shock or an estimated impact on the target), corporate actions and the sources list. Every fact carries a citation. Frameworks that are present must be complete.
 * `<SYMBOL>_analyst_inputs.json` (optional): sourced changes to forecast drivers, terminal growth, the peer list, a revenue build by segment, sum-of-the-parts segments and catalysts; and two records that change no number: management `guidance` and the `promoter_pledge` figure. For a lender: a sourced bank build (advances, net interest margin, cost to income, credit cost) and, for a bank group, the sum-of-the-parts inputs; the industrial blocks are rejected.
 
 **Step 2: final render.** `--render` reuses the cached data, so the numbers match the draft. It validates the narrative, applies the analyst inputs and writes the final files. Each final render also appends a line to `output/history/<SYMBOL>.jsonl`, which the next report uses for the change in estimates and the target-price history. The host agent then reads `summary.json` and passes the rating, target, flags and warnings on to the user.
@@ -117,7 +118,18 @@ that cannot start other agents runs the same phases itself. See [AGENT.md](AGENT
 
 * **Numbers come from data.** Narrative text uses tokens such as `{{target_price}}`. Unknown tokens and citations are errors, and an uncited number raises a lint warning.
 * **Changes need sources.** Each analyst input must cite a source. Entries without one are rejected.
+* **Primary research is disclosed.** Two source types record the analyst's own primary research: `channel_check`
+  (dealers, distributors, customers, suppliers) and `expert_call` (an industry expert or former employee). They go
+  through the same validation, citation and sources-page paths as the other types (`annual_report`, `concall`,
+  `investor_presentation`, `exchange_filing`, `news`, `website`, `regulator`, `industry_report`, `other`), in the
+  narrative `sources[]` and in every analyst-input `source`. When any source has one of these two types, the
+  disclosures add: "Some facts come from channel checks or expert calls (primary research recorded by the analyst);
+  they cannot be checked against public documents, and no material non-public information is used." An expert call
+  must not carry material non-public information (SEBI Prohibition of Insider Trading Regulations, 2015).
+* **Market sizes come from sources.** `market_sizing` rows need `source_ids` that exist in `sources[]`, and the
+  host agent never estimates a market size itself; the engine computes only the CAGR.
 * **Flags need answers.** Every high-severity flag needs a written response in the narrative, or the host agent must fix the inputs and render again. This covers both families: flags on the model and flags on the company's earnings quality and governance.
+* **Scores are diagnostics.** The financial health scores (Altman, Piotroski, Beneish, Ohlson, Sloan, Montier, Graham number, Magic Formula) and their six company flags never change the valuation, the rating or the target.
 * **Analyst inputs are labelled.** The Excel and PDF outputs mark them as analyst inputs, so readers can tell them apart from reported figures.
 * **Review status is stated.** Every report says whether a human analyst reviewed it (a `review` block in the narrative); until then the PDF lists the narrative checks for the reviewer.
 * **Scope.** Non-financial companies, banks and NBFCs are covered. Insurers and financial holding / investment
@@ -220,8 +232,11 @@ and matches the PDF report.</sub>
 | Revenue Build | Segment KPIs by sector template, reconciliation to reported revenue, base-case growth and the active-scenario revenue (or a note when the fallback is used) |
 | Income Statement, Quarterly | Reported actuals (blue) and forecast formulas (black); the last 12 quarters with YoY / QoQ, TTM and the FY1 estimate from year to date + remaining quarters |
 | PP&E Schedule, Working Capital, Cash Flow, Balance Sheet | Capex = maintenance + growth (sales-to-capital), depreciation capped at the opening net block, CWIP ratio; cash comes from the cash-flow statement, so the balance check is real (no plug) |
-| Schedules, Ratios | Leases, debt, minority interest, share count and current EV; DuPont, ROIC, ROCE, per-share figures and multiples by year |
+| Schedules, Ratios | Leases, debt, minority interest, share count and current EV; DuPont, ROIC, ROCE, net debt / EBITDA, DSCR (reported years), per-share figures and multiples by year at the current price and at the target (P/E, P/B, EV/EBITDA, EV/Sales, P/S, EV/EBIT, earnings yield, PEG, FCF and dividend yield) |
+| Scores | Financial health scores for every reported year, each component a live formula on the statement sheets: Altman Z (original, manufacturers: X1-X5) or Z'' (non-manufacturers: X1-X4), chosen per company and stated on the sheet with the reason; Piotroski F (9 tests); Beneish M (8 indices); Ohlson O and its bankruptcy probability (9 components); Sloan accruals ratio; Montier C (6 tests); Graham number and price / Graham number; Magic Formula earnings yield and return on capital; zones; a locked block with every coefficient and cut-off |
+| Capital Allocation | Operating leverage for every year (DOL, incremental EBITDA margin, 3-year return on incremental invested capital) and, for the reported years, how cash from operations was used (capex, acquisitions, net treasury investments, other investing, dividends, lease principal, net debt repaid, interest, equity raised, other financing incl. buybacks, net change in cash), each use as a share of CFO, and the totals and window ROIIC over the last 5 reported years; live formulas on the Income Statement, Ratios and Cash Flow sheets |
 | CAPM & WACC, DCF Valuation | Cost of capital, 3-stage FCFF DCF from the bridge balance sheet, rolled to the valuation date (stub first year, 5 explicit + 5 fade years, value-driver terminal value), equity bridge on the latest reported balance sheet, roll-forward, WACC x g sensitivity |
+| DDM Valuation | Two-stage dividend discount cross-check: forecast EPS, DPS and payout, the DCF's stub and mid-year timing at the cost of equity, the terminal dividend from the final-year ROE, the value today and in 12 months against the price and the target; live formulas on the Ratios, Balance Sheet, CAPM & WACC and DCF sheets. Not part of the target or the rating |
 | Valuation Summary | DCF, P/E with partial reversion, EV/EBITDA vs the trimmed peer median, sum-of-the-parts, weights, target, expected total return, rating; target grids (WACC x g, P/E x EPS), football field and implied multiples |
 | Peers | Snapshot on one set of definitions with the trim (balance-sheet date, 0-100x, Tukey fences) and live medians, and 5 fiscal years of growth, margins, ROE and ROCE for the company and each peer |
 | Scenarios | Bull / base / bear values and the probability-weighted value, reverse DCF, with snapshot checks |
@@ -336,20 +351,131 @@ installed) and recalculates when opened.
   | `PROMOTER_STAKE_FALLING` | Promoter holding down in 3 or more consecutive quarters (ending in the latest or the previous quarter, at least 0.5 points in total), or down more than 2 points over 4 quarters | Down more than 5 points over 4 quarters, or both medium rules met |
   | `OTHER_INCOME_DEPENDENCE` | Other income (excluding exceptional items) above 25% of profit before tax in each of the last 2 years | Above 50% in both years |
   | `PROMOTER_PLEDGE` | Pledged share of the promoter holding above 10%, or up by 2% of the holding or more | Above 25%, or above 10% and rising |
+  | `ALTMAN_DISTRESS` | Altman Z (or Z'') in the distress zone in the latest year | Distress in each of the last 2 years |
+  | `BENEISH_MANIPULATION` | Beneish M above -1.78 in the latest year | Above -1.78 in each of the last 2 years |
+  | `OHLSON_DISTRESS` | Ohlson bankruptcy probability 50% or more in the latest year | 50% or more in each of the last 2 years |
+  | `ACCRUALS_HIGH` | Sloan accruals ratio above +10% in the latest year | Above +25%, or above +10% in each of the last 2 years |
+  | `MONTIER_CSCORE_HIGH` | Montier C 5 or more in the latest year (receivable days, inventory days and other assets count only a rise of at least 1 day) | 5 or more in each of the last 2 years |
+  | `PIOTROSKI_WEAK` | Piotroski F 2 or less in the latest year | Never (a ranking signal, not distress) |
 
   The promoter-stake message names the benign causes (an offer for sale to meet the minimum public shareholding,
   dilution from a share issue) so the cause is checked before the flag is answered. Screener has no pledge figure,
   so `PROMOTER_PLEDGE` is checked only when the host agent supplies a sourced `promoter_pledge` in the analyst
-  inputs. These flags are for non-financial companies.
+  inputs. These flags are for non-financial companies. The six score flags read the financial health scores below
+  (persistence window `checks.company.score_flag_years`, 2 years); a latest year that is n/a raises nothing.
+* **Financial health scores** (`equity_agent/scores.py`, composed from the ratio definitions of `ratios.py`;
+  non-financial companies only, banks and NBFCs have none). Reported years only; shown on the Scores sheet (every
+  year) and in the PDF scorecard (the last `scores.scorecard_years` = 5 years, the latest zone and one computed line
+  per score) with a one-line summary on page 1. They never change the valuation, the rating or the target.
+  * Altman Z (1968): 1.2 X1 + 1.4 X2 + 3.3 X3 + 0.6 X4 + 1.0 X5 with X1 = working capital / TA, X2 = reserves / TA,
+    X3 = (PBT + interest) / TA, X4 = market value of equity / total liabilities, X5 = revenue / TA; safe above 2.99,
+    distress below 1.81. Altman Z'' (1995): 6.56 X1 + 3.26 X2 + 6.72 X3 + 1.05 X4 with X4 = book equity / total
+    liabilities; safe above 2.60, distress below 1.10.
+  * Altman version per company (`scores.altman_variant`): a manufacturing sector template (autos, consumer,
+    pharma, cement, metals, capital goods) gives Z, except civil construction; IT services gives Z''. Without a
+    template: Z when the cost basis is goods and neither sector nor industry names a non-manufacturing activity
+    (retail, trading, services, logistics, real estate, ...), else Z''. Only the chosen version is computed and
+    shown, with the reason.
+  * Piotroski F (2000): 9 tests (profit, CFO, ROA rising, CFO above profit, borrowings / TA not rising, current
+    ratio rising, no equity issued, gross margin rising, asset turnover rising); strong 8-9, weak 0-2.
+  * Beneish M (1999): -4.84 + 0.920 DSRI + 0.528 GMI + 0.404 AQI + 0.892 SGI + 0.115 DEPI - 0.172 SGAI + 4.679 TATA
+    - 0.327 LVGI; likely manipulator above -1.78, unlikely at or below -2.22.
+  * Ohlson O (1980): nine components (size, TL / TA, WC / TA, CL / CA, liabilities above assets, NI / TA, funds from
+    operations / TL, two years of losses, change in net income); probability = exp(O) / (1 + exp(O)); low below
+    3.8%, high at 50% or more.
+  * Sloan (1996) balance-sheet accruals ratio = [change in (CA - cash) - change in (CL - short-term borrowings) -
+    depreciation] / average TA; zones on the sign, like the `ACCRUALS_HIGH` flag: safe within +/-10%, warning
+    above +10%, danger above +25% (positive accruals: profit ahead of cash), cash-backed below -10% (negative
+    accruals are not a warning).
+  * Montier C (2008): 6 warning signs (profit - CFO rising, receivable days rising, inventory days rising, other
+    assets / revenue rising, depreciation / gross block falling, total assets up more than 10%); high at 5 or more.
+    Materiality rule of this engine (not in Montier's paper): receivable days, inventory days and other assets /
+    revenue (read as days of revenue, x 365) count as a warning only when they rose by at least
+    `scores.montier.min_rise_days` = 1 day, so a move on an immaterial base (TCS inventory 0.05 -> 0.07 days) does
+    not count.
+  * Graham number = sqrt(22.5 x EPS x BVPS); price / Graham number at the current price (the scorecard row
+    "Price at CMP / Graham number" divides today's price by each year's Graham number).
+  * Greenblatt Magic Formula: earnings yield = operating EBIT / EV at the current price (against the 10-year G-sec
+    yield), return on capital = operating EBIT / year-end operating invested capital.
+  * n/a: a component whose input is missing or whose denominator is not positive, and then the score; every score
+    in the first reported year (and the second for Piotroski); cash-flow components in a year without a cash flow
+    statement. Config: cut-offs with their sources in `config/market.json` -> `scores` (`altman`, `piotroski`,
+    `beneish`, `ohlson`, `sloan`, `montier`, `scorecard_years`); the Ohlson market inputs `scores.ohlson.usd_inr`
+    and `scores.ohlson.price_level_index` (US GDP deflator, 1968 = 100) are sourced there (Ohlson is n/a without
+    them).
+  * Exported as `scores` in `summary.json` and the research pack: the Altman version and its reason, the year
+    labels, every score and component by reported year (`series`), the zones by year (`zones`) and the Scores sheet
+    label of every key (`row_labels`), so the host agent can see which component drives a score flag.
+* **Operating leverage and capital allocation** (`equity_agent/capital_allocation.py` and
+  `ratios.operating_leverage`; non-financial companies only). Shown on the Capital Allocation sheet, in the PDF
+  section "Operating leverage and capital allocation" (directly after the financial health scorecard), on the deck
+  and in `summary.json` (`capital_allocation`). It never changes the valuation, the rating or the target.
+  * Degree of operating leverage (DOL) = (EBIT_t / EBIT_t-1 - 1) / (revenue_t / revenue_t-1 - 1) on operating EBIT;
+    n/a when the earlier EBIT or revenue is not positive or revenue did not change.
+  * Incremental EBITDA margin = change in EBITDA / change in revenue (n/a when revenue did not change).
+  * 3-year ROIIC (return on incremental invested capital) = (NOPAT_t - NOPAT_t-3) / (IC_t - IC_t-3) on the ratio
+    module's NOPAT and operating invested capital; n/a when either NOPAT is missing or invested capital did not grow.
+    The window ROIIC uses the same formula from the first to the last year of the window.
+  * Uses of cash from operations, per reported year, from Screener's reported cash-flow lines only, with an exact
+    identity: CFO = capex + acquisitions (acquisition of companies, investment in subsidiaries and group companies) +
+    net treasury investments (purchased - sold) + other investing (residual of CFI) + dividends + lease principal +
+    net debt repaid (repayment - proceeds of borrowings; negative = net new borrowing) + interest paid + equity raised
+    (shown as a negative use) + other financing (residual of CFF) + net change in cash. Each use is also shown as a
+    share of CFO (n/a when CFO is not positive, including a year without a cash-flow statement). Totals and shares
+    cover the last 5 reported years (`capital_allocation.WINDOW_YEARS`, a presentation window).
+  * Buybacks: Screener has no buyback line (TCS's buybacks sit in "Other financing items"), so buybacks are inside
+    the "other financing incl. buybacks" residual and are not shown on their own.
+* **Dividend discount model (DDM), a cross-check only** (`valuation.dividend_discount`; DDM Valuation sheet, an
+  exhibit in the PDF valuation section, a line on the deck's valuation slide, `summary.json` `valuation.ddm`). Like
+  the exit-multiple, reverse-DCF, Monte Carlo and consensus views, it never enters the blend, the target or the
+  rating (the target weights stay 50 / 25 / 25 from config). Two stages on the model's own forecast: DPS for the 5
+  forecast years, timed like the DCF (stub share of FY1, mid-year periods from the bridge balance sheet) and
+  discounted at Ke; terminal DPS = EPS5 x (1 + g) x (1 - g / ROE5), with ROE5 the final forecast year's ROE on
+  average equity, and terminal value = DPS6 / (Ke - g) discounted with the year-5 factor. The value is rolled to
+  the valuation date and 12 months ahead at Ke - dividend yield, as the DCF is. It is n/a with the reason when
+  Ke - g is below the minimum spread (`min_wacc_g_spread`), ROE5 is not above g or EPS5 is not positive. A DDM
+  values a low-payout growth company low (Waaree, dividend yield 0.2%, is mostly terminal value); the exhibit
+  shows the PV split so the reader sees why. Non-financial companies only; the lender model is unchanged.
+* **Earnings preview and recap** (`equity_agent/earnings_note.py`, `--earnings-preview` / `--earnings-recap`;
+  non-financial companies only; JSON plus a one-page PDF). The quarter estimate follows one rule: for quarter q of
+  fiscal year Y, the model's full-year figure for Y less the quarters of Y already reported, allocated to the
+  remaining quarters by last year's seasonality, est(q) = (FY_E - reported YTD) x LY(q) / sum of LY(remaining).
+  Revenue and EBITDA are allocated by last year's quarterly revenue, EPS by last year's quarterly EPS (n/a when one
+  of those is missing or not positive). With FY1 anchored on the reported quarters this equals the anchor's own
+  quarter. The preview takes FY_E from the current run. The recap takes it from the preview of that quarter in the
+  output folder, else from the earlier result's estimates if that result was built before the quarter was
+  reported, else it shows "no earlier estimate on record". Beat / in line / miss uses the guidance-scoring
+  tolerances in config `guidance_scoring`: `point_tolerance_rel` (2%) for ₹ Cr and EPS and `point_tolerance_pp`
+  (0.5 pp) for the EBITDA margin. Quarterly consensus comes only from a sourced `consensus.quarters` block in the
+  analyst inputs (Yahoo does not name the quarter). Without one the consensus cells are n/a and the note says "No
+  quarterly consensus on record: add a sourced consensus.quarters block to analyst_inputs.json"; nothing fails and
+  no flag is raised. The annual FY1 / FY2 model-vs-consensus rows are listed when the run has them, and the recap
+  adds what changed in the model (as in the results-day note).
+* **Market sizing and value chain** (host-agent research, not engine numbers). The engine cannot size a market. The
+  optional narrative blocks `market_sizing` (TAM / SAM / SOM rows, each with a base year and value, an optional
+  target year and value and `source_ids` in `sources[]`) and `value_chain` (at least 2 stages, each with the
+  company's role: present, partial or absent) come from sourced industry research through the narrative contract.
+  The engine computes only the CAGR between the base and target values. Both are exhibits inside "Industry and
+  competitive position" ("Market size" and "Value chain and the company's position"); their text goes through the
+  same token, citation and number checks as the rest of the narrative. Lenders get them too.
 * **Guidance record.** A sourced `guidance` block in the analyst inputs records what management guided (metric,
   period, value or range, unit, date given). It changes no number. Each final render stores it in
   `output/history/<SYMBOL>.jsonl`, so a later version can score guidance against reported figures; metrics the
   engine reports (revenue growth, EBITDA margin, tax rate, capex, revenue, EBITDA, net profit) are scoreable, and
   free-form `other` metrics are stored and marked not scoreable.
 * **Technicals**: 50/200-day moving averages, RSI(14) with Wilder smoothing, support / resistance from swing closes,
-  returns vs the Nifty 50, all computed from daily closes.
+  returns vs the Nifty 50, MACD(12, 26, 9) with its signal line, histogram and last cross, Bollinger Bands (20 days,
+  2 SD) with %B (at the snapshot price, as the levels table) and bandwidth, and over the last 252 sessions the annualised volatility, the Sharpe ratio (against
+  the config `risk_free_rate`) and the maximum drawdown with its peak and trough dates, all computed from daily
+  closes. The lender report keeps the plain technical page.
 * **Approximations** (labelled in the outputs): Screener does not split current and non-current items, so liquidity
   ratios use receivables + inventory + cash + other assets over payables + short-term borrowings + other liabilities.
+  The financial health scores use the same current assets and liabilities, and: total liabilities = total assets -
+  equity - minority interest; retained earnings = reserves (includes the securities premium); market value of
+  equity = fiscal-year-end month-end price (yfinance) x that year's share count; SG&A = operating expenses; Beneish
+  soft assets = other asset items + loans and advances; funds from operations = net profit + depreciation; "no
+  equity issued" = Screener "Proceeds from shares" not positive; DSCR repayments = Screener "Repayment of
+  borrowings" (gross, includes rolled-over short-term debt).
   Multi-segment companies are a configured list (`config/market.json`, `multi_segment.symbols`), because Screener
   has no segment data. Results filings supplied with `--fetch-filing` add the reported segment table to the
   research pack and say whether the company files two or more material segments; that changes the model only
@@ -480,13 +606,35 @@ python generate_equity_report.py --ticker SYMBOL [--output-dir DIR] [--cache-dir
                                  [--refresh] [--offline] [--no-pdf] [--email ADDRESS]
                                  [--render] [--narrative PATH] [--analyst-inputs PATH]
                                  [--fetch-filing URL_OR_FILE ...] [--refresh-if-new-results]
-                                 [--monte-carlo]
+                                 [--monte-carlo] [--pptx] [--earnings-preview | --earnings-recap]
 python generate_equity_report.py --tickers A,B,C | --watchlist FILE      (coverage mode, drafts only)
                                  [--output-dir DIR] [--cache-dir DIR] [--refresh] [--offline] [--no-pdf]
-                                 [--refresh-if-new-results] [--fresh-hours H]
+                                 [--refresh-if-new-results] [--fresh-hours H] [--pptx] [--sector-report]
 ```
 
 Exactly one of `--ticker`, `--tickers` and `--watchlist` is required. `--ticker` behaves as it always has.
+
+Optional outputs (each one is off by default, so the default files do not change):
+
+* `--pptx` also writes `<SYMBOL>_Pitch_Deck.pptx`, a 16:9 pitch deck built from the same numbers as the PDF. It
+  works with `--ticker`, `--render`, `--no-pdf` and coverage mode (one deck per ticker). Non-financial companies
+  only: a lender run prints a one-line note on stderr, writes no deck and keeps its exit code. The deck's disclosures
+  slide carries the PDF's preparation text (who wrote the narrative and whether a human analyst reviewed it) and its
+  interests statement; narrative `[n]` citation markers are left out of the slides (the PDF lists the sources). If
+  the deck fails, the run still writes the research pack and the summary, `files.pptx` is null and `warnings` says
+  why.
+* `--earnings-preview` also writes `<SYMBOL>_earnings_preview.json` / `.pdf` before results: the model's estimate
+  for the next quarter next to the year-ago quarter and the sourced quarterly consensus, plus a per-quarter copy
+  `<SYMBOL>_earnings_preview_<Mon_YYYY>.json` that the recap of that quarter reads first (a later preview of the
+  next quarter does not erase it). `--earnings-recap` writes
+  `<SYMBOL>_earnings_recap.json` / `.pdf` after results: the latest quarter against the model's earlier estimate
+  and the consensus, beat / in line / miss, and what changed. Both work with `--ticker` only and exclude each
+  other. `--earnings-recap` may be combined with `--refresh-if-new-results` (the recap is then written only when a
+  re-run happened); `--earnings-preview` may not. `--no-pdf` writes the JSON only. Non-financial companies only.
+  A note that fails keeps the run's exit code (0): the error goes to stderr and to `earnings_note_error`
+  (`kind`, `error`) in `<SYMBOL>_summary.json`.
+* `--sector-report` (coverage mode only; refused with `--ticker`) also writes `sector_report.json` /
+  `sector_report.pdf` next to `coverage.json`. See "Coverage mode".
 
 Installed with `pip install .` (or `pip install -e .`), the same program is the `equity-agent` command;
 `equity-agent --version` prints the version (`equity_agent.__version__`). `pip install ".[server]"` adds the tool
@@ -556,6 +704,29 @@ Files written to the output folder, besides each ticker's usual files:
 | `coverage.xlsx` | One formatted sheet (values, no formulas): the list ranked by expected total return with rating, target, price, upside, flags of both families (`!` marks high severity), the change since the ticker's previous report (target, rating, FY1 EPS), the guidance record and the track record; rejected and failed tickers listed separately with the reason; hit rates by rating |
 | `coverage.pdf` | The same table on one landscape page (scaled down to fit when the list is long). Flags are the high-severity codes |
 | `<SYMBOL>_what_changed.json` / `.md` | Only after a results-day refresh (below) |
+| `sector_report.json` / `sector_report.pdf` | Only with `--sector-report` (below) |
+| `<SYMBOL>_Pitch_Deck.pptx` | Only with `--pptx`, one per ok non-financial ticker |
+
+**Sector report.** `--sector-report` turns the list into a sector view (`equity_agent/sector_report.py`), built
+from the per-ticker summaries like the coverage table; it computes no valuation number or score of its own.
+
+* Per company: rating, target, price, upside, expected total return and high flags; the summary's `key_ratios`
+  (latest reported and FY1 revenue growth, EBITDA margin, net margin, ROE, ROCE, ROIC, net debt / EBITDA, P/E,
+  EV/EBITDA, P/B, dividend yield, DOL, incremental EBITDA margin); the financial health columns, read from the
+  company's own scores (`key_ratios.health`: the Altman version label and the latest Altman, Piotroski F, Beneish
+  M, Ohlson probability, Sloan ratio and Montier C with their zones); and the final narrative's headline when there
+  is one.
+* Aggregates over the ok non-financial companies: sums of the latest reported revenue, EBITDA and net profit, the
+  aggregate EBITDA margin (sum of EBITDA / sum of revenue), medians of P/E, EV/EBITDA, ROE, FY1 revenue growth and
+  upside, and the rating counts. `fiscal_years` lists the companies by latest reported fiscal year; when they differ
+  (a different year-end or a lagging annual column) `fiscal_year_note` says the sums mix years, and the PDF summary
+  shows it.
+* The title uses the most common Screener sector; when the list mixes sectors a note names the others (never an
+  error). Banks and NBFCs are listed with the common fields and "n/a" ratio and health columns and are left out of
+  the aggregates. Failed and rejected tickers are listed under `excluded` and left out.
+* The PDF has a summary, the ranking, growth and profitability, valuation multiples, the financial health table,
+  two charts and the high-severity flags. `--no-pdf` writes the JSON only. A sector-report failure is reported as
+  `sector_report_error` in `coverage.json` and turns a batch exit code of 0 into 1.
 
 **Changes since the previous report** compare the draft with the last final report in
 `output/history/<SYMBOL>.jsonl`; a ticker that has never been rendered shows "no earlier report".
@@ -613,14 +784,14 @@ equity-agent-server                        # or: python -m equity_agent.server
 
 | Tool | Arguments | Returns |
 |---|---|---|
-| `start_draft` | `ticker`, `refresh` (optional), `filing_urls` (optional) | A job id, at once. Step 1: data download, model, draft report, research pack, plus `<SYMBOL>_analyst_inputs.draft.json` when XBRL results filings are supplied |
-| `start_render` | `ticker`, `narrative`, `analyst_inputs` (optional) | A job id, at once. Step 2: final report from the cached data |
-| `start_batch` | `tickers`, `refresh`, `refresh_if_new_results`, `fresh_hours` (optional) | A job id, at once. Coverage mode (drafts only) across 1-50 symbols |
+| `start_draft` | `ticker`, `refresh` (optional), `filing_urls` (optional), `pptx` (optional) | A job id, at once. Step 1: data download, model, draft report, research pack, plus `<SYMBOL>_analyst_inputs.draft.json` when XBRL results filings are supplied and `<SYMBOL>_Pitch_Deck.pptx` with `pptx=true` |
+| `start_render` | `ticker`, `narrative`, `analyst_inputs` (optional), `pptx` (optional) | A job id, at once. Step 2: final report from the cached data (and the pitch deck with `pptx=true`) |
+| `start_batch` | `tickers`, `refresh`, `refresh_if_new_results`, `fresh_hours`, `sector_report` (optional) | A job id, at once. Coverage mode (drafts only) across 1-50 symbols; `sector_report=true` adds `sector_report.json` / `.pdf` |
 | `job_status` | `job_id` | `queued` (with 1-based `queue_position`), `running`, `done` or `failed`, the CLI exit code and a structured error |
 | `get_research_pack` | `ticker` or `job_id` | `research_pack.json` of a finished draft |
 | `validate_inputs` | `ticker`, `narrative` and / or `analyst_inputs` | Every error and the narrative lint, without rendering |
 | `get_summary_and_files` | `ticker` or `job_id`, `include_content` (optional) | `summary.json`, the file list (including `analyst_inputs_draft` when present), and file content on request |
-| `get_batch_coverage` | `include_content` (optional) | `coverage.json`, the batch file list (`coverage_json`, `coverage_excel`, `coverage_pdf`), and file content on request |
+| `get_batch_coverage` | `include_content` (optional) | `coverage.json`, the batch file list (`coverage_json`, `coverage_excel`, `coverage_pdf`, and `sector_report_json`, `sector_report_pdf` when written), and file content on request |
 
 Every tool returns JSON with `ok`. A refusal (`ok: false`) is also marked `isError: true` in the MCP tool result
 while still carrying `{"ok": false, "error": {"code": "...", "message": "..."}}` in `content[0].text`, with a
@@ -644,6 +815,12 @@ isolated workspace (`1..50` validated symbols, deduplicated preserving order, wi
 batch files (`coverage_json`, `coverage_excel`, `coverage_pdf`). On `start_draft`, optional `filing_urls` accepts
 up to 10 `https://` `.xml` URLs on the allow-listed NSE/BSE archive hosts, bypasses 24-hour draft reuse so the
 filings are ingested, and exposes `<SYMBOL>_analyst_inputs.draft.json` under key `analyst_inputs_draft`.
+`pptx=true` on `start_draft` / `start_render` adds the fixed flag `--pptx` (the deck is file key `pptx`) and, on
+`start_draft`, also bypasses the 24-hour draft reuse. `sector_report=true` on `start_batch` adds `--sector-report`.
+Both are booleans, so no caller string reaches the command line. The `pptx` file is listed only when the ticker's
+latest summary records it (`files.pptx`), and `sector_report_json` / `sector_report_pdf` only when the latest
+`coverage.json` records them, so a copy left on disk by an earlier run is not served. The earnings preview and recap are CLI only: the
+server has no single-ticker results-day tool, and a recap needs a run from before the results.
 
 ### Job flow
 
@@ -687,8 +864,8 @@ ways to fetch one:
 
 * Over HTTP (recommended first, especially for binary outputs such as `pdf` and `excel`): `GET /files/<TICKER>/<key>`
   with the same `Authorization` header (keys: `excel`, `pdf`, `summary`, `research_pack`, `narrative`,
-  `analyst_inputs`, `analyst_inputs_draft`, `history`), or `GET /files/_batch/<key>` for batch outputs
-  (`coverage_json`, `coverage_excel`, `coverage_pdf`). Streams the file without inflating the model's context window.
+  `analyst_inputs`, `analyst_inputs_draft`, `history`, `pptx`), or `GET /files/_batch/<key>` for batch outputs
+  (`coverage_json`, `coverage_excel`, `coverage_pdf`, `sector_report_json`, `sector_report_pdf`). Streams the file without inflating the model's context window.
 * In the tool call: `include_content=[keys]` (or `["coverage_pdf", "coverage_excel"]` on `get_batch_coverage`)
   returns inline base64 content for small files up to `EQUITY_AGENT_SERVER_MAX_FILE_BYTES` (default 1 MB / `1048576`
   bytes; a full report PDF is typically ~1.2-1.3 MB, so fetch `pdf` and `excel` via `GET /files/...`, or raise
@@ -861,7 +1038,9 @@ equity_agent/               cli, screener_client, financials, quarterly, drivers
                             narrative, research_pack, history, brand, dashboard, recalc, pdf_report, pipeline,
                             documents, filings, draft_inputs, market_refresh,
                             batch (coverage mode), coverage (coverage.xlsx / .pdf), retry, guidance_score,
-                            results_day, track_record, layout_check,
+                            results_day, track_record, layout_check, scores (financial health scores),
+                            capital_allocation (uses of cash), earnings_note (earnings preview / recap),
+                            sector_report (sector view of a coverage run),
                             excel_writer (re-exports equity_agent/excel/ for existing imports)
 equity_agent/bank/          lender model: data (both views, bank / NBFC classification), financials, drivers,
                             forecast, valuation, checks, build (bank build, bank groups), peers, narrative
@@ -869,10 +1048,11 @@ equity_agent/bank/          lender model: data (both views, bank / NBFC classifi
 equity_agent/excel/         workbook package, one module per sheet or group of sheets: base (sheet names, formats,
                             context, cell helpers), layout, drivers, analyst_inputs, revenue_build, statements,
                             quarterly, schedules, wacc, dcf, peers, valuation_summary, valuation_extras, scenarios,
-                            ratios, checks, cover, finalize, workbook (build_workbook, write_model); bank_*
-                            modules for the lender workbook
-equity_agent/report/        PDF package: styles, layout, charts, metrics, builder, sections/; bank_builder and
-                            sections/bank_* for the lender report
+                            ratios, scores, capital_allocation, ddm, checks, cover, finalize, workbook
+                            (build_workbook, write_model); bank_* modules for the lender workbook
+equity_agent/report/        PDF package: styles, layout, charts, metrics, builder, sections/ (incl. scorecard,
+                            capital_allocation); deck (pitch deck .pptx); earnings_note (one-page earnings note
+                            PDF); bank_builder and sections/bank_* for the lender report
 equity_agent/server/        tool server: security, config, jobs, service (the six tools), http, app (MCP)
 config/market.json          market inputs with sources
 legacy/                     previous single-file generator (kept for the banking code)

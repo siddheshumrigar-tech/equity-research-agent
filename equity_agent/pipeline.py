@@ -16,6 +16,8 @@ from typing import Dict, List, Optional
 from .analyst_inputs import AnalystInputs, load_analyst_inputs
 from .annual_cover import get_annual_cover
 from .brand import Palette, get_brand
+from .capital_allocation import capital_allocation
+from .capital_allocation import summary_block as ca_summary_block
 from .checks import Flag, company_flags, high_flags, model_flags, run_checks
 from .config import with_defaults
 from .drivers import Drivers, build_drivers
@@ -69,6 +71,8 @@ class RunResult:
     guidance_scoring: Optional[dict] = None  # guidance_score.for_run: recorded guidance vs reported figures
     monte_carlo: object = None  # monte_carlo.MonteCarloResult (stored snapshot; changes no number) or None
     consensus: Optional[dict] = None  # consensus.compare: model vs street (comparison only) or None
+    scores: object = None  # scores.HealthScores (industrial only)
+    pptx_path: Optional[str] = None  # <SYMBOL>_Pitch_Deck.pptx (--pptx; industrial only)
 
     @property
     def is_final(self) -> bool:
@@ -178,9 +182,19 @@ def analyse(symbol: str, cache_dir: str | Path = "cache", offline: bool = False,
         from .errors import DataValidationError
 
         raise DataValidationError(no_value)
+    from types import SimpleNamespace
+
+    from .valuation import dividend_discount
+
+    # DDM cross-check: never in method_values, the weights, the target or the rating
+    val.ddm = dividend_discount(SimpleNamespace(fin=fin, forecast=forecast, drivers=drivers, valuation=val), cfg)
     tech = (compute_technicals(snap.dates, snap.closes, md.index_close, price=snap.price, price_date=snap.price_date,
-                               high_52=snap.high_52, low_52=snap.low_52) if snap.closes else None)
-    flags = run_checks(fin, drivers, val, md, cfg, peers=peers, snapshot=snap, analyst=analyst)
+                               high_52=snap.high_52, low_52=snap.low_52, extended=True,
+                               risk_free=cfg.get("risk_free_rate")) if snap.closes else None)
+    from .scores import compute_scores
+
+    health = compute_scores(fin, forecast, drivers, val, md, cfg)
+    flags = run_checks(fin, drivers, val, md, cfg, peers=peers, snapshot=snap, analyst=analyst, scores=health)
     from . import consensus as consensus_mod, monte_carlo as monte_carlo_mod
 
     # comparison and simulation only: neither changes the forecast, the target or the rating
@@ -204,10 +218,12 @@ def analyse(symbol: str, cache_dir: str | Path = "cache", offline: bool = False,
                      peers=peers, technicals=tech, snapshot=snap, flags=flags, analyst=analyst, warnings=warnings,
                      documents=list(getattr(raw, "documents", []) or []), ar_cover=ar_cover, segment_history=seg_hist,
                      pledge_filings=list(pledge_filings), filing_notes=filing_notes, draft_inputs=draft,
-                     monte_carlo=mc, consensus=cons)
+                     monte_carlo=mc, consensus=cons, scores=health)
 
 
-def write_outputs(res: RunResult, output_dir: str | Path = "output", make_pdf: bool = True) -> RunResult:
+def write_outputs(res: RunResult, output_dir: str | Path = "output", make_pdf: bool = True,
+                  make_pptx: bool = False) -> RunResult:
+    """``make_pptx`` also writes ``<SYMBOL>_Pitch_Deck.pptx`` (report/deck.py); a lender run writes no deck."""
     from .excel_writer import write_model
 
     from . import history
@@ -241,6 +257,14 @@ def write_outputs(res: RunResult, output_dir: str | Path = "output", make_pdf: b
         pdf = out / f"{sym}_Equity_Research_Report.pdf"
         write_pdf(pdf, res)
         res.pdf_path = str(pdf)
+    if make_pptx:  # an extra view: a deck failure leaves the pack and the summary to be written, with a warning
+        try:
+            from .report.deck import write_deck
+
+            res.pptx_path = write_deck(out / f"{sym}_Pitch_Deck.pptx", res)
+        except Exception as exc:
+            res.pptx_path = None
+            res.warnings.append(f"Pitch deck not written ({exc.__class__.__name__}: {exc}).")
     from .draft_inputs import draft_filename
     from .research_pack import write_research_pack
 
@@ -265,6 +289,15 @@ def _consensus_summary(res) -> Optional[dict]:
     from .consensus import to_summary
 
     return to_summary(res.consensus)
+
+
+def _ddm_summary(v) -> Optional[dict]:
+    """Dividend discount cross-check (never part of the target or the rating); None when not computed."""
+    d = getattr(v, "ddm", None)
+    if d is None:
+        return None
+    return {"value": _r(d.value, 2), "value_12m": _r(d.value_12m, 2), "payout_terminal": _r(d.payout_terminal),
+            "roe_terminal": _r(d.roe_last), "reason": d.reason}
 
 
 def summary_dict(res: RunResult) -> dict:
@@ -351,8 +384,11 @@ def summary_dict(res: RunResult) -> dict:
             # context only, never part of the target or the rating (null when switched off / not available)
             "monte_carlo": res.monte_carlo.to_dict() if res.monte_carlo is not None else None,
             "consensus": _consensus_summary(res),
+            "ddm": _ddm_summary(v),
         },
         "revenue_build": res.drivers.revenue_build.to_dict() if res.drivers.revenue_build is not None else None,
+        # uses of cash from operations over the window and operating leverage (equity_agent/capital_allocation.py)
+        "capital_allocation": ca_summary_block(capital_allocation(res)),
         "flags": [fl.to_dict() for fl in res.flags],
         "flags_by_category": {"model": [fl.code for fl in model_flags(res.flags)],
                               "company": [fl.code for fl in company_flags(res.flags)]},
@@ -381,10 +417,67 @@ def summary_dict(res: RunResult) -> dict:
                                  "rows": [{k: (_r(x) if k == "change" else x) for k, x in row.items()}
                                           for row in res.estimate_changes]}
                                 if res.history_previous else None),
+        # latest reported and FY1 ratios plus the latest health scores, for the sector report (sector_report.py)
+        "key_ratios": key_ratios(res),
+        # every health score and component by reported year, as on the Scores sheet (None without scores)
+        "scores": scores_summary(res),
+        "headline": (res.narrative.text(res.narrative.get("headline"))
+                     if res.narrative is not None and res.narrative.get("headline") else None),
         "files": {"excel": res.xlsx_path, "pdf": res.pdf_path, "research_pack": res.pack_path,
-                  "history": res.history_path, "analyst_inputs_draft": res.draft_path},
+                  "history": res.history_path, "analyst_inputs_draft": res.draft_path, "pptx": res.pptx_path},
         "warnings": res.warnings,
     }
+
+
+KEY_RATIO_KEYS = ("revenue_growth", "ebitda_margin", "net_margin", "roe", "roce", "roic", "net_debt_ebitda", "pe",
+                  "ev_ebitda", "pb", "dividend_yield", "dol", "incremental_ebitda_margin")
+HEALTH_KEYS = (("alt_z", "alt_zone"), ("pio_f", "pio_zone"), ("ben_m", "ben_zone"), ("ohl_p", "ohl_zone"),
+               ("slo_ratio", "slo_zone"), ("mon_c", "mon_zone"))
+
+
+def key_ratios(res: RunResult) -> dict:
+    """``{latest, fy1, health}``: the last reported year's and the first forecast year's ratios, read from
+    ``ratios.annual`` / ``extended`` / ``multiples`` (at the current price) / ``operating_leverage`` (EBITDA margin
+    = EBITDA / revenue), and the latest health scores and zones from ``res.scores`` (None without scores)."""
+    from .ratios import _pos_div, annual, extended, multiples, operating_leverage
+
+    f, fc = res.fin, res.forecast
+    an, ext = annual(res), extended(res)
+    mul, ol = multiples(res, f.price, ext), operating_leverage(res, ext)
+    sales = list(f.lines["sales"]) + list(fc.lines["sales"])
+    ebitda = list(f.lines["ebitda"]) + list(fc.lines["ebitda"])
+    labels = list(f.year_labels) + list(fc.year_labels)
+    src = {"revenue_growth": ol["sales_growth"], "ebitda_margin": [_pos_div(e, s) for e, s in zip(ebitda, sales)],
+           "net_margin": ext["net_margin"], "roe": an["roe"], "roce": an["roce"], "roic": ext["roic"],
+           "net_debt_ebitda": ext["net_debt_ebitda"], "pe": mul["pe"], "ev_ebitda": mul["ev_ebitda"],
+           "pb": mul["pb"], "dividend_yield": mul["div_yield"], "dol": ol["dol"],
+           "incremental_ebitda_margin": ol["incremental_ebitda_margin"]}
+
+    def year(i: int) -> Optional[dict]:
+        if i >= len(labels):
+            return None
+        return {"label": labels[i], **{k: _r(src[k][i], 6) for k in KEY_RATIO_KEYS}}
+
+    sc = res.scores
+    health = None
+    if sc is not None:
+        health = {"variant_label": sc.variant_label}
+        for key, zone in HEALTH_KEYS:
+            health[key] = _r(sc.latest(key), 6) if key in sc.series else None
+            health[zone] = sc.latest(zone) if zone in sc.zones else None
+    return {"latest": year(f.n - 1), "fy1": year(f.n), "health": health}
+
+
+def scores_summary(res: RunResult) -> Optional[dict]:
+    """``res.scores.to_dict()`` with the numbers rounded to 6 decimals, plus ``row_labels`` (the Scores sheet label
+    of every series and zone key); None without scores (lenders)."""
+    sc = getattr(res, "scores", None)
+    if sc is None:
+        return None
+    d = sc.to_dict()
+    d["series"] = {k: [_r(x, 6) for x in v] for k, v in d["series"].items()}
+    d["row_labels"] = sc.row_labels
+    return d
 
 
 def write_summary(res: RunResult, out: Path) -> Path:

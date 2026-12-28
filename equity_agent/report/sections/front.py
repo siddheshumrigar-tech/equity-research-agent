@@ -10,6 +10,7 @@ from ...model_engine import forecast_revenue_cagr
 from ..common import R
 from ..metrics import key_metrics, window
 from ..styles import CONTENT_W, INK, MUTED, RATING_COLOURS, RS, SHADE, c, data_table, fmt_num, fmt_pct, fmt_x, tint, fmt_signed
+from .scorecard import front_score_line
 
 MAIN_SHARE = 0.655
 GAP = 12
@@ -233,6 +234,9 @@ def front_page(r: R) -> list:
     main += [Spacer(1, 4), Paragraph("Key financials and valuation", st["h3"]), _key_financials(r, wm),
              Paragraph("Source: Screener.in (A = reported), model estimates (E). Multiples at the current price and "
                        "enterprise value. EPS for reported years as reported.", st["source"])]
+    line = front_score_line(res)
+    if line is not None:
+        main.append(Paragraph(line, st["small"]))
     fc = res.forecast
     labels = f.year_labels[-6:] + fc.year_labels
     sales = f.lines["sales"][-6:] + fc.lines["sales"]

@@ -721,7 +721,8 @@ def test_server_file_list_covers_a_lenders_outputs(tmp_path, monkeypatch):
     written = sorted(str(p.relative_to(out)) for p in out.rglob("*") if p.is_file())
     listed = output_files(out, "AUBANK")
     assert sorted(f["name"] for f in listed) == written  # every file a lender run writes is on the allow-list
-    assert [f["key"] for f in listed] == [k for k, _, _ in OUTPUT_FILES if k != "analyst_inputs_draft"]
+    # a lender writes no draft analyst inputs and no pitch deck (--pptx is for non-financial companies)
+    assert [f["key"] for f in listed] == [k for k, _, _ in OUTPUT_FILES if k not in ("analyst_inputs_draft", "pptx")]
     assert {f["key"] for f in listed} == {"excel", "pdf", "summary", "research_pack", "narrative", "analyst_inputs",
                                           "history"}
     assert all(f["bytes"] > 0 and len(f["sha256"]) == 64 for f in listed)

@@ -15,10 +15,10 @@ from reportlab.platypus import KeepTogether, Paragraph, Spacer, Table, TableStyl
 from ..common import R, pair
 from ..layout import section_title
 from ..metrics import key_metrics
-from ..styles import CONTENT_W, HALF_W, MUTED, RS, c, data_table, fmt_pct, tint
+from ..styles import CONTENT_W, HALF_W, MUTED, RS, c, data_table, fmt_num, fmt_pct, tint
 from ...analyst_inputs import source_text
 from ...ratios import annual
-from ...narrative import ESG, PESTLE, PORTER_FORCES, PORTER_LABELS, SWOT, THESIS_EXHIBITS
+from ...narrative import ESG, PESTLE, PORTER_FORCES, PORTER_LABELS, SWOT, THESIS_EXHIBITS, _filled, market_cagr
 
 RATING_COL = {"low": "15803D", "moderate": "B45309", "high": "B91C1C"}
 SWOT_LABELS = {"strengths": "Strengths", "weaknesses": "Weaknesses", "opportunities": "Opportunities",
@@ -346,8 +346,63 @@ def _market_share(r: R):
     return r.ex.make(f"Market share: {r.N(metric)}", t, src)
 
 
+def _size(v) -> str:
+    return fmt_num(v, 0 if abs(float(v)) >= 100 or float(v).is_integer() else 1)
+
+
+def _market_sizing(r: R):
+    """Sourced market sizes (TAM / SAM / SOM) as reported by the cited research; the engine adds only the CAGR."""
+    ms = r.nar.get("market_sizing") if r.nar is not None else None
+    rows_in = [x for x in ((ms or {}).get("markets") or []) if isinstance(x, dict)] if isinstance(ms, dict) else []
+    if not rows_in:
+        return None
+    rows = [[r.P(h, "thl" if i in (0, 2, 6) else "th") for i, h in
+             enumerate(("Market", "Level", "Metric", "Base (year)", "Target (year)", "CAGR", "Source"))]]
+    for x in rows_in:
+        tgt = (f"{_size(x['target_value'])} ({escape(str(x.get('target_year')))})"
+               if x.get("target_value") is not None and x.get("target_year") is not None else "n/a")
+        rows.append([r.P(r.N(str(x.get("market", ""))), "tdl"), r.P(escape(str(x.get("level", ""))), "td"),
+                     r.P(r.N(str(x.get("metric", ""))), "tdl"),
+                     r.P(f"{_size(x['base_value'])} ({escape(str(x.get('base_year')))})", "td"),
+                     r.P(tgt, "td"), r.P(fmt_pct(market_cagr(x), 1), "td"),
+                     r.P(_cites(r, x.get("source_ids")).strip() or "n/a", "small")])
+    t = data_table(r.theme, rows, [CONTENT_W * w for w in (0.20, 0.07, 0.21, 0.13, 0.13, 0.08, 0.18)])
+    t.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP")]))
+    content = (_paras(r, ms["text"], "small") + [Spacer(1, 3)] if _filled(ms.get("text")) else []) + [t]
+    ids = sorted({int(i) for x in rows_in for i in (x.get("source_ids") or []) if str(i).isdigit()})
+    titles = {s["id"]: s.get("title", "") for s in r.nar.sources}
+    src = ("; ".join(f"[{i}] {titles.get(i, '')}" for i in ids) or "Analyst narrative") + \
+        ". CAGR = (target / base)^(1 / years) - 1, computed by the model from the cited values."
+    metric = str(rows_in[0].get("metric", "")).strip()
+    return r.ex.make(f"Market size: {r.N(metric)}", content, src)
+
+
+def _value_chain(r: R):
+    """One row per value-chain stage with the company's role shaded (present / partial / absent)."""
+    vc = r.nar.get("value_chain") if r.nar is not None else None
+    stages = [s for s in ((vc or {}).get("stages") or []) if isinstance(s, dict)] if isinstance(vc, dict) else []
+    if not stages:
+        return None
+    shade = {"present": tint(r.theme.accent, 0.75), "partial": tint(r.theme.accent, 0.9), "absent": "E5E7EB"}
+    rows = [[r.P("Stage", "thl"), r.P("Company role", "th"), r.P("What happens", "thl"), r.P("Key players", "thl")]]
+    styles = [("VALIGN", (0, 0), (-1, -1), "TOP")]
+    for i, s in enumerate(stages, 1):
+        role = str(s.get("company_role", ""))
+        kp = s.get("key_players")
+        kp = ", ".join(str(k) for k in kp) if isinstance(kp, list) else str(kp or "")
+        rows.append([r.P(r.N(str(s.get("stage", ""))), "tdlb"), r.P(f"<b>{escape(role.title())}</b>", "td"),
+                     r.P(r.N(str(s.get("description", ""))), "tdl"), r.P(r.N(kp) if kp else "n/a", "tdl")])
+        if role in shade:
+            styles.append(("BACKGROUND", (1, i), (1, i), c(shade[role])))
+    t = data_table(r.theme, rows, [CONTENT_W * w for w in (0.18, 0.12, 0.45, 0.25)])
+    t.setStyle(TableStyle(styles))
+    content = (_paras(r, vc["text"], "small") + [Spacer(1, 3)] if _filled(vc.get("text")) else []) + [t]
+    texts = [vc.get("text")] + [s.get("description") for s in stages]
+    return r.ex.make("Value chain and the company's position", content, _src_names(r, texts))
+
+
 def industry(r: R, num: int) -> list:
-    if not any(_has(r, k) for k in ("industry", "market_share", "porter", "swot")):
+    if not any(_has(r, k) for k in ("industry", "market_share", "market_sizing", "value_chain", "porter", "swot")):
         return []
     nar = r.nar
     out = section_title(r.theme, "Industry and competitive position", num)
@@ -356,6 +411,9 @@ def industry(r: R, num: int) -> list:
     ms = _market_share(r)
     if ms is not None:
         out.append(ms)
+    for ex in (_market_sizing(r), _value_chain(r)):
+        if ex is not None:
+            out.append(ex)
     porter = {k: v for k, v in (nar.get("porter") or {}).items() if k in PORTER_FORCES}
     if porter:
         n_hi = sum(1 for v in porter.values() if v["rating"] == "high")

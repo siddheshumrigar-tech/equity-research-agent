@@ -17,6 +17,12 @@ lender model (`equity_agent/bank/`): forecast on total assets, valuation on resi
 2. A broker-style PDF research report that uses the same numbers.
 3. `summary.json` and `research_pack.json` for the host AI agent.
 
+Optional outputs for non-financial companies, each behind its own flag: a pitch deck from the same numbers as the PDF
+(`--pptx`), an earnings preview before results and an earnings recap after them (`--earnings-preview`,
+`--earnings-recap`; JSON + one-page PDF), and in coverage mode a sector report over the list (`--sector-report`).
+The PDF and the workbook also carry operating leverage and capital allocation and a dividend discount cross-check
+that never changes the target; market sizing and the value chain come only from the host agent's sourced research.
+
 ## Users
 
 * Students, finance-cell members and retail analysts who want an institutional-style starting point.
@@ -53,6 +59,8 @@ lender model (`equity_agent/bank/`): forecast on total assets, valuation on resi
 
 * CLI flags in `generate_equity_report.py` and the exit codes: 0 ok, 1 other, 2 symbol not found, 3 company type not supported (insurers, holding companies), 4 data
   validation, 5 network, 6 narrative / analyst inputs invalid.
-* Output file names under `output/` and `pdf_report.write_pdf(path, res)`.
+* Output file names under `output/` and `pdf_report.write_pdf(path, res)`, including the optional
+  `<SYMBOL>_Pitch_Deck.pptx`, `<SYMBOL>_earnings_preview.json` / `.pdf`, `<SYMBOL>_earnings_recap.json` / `.pdf`
+  and `sector_report.json` / `sector_report.pdf` (next to `coverage.json`).
 * `coverage.json` (per-ticker keys and the batch exit-code rule) and the `<SYMBOL>_what_changed.json` note.
 * The host-agent contract in `AGENT.md`.

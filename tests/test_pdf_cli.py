@@ -16,7 +16,9 @@ def _pdf_text(path):
 def test_pdf_uses_engine_numbers(built_asian):
     pages, text = _pdf_text(built_asian.pdf_path)
     v, f = built_asian.valuation, built_asian.fin
-    assert 5 <= pages <= 14
+    # 15 since the financial health scorecard section (one more section after the technicals), 16 since the
+    # operating leverage and capital allocation section after the scorecard
+    assert 5 <= pages <= 16
     assert f"{v.target_price:,.0f}" in text
     assert v.rating in text
     assert "DRAFT" in text  # no narrative yet

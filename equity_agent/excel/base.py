@@ -29,6 +29,9 @@ S_CHK = "Checks"
 S_MC = "Monte Carlo"
 S_RB = "Revenue Build"
 S_RAT = "Ratios"
+S_SCORES = "Scores"
+S_CAP = "Capital Allocation"
+S_DDM = "DDM Valuation"
 BUILD_FILL = "E2EFDA"  # Drivers cells that link to the revenue build
 
 F_NUM = '#,##0;(#,##0);0'

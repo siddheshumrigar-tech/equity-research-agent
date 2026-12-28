@@ -1,4 +1,5 @@
-"""Technical view: price with 50/200-day averages, support / resistance, RSI(14), returns, computed commentary."""
+"""Technical view: price with 50/200-day averages, support / resistance, RSI(14), returns, computed commentary;
+with extended technicals (industrial report) also Bollinger Bands, MACD, volatility, Sharpe and maximum drawdown."""
 from __future__ import annotations
 
 from datetime import datetime
@@ -82,7 +83,93 @@ def technical_commentary(t) -> List[str]:
             s += (f", {fmt_pp(abs(rel), 1, False)} {'ahead of' if rel >= 0 else 'behind'} the Nifty 50 "
                   f"({fmt_pct(a - rel, 1, True)})")
         out.append(s + ".")
+    if t.macd is not None:
+        out += _extended_commentary(t)
     return out
+
+
+def _dec(v: Optional[float], d: int = 2) -> str:
+    """Plain decimal: a leading minus for negatives, no '-0' (fmt_signed) and no '+' on positives (fmt_num)."""
+    if v is None:
+        return "n/a"
+    return fmt_signed(v, d) if v < 0 else fmt_num(v, d)
+
+
+def _side(a: float, b: Optional[float]) -> str:
+    if b is None:
+        return "with no signal line yet"
+    return "above" if a > b else ("below" if a < b else "level with")
+
+
+def _pct_b_reading(v: Optional[float]) -> str:
+    if v is None:
+        return "bands of zero width"
+    if v > 1:
+        return "above the upper band"
+    if v < 0:
+        return "below the lower band"
+    return "inside the bands"
+
+
+def _extended_commentary(t) -> List[str]:
+    out = []
+    s = f"<b>MACD.</b> MACD(12, 26, 9) is {_dec(t.macd)}, {_side(t.macd, t.macd_signal)} its signal line"
+    if t.macd_signal is not None:
+        s += f" ({_dec(t.macd_signal)}); the histogram is {_dec(t.macd_hist)}"
+    s += "."
+    if t.macd_cross:
+        s += (f" The last cross was {t.macd_cross} (MACD crossing {'above' if t.macd_cross == 'bullish' else 'below'}"
+              f" the signal) on {_date(t.macd_cross_date)}.")
+    else:
+        s += " No MACD / signal cross in the history held."
+    out.append(s)
+    if t.bb_upper is not None:
+        out.append(f"<b>Bollinger Bands.</b> The 20-day bands run from {RS}{t.bb_lower:,.0f} to {RS}{t.bb_upper:,.0f} "
+                   f"around the {RS}{t.bb_middle:,.0f} average; %B is {_dec(t.bb_pct_b)} "
+                   f"({_pct_b_reading(t.bb_pct_b)}) and the bandwidth is {fmt_pct(t.bb_bandwidth)} of the average.")
+    if t.volatility is None:
+        out.append("<b>Risk.</b> Fewer than 60 daily returns, so volatility, Sharpe ratio and drawdown are not "
+                   "available.")
+        return out
+    s = f"<b>Risk.</b> One-year volatility is {fmt_pct(t.volatility)} (annualised standard deviation of daily returns)"
+    if t.sharpe is not None:
+        s += f"; the Sharpe ratio is {_dec(t.sharpe)} against a risk-free rate of {fmt_pct(t.risk_free, 2)}."
+    else:
+        s += "; the Sharpe ratio is not available (no risk-free rate or zero volatility)."
+    if t.drawdown_trough_date:
+        s += (f" The maximum drawdown over the last {CHART_DAYS} sessions was {fmt_pct(abs(t.max_drawdown))}, from the "
+              f"{_date(t.drawdown_peak_date)} peak to the {_date(t.drawdown_trough_date)} trough.")
+    else:
+        s += f" The price did not fall below a running high in the last {CHART_DAYS} sessions (no drawdown)."
+    out.append(s)
+    return out
+
+
+def _risk_table(r: R, t):
+    rows = [[r.P("Indicator", "thl"), r.P("Value", "th"), r.P("Reading", "th")]]
+
+    def add(lab, val, reading=""):
+        rows.append([r.P(lab, "tdl"), r.P(val, "td"), r.P(reading, "td")])
+
+    add("MACD (12-day minus 26-day EMA)", _dec(t.macd),
+        _side(t.macd, t.macd_signal) + " signal" if t.macd_signal is not None else "no signal line yet")
+    add("Signal (9-day EMA of MACD)", _dec(t.macd_signal))
+    add("Histogram (MACD minus signal)", _dec(t.macd_hist),
+        "" if t.macd_hist is None else ("positive" if t.macd_hist > 0 else ("negative" if t.macd_hist < 0 else "zero")))
+    add("Last MACD / signal cross", "",
+        f"{t.macd_cross.capitalize()}, {_date(t.macd_cross_date)}" if t.macd_cross else "None in history")
+    add(f"Bollinger upper ({RS})", fmt_num(t.bb_upper, 0), "20-day average + 2 SD")
+    add(f"Bollinger middle ({RS})", fmt_num(t.bb_middle, 0), "20-day average")
+    add(f"Bollinger lower ({RS})", fmt_num(t.bb_lower, 0), "20-day average - 2 SD")
+    add("%B", _dec(t.bb_pct_b), _pct_b_reading(t.bb_pct_b))
+    add("Bandwidth", fmt_pct(t.bb_bandwidth), "(upper - lower) / middle")
+    add("Volatility, 1 year (annualised)", fmt_pct(t.volatility), "SD of daily returns x sqrt(252)")
+    add("Sharpe ratio, 1 year", _dec(t.sharpe),
+        f"risk-free rate {fmt_pct(t.risk_free, 2)}" if t.risk_free is not None else "no risk-free rate")
+    add(f"Maximum drawdown, last {CHART_DAYS} sessions", fmt_pct(t.max_drawdown),
+        f"peak {_date(t.drawdown_peak_date)}, trough {_date(t.drawdown_trough_date)}" if t.drawdown_trough_date
+        else ("no drawdown" if t.max_drawdown is not None else ""))
+    return data_table(r.theme, rows, [CONTENT_W * 0.38, CONTENT_W * 0.18, CONTENT_W * 0.44], total_rows=())
 
 
 def _levels_table(r: R, t):
@@ -135,23 +222,41 @@ def technical_view(r: R, num: int) -> list:
     out.append(r.P("The rating and target rest on the 12-month valuation. This page shows where the price stands "
                    "on standard indicators, computed from daily closes, as context for timing; it is not an input "
                    "to the target.", "small"))
-    for s in technical_commentary(t):
-        out.append(Paragraph(s, r.st["bul"], bulletText="■"))
+    ext = t.macd is not None
+    lines = technical_commentary(t)
+    k = len(_extended_commentary(t)) if ext else 0
+    bullets = lambda ls: out.extend(Paragraph(s, r.st["bul"], bulletText="■") for s in ls)
+    bullets(lines[:len(lines) - k])
     n = min(CHART_DAYS, len(md.price_close))
     cut = lambda vals: list(vals[-n:])
-    h = 330
+    # extended: three panels in the same exhibit height as the two-panel chart (322 pt + one more source line), so the
+    # page breaks up to the chart stay as on the plain page; the new bullets and table follow it and can move on
+    h = 322 if ext else 330
+    extra = (dict(bb_upper=cut(t.bb_upper_series), bb_lower=cut(t.bb_lower_series), macd=cut(t.macd_series),
+                  macd_signal=cut(t.macd_signal_series)) if ext else {})
     p = r.charts.technical("tech_price", cut(md.price_dates), cut(md.price_close), cut(t.sma50_series),
                            cut(t.sma200_series), cut(t.rsi_series), t.supports, t.resistances, CONTENT_W, h,
-                           label=f"{f.symbol} close")
-    out.append(r.ex.make(f"Price, 50/200-day averages, support / resistance and RSI(14), last {n} sessions",
-                         r.img(p, CONTENT_W, h),
+                           label=f"{f.symbol} close", **extra)
+    title = (f"Price, averages, Bollinger Bands, support / resistance, RSI(14) and MACD, last {n} sessions" if ext
+             else f"Price, 50/200-day averages, support / resistance and RSI(14), last {n} sessions")
+    out.append(r.ex.make(title, r.img(p, CONTENT_W, h),
                          f"yfinance daily closes ({f.symbol}.NS) to {_date(t.last_date)}. Averages are simple; RSI "
                          "uses Wilder smoothing. Support / resistance = closes that are the low / high of the "
-                         "surrounding 21 sessions over the last year, grouped within 2%."))
+                         "surrounding 21 sessions over the last year, grouped within 2%."
+                         + (" Bollinger Bands = 20-day average +/- 2 SD. MACD = 12-day minus 26-day EMA, signal = "
+                            "9-day EMA of MACD, bars = MACD minus signal." if ext else "")))
+    bullets(lines[len(lines) - k:])
     left = r.ex.make("Technical levels", _levels_table(r, t),
                      "yfinance, computed. Resistances above and supports below the price; 52-week range as on page 1.")
     right = r.ex.make("Price performance vs the Nifty 50", _returns_table(r, t),
                       "yfinance; 1M / 3M / 6M / 12M = 21 / 63 / 126 / 252 sessions. Relative = stock minus index "
                       "return.")
     out.append(pair(left, right))
+    if ext:
+        out.append(r.ex.make("Momentum and risk indicators", _risk_table(r, t),
+                             f"yfinance daily closes, last {CHART_DAYS} sessions; EMAs seeded with the simple average "
+                             "of their first n closes; Bollinger SD = population SD of the last 20 closes; %B = "
+                             "(close - lower) / (upper - lower); volatility = sample SD of daily returns x sqrt(252); "
+                             "Sharpe = (mean daily return x 252 - risk-free rate) / volatility, risk-free rate from "
+                             "config/market.json; drawdown = close / running high - 1."))
     return out

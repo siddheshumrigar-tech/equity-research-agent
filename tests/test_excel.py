@@ -10,8 +10,8 @@ from equity_agent.excel_writer import DCF_ROWS
 
 EXPECTED_SHEETS = ["Cover Page", "Dashboard", "Drivers", "Analyst Inputs", "Cost Breakdown", "Revenue Build",
                    "Income Statement",
-                   "Quarterly", "PP&E Schedule", "Working Capital", "Cash Flow", "Balance Sheet", "Schedules", "Ratios",
-                   "CAPM & WACC", "DCF Valuation",
+                   "Quarterly", "PP&E Schedule", "Working Capital", "Cash Flow", "Balance Sheet", "Schedules", "Ratios", "Scores",
+                   "Capital Allocation", "CAPM & WACC", "DCF Valuation", "DDM Valuation",
                    "Valuation Summary", "Peers", "Scenarios", "Checks", "Dashboard_Calc"]
 
 

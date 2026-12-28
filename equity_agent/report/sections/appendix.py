@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import re
-from typing import List
+from typing import List, Optional
 from urllib.parse import urlparse
 from xml.sax.saxutils import escape
 
@@ -11,6 +11,7 @@ from reportlab.platypus import Paragraph, Spacer
 from ..common import R
 from ..layout import section_title
 from ..styles import CONTENT_W, RS, data_table, fmt_num, fmt_pct, fmt_pp, fmt_rs
+from ...analyst_inputs import PRIMARY_RESEARCH_TYPES, source_type
 from ...drivers import DRIVER_ORDER
 
 _OUTCOME_LABELS = {
@@ -384,6 +385,19 @@ def analyst_sources(res) -> List[str]:
     return seen
 
 
+PRIMARY_RESEARCH_NOTE = ("Some facts come from channel checks or expert calls (primary research recorded by the "
+                         "analyst); they cannot be checked against public documents, and no material non-public "
+                         "information is used.")
+
+
+def primary_research_note(res) -> Optional[str]:
+    """The primary-research disclosure when a narrative or analyst-input source is a channel check or expert call."""
+    nar = getattr(res, "narrative", None)
+    types = [s.get("type") for s in ((nar.get("sources") if nar is not None else None) or []) if isinstance(s, dict)]
+    types += [source_type(t) for t in analyst_sources(res)]
+    return PRIMARY_RESEARCH_NOTE if any(t in PRIMARY_RESEARCH_TYPES for t in types) else None
+
+
 def data_notes(r: R, num: int) -> list:
     res = r.res
     out = section_title(r.theme, "Data notes, sources and methodology", num)
@@ -469,20 +483,18 @@ def _rating_rows(r: R) -> list:
     return rows
 
 
-def disclosures(r: R) -> list:
+INTERESTS_TEXT = ("The software and its authors hold no position in the securities discussed, provide no services to "
+                  "and receive no compensation from the companies covered.")
+
+
+def preparation_text(res, markup: bool = True,
+                     sources_where: str = "listed above") -> str:
+    """The disclosures' preparation sentence (who prepared the run, who wrote the narrative, review status, primary
+    research), shared by the PDF (``markup``: reviewer names XML-escaped) and the pitch deck (plain text)."""
     from datetime import date
 
-    from reportlab.platypus import KeepTogether
-
-    st = r.st
-    res = r.res
     v, f = res.valuation, res.fin
-    out = [Spacer(1, 6), Paragraph("Disclosures", st["h2"])]
-    rows = [[r.P("Rating", "thl"), r.P("12-month expected total return (price upside + dividend yield)", "thl")]]
-    for lab, band in _rating_rows(r):
-        rows.append([r.P(f"<b>{lab}</b>" + (" (this report)" if lab == v.rating else ""), "tdl"), r.P(band, "tdl")])
-    table = data_table(r.theme, rows, [CONTENT_W * 0.25, CONTENT_W * 0.75])
-    out.append(KeepTogether([Paragraph("Rating definitions", st["h3"]), table]))
+    esc = escape if markup else str
     nar = res.narrative
     prep = (f"Prepared on {date.fromisoformat(v.valuation_date):%d %B %Y} by equity-research-agent, an open-source model, "
             f"from public data (Screener.in, yfinance). The price used is {f.price:,.2f} (Screener.in, fetched "
@@ -490,21 +502,37 @@ def disclosures(r: R) -> list:
     if nar is not None:
         who = nar.get("prepared_by") or "the host AI agent"
         prep += (f" Qualitative sections, flag responses and analyst inputs were written by {who}, an AI agent, from the "
-                 "numbered sources listed above.")
+                 f"numbered sources {sources_where}.")
         rv = getattr(nar, "review", None)
         if rv:
-            prep += (f" Reviewed by {escape(str(rv['reviewed_by']))} ({escape(str(rv['role']))}) on "
+            prep += (f" Reviewed by {esc(str(rv['reviewed_by']))} ({esc(str(rv['role']))}) on "
                      f"{date.fromisoformat(rv['date']):%d %B %Y}.")
         else:
             prep += " Not reviewed by a human analyst."
     else:
         prep += " This is a draft: the qualitative sections have not been written and no analyst has reviewed it."
+    if primary_research_note(res):
+        prep += " " + PRIMARY_RESEARCH_NOTE
+    return prep
+
+
+def disclosures(r: R) -> list:
+    from reportlab.platypus import KeepTogether
+
+    st = r.st
+    res = r.res
+    v = res.valuation
+    out = [Spacer(1, 6), Paragraph("Disclosures", st["h2"])]
+    rows = [[r.P("Rating", "thl"), r.P("12-month expected total return (price upside + dividend yield)", "thl")]]
+    for lab, band in _rating_rows(r):
+        rows.append([r.P(f"<b>{lab}</b>" + (" (this report)" if lab == v.rating else ""), "tdl"), r.P(band, "tdl")])
+    table = data_table(r.theme, rows, [CONTENT_W * 0.25, CONTENT_W * 0.75])
+    out.append(KeepTogether([Paragraph("Rating definitions", st["h3"]), table]))
     items = [
         ("Status", "Model-generated research for education. It is not investment advice and is not a research report "
                    "under the SEBI (Research Analysts) Regulations, 2014."),
-        ("Preparation", prep),
-        ("Interests", "The software and its authors hold no position in the securities discussed, provide no services to "
-                      "and receive no compensation from the companies covered."),
+        ("Preparation", preparation_text(res)),
+        ("Interests", INTERESTS_TEXT),
         ("Limits", "Forecasts are model estimates driven by reported quarters, historical figures and long-run "
                    "anchors unless an analyst input with a source "
                    "replaces them, and will differ from outcomes. The target and rating are mechanical results of the "

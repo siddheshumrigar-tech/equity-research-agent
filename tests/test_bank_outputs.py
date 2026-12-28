@@ -49,9 +49,10 @@ def test_summary_has_the_industrial_top_level_shape_plus_lender_blocks(sym, res_
     res = lender_result(sym)
     s = lender_summary_dict(res)
     industrial = summary_dict(res_tata)
-    # the only industrial-only key is the revenue build; the coverage-mode keys (latest_quarter, estimates,
-    # guidance_scoring) are carried by lenders too
-    shared = set(industrial) - {"revenue_build"}
+    # industrial-only keys: the revenue build, capital allocation, the health scores and the sector report's key
+    # ratios and headline (lenders are listed in a sector report with the common fields only; they have no scores);
+    # the coverage-mode keys (latest_quarter, estimates, guidance_scoring) are carried by lenders too
+    shared = set(industrial) - {"revenue_build", "capital_allocation", "scores", "key_ratios", "headline"}
     assert shared <= set(s), shared - set(s)
     assert s["latest_quarter"] == res.fin.quarter_labels[-1] == "Sep 2026"
     assert list(s["estimates"]) == res.forecast.year_labels[:2]

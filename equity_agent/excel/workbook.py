@@ -15,9 +15,11 @@ from ..valuation import Valuation
 
 from .analyst_inputs import write_analyst_inputs
 from .base import S_COVER, S_DASH, S_DCF, S_VAL, Ctx
+from .capital_allocation import write_capital_allocation
 from .checks import write_checks
 from .cover import write_cover
 from .dcf import DCF_ROWS, write_dcf
+from .ddm import write_ddm
 from .drivers import _link_scenario_multiples, write_drivers
 from .finalize import _finalize
 from .layout import build_layouts
@@ -26,6 +28,7 @@ from .quarterly import write_quarterly
 from .ratios import write_ratios
 from .revenue_build import write_revenue_build
 from .scenarios import write_scenarios
+from .scores import write_scores
 from .schedules import write_schedules
 from .statements import (write_balance_sheet, write_cash_flow, write_cost_breakdown, write_income_statement, write_ppe,
                          write_working_capital)
@@ -69,6 +72,9 @@ def build_workbook(fin: CompanyFinancials, drivers: Drivers, forecast: Forecast,
     write_valuation_extras(wb, ctx)  # football field + implied multiples (needs the Scenarios rows)
     write_valuation_depth(wb, ctx)  # consensus comparison (Analyst Inputs) and the Monte Carlo snapshot sheet
     write_ratios(wb, ctx)
+    write_scores(wb, ctx)
+    write_capital_allocation(wb, ctx)  # after Scores: operating leverage and uses of cash from operations
+    write_ddm(wb, ctx)  # after DCF Valuation: dividend discount cross-check (not in the target)
     write_checks(wb, ctx)
     write_cover(wb, ctx)
     # sheet order: Valuation Summary before Peers

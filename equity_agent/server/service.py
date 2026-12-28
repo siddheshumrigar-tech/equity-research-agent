@@ -34,6 +34,7 @@ OUTPUT_FILES: Tuple[Tuple[str, str, str], ...] = (
     ("analyst_inputs", "{sym}_analyst_inputs.json", "application/json"),
     ("analyst_inputs_draft", "{sym}_analyst_inputs.draft.json", "application/json"),
     ("history", "history/{sym}.jsonl", "application/x-ndjson"),
+    ("pptx", "{sym}_Pitch_Deck.pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation"),
 )
 
 # Output files of a coverage-mode batch run: (key, file-name relative to the output dir, media type)
@@ -41,7 +42,33 @@ BATCH_FILES: Tuple[Tuple[str, str, str], ...] = (
     ("coverage_json", "coverage.json", "application/json"),
     ("coverage_excel", "coverage.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
     ("coverage_pdf", "coverage.pdf", "application/pdf"),
+    ("sector_report_json", "sector_report.json", "application/json"),
+    ("sector_report_pdf", "sector_report.pdf", "application/pdf"),
 )
+
+
+# Optional outputs listed only when the latest run recorded them (a stale copy from an earlier run is not served):
+# output key -> the summary's ``files`` key; batch key -> the ``coverage.json`` ``files`` key
+RECORDED_OUTPUTS = {"pptx": "pptx"}
+RECORDED_BATCH = {"sector_report_json": "sector_report_json", "sector_report_pdf": "sector_report_pdf"}
+
+
+def _recorded(output_dir, record_rel: str, files_key: str, rel: str) -> bool:
+    """True when the JSON record ``record_rel`` (the summary or coverage.json) lists ``rel`` under ``files``."""
+    try:
+        data = json.loads(confine(output_dir, record_rel).read_text(encoding="utf-8"))
+        name = (data.get("files") or {}).get(files_key)
+    except (OSError, ValueError, AttributeError, SecurityError):
+        return False
+    return isinstance(name, str) and bool(name) and Path(name).name == Path(rel).name
+
+
+def _current(output_dir, sym: str, key: str, rel: str) -> bool:
+    return key not in RECORDED_OUTPUTS or _recorded(output_dir, f"{sym}_summary.json", RECORDED_OUTPUTS[key], rel)
+
+
+def _current_batch(output_dir, key: str, rel: str) -> bool:
+    return key not in RECORDED_BATCH or _recorded(output_dir, "coverage.json", RECORDED_BATCH[key], rel)
 
 
 def fail(code: str, message: str, **extra) -> dict:
@@ -54,7 +81,7 @@ def output_files(output_dir, sym: str) -> List[dict]:
     for key, pattern, media in OUTPUT_FILES:
         rel = pattern.format(sym=sym)
         path = confine(output_dir, rel)
-        if not path.is_file():
+        if not path.is_file() or not _current(output_dir, sym, key, rel):
             continue
         stat = path.stat()
         found.append({
@@ -75,7 +102,7 @@ def output_file(output_dir, sym: str, key_or_name: str) -> Optional[Tuple[Path, 
         rel = pattern.format(sym=sym)
         if key_or_name in (key, rel, Path(rel).name):
             path = confine(output_dir, rel)
-            return (path, rel, media) if path.is_file() else None
+            return (path, rel, media) if path.is_file() and _current(output_dir, sym, key, rel) else None
     return None
 
 
@@ -84,7 +111,7 @@ def batch_files(output_dir) -> List[dict]:
     found = []
     for key, rel, media in BATCH_FILES:
         path = confine(output_dir, rel)
-        if not path.is_file():
+        if not path.is_file() or not _current_batch(output_dir, key, rel):
             continue
         stat = path.stat()
         found.append({
@@ -101,11 +128,11 @@ def batch_files(output_dir) -> List[dict]:
 
 def batch_file(output_dir, key: str, allow_filename: bool = False) -> Optional[Tuple[Path, str, str]]:
     """``(path, name, media type)`` of one allowed batch file by key (``coverage_json``, ``coverage_excel``,
-    ``coverage_pdf``), confined inside ``output_dir``."""
+    ``coverage_pdf``, ``sector_report_json``, ``sector_report_pdf``), confined inside ``output_dir``."""
     for k, rel, media in BATCH_FILES:
         if key == k or (allow_filename and key == rel):
             path = confine(output_dir, rel)
-            return (path, rel, media) if path.is_file() else None
+            return (path, rel, media) if path.is_file() and _current_batch(output_dir, k, rel) else None
     return None
 
 
@@ -192,10 +219,10 @@ class ToolService:
     # 1. start draft
     # ------------------------------------------------------------------ #
     def start_draft(self, ticker, refresh: bool = False, filing_urls: Optional[Iterable[str]] = None,
-                    token_id: str = DEFAULT_TOKEN_ID) -> dict:
+                    pptx: bool = False, token_id: str = DEFAULT_TOKEN_ID) -> dict:
         try:
             job, note = self.jobs.start_draft(ticker, refresh=bool(refresh), filing_urls=filing_urls,
-                                              token_id=token_id)
+                                              pptx=bool(pptx), token_id=token_id)
         except SecurityError as exc:
             return fail(exc.code, exc.message, **exc.extra)
         return {"ok": True, "started": not note, "note": note or None, "job": job.public(),
@@ -205,13 +232,13 @@ class ToolService:
     # 2. start render
     # ------------------------------------------------------------------ #
     def start_render(self, ticker, narrative: Union[Dict[str, Any], str],
-                     analyst_inputs: Optional[Union[Dict[str, Any], str]] = None,
+                     analyst_inputs: Optional[Union[Dict[str, Any], str]] = None, pptx: bool = False,
                      token_id: str = DEFAULT_TOKEN_ID) -> dict:
         try:
             normalise_ticker(ticker)
             nar_text, _ = self._content("narrative", narrative, required=True)
             ai_text, _ = self._content("analyst_inputs", analyst_inputs, required=False)
-            job, note = self.jobs.start_render(ticker, nar_text, ai_text, token_id=token_id)
+            job, note = self.jobs.start_render(ticker, nar_text, ai_text, pptx=bool(pptx), token_id=token_id)
         except SecurityError as exc:
             return fail(exc.code, exc.message, **exc.extra)
         return {"ok": True, "started": not note, "note": note or None, "job": job.public(),
@@ -222,13 +249,15 @@ class ToolService:
     # 2b. start batch (coverage mode)
     # ------------------------------------------------------------------ #
     def start_batch(self, tickers, refresh: bool = False, refresh_if_new_results: bool = False,
-                    fresh_hours: float = 24.0, token_id: str = DEFAULT_TOKEN_ID) -> dict:
+                    fresh_hours: float = 24.0, sector_report: bool = False,
+                    token_id: str = DEFAULT_TOKEN_ID) -> dict:
         try:
             job = self.jobs.start_batch(
                 tickers,
                 refresh=bool(refresh),
                 refresh_if_new_results=bool(refresh_if_new_results),
                 fresh_hours=fresh_hours,
+                sector_report=bool(sector_report),
                 token_id=token_id,
             )
         except SecurityError as exc:
@@ -492,8 +521,8 @@ class ToolService:
         if found is None:
             return {"key": key[:64], "ok": False,
                     "error": {"code": "not_found",
-                              "message": "Not one of the batch output files; use coverage_json, coverage_excel "
-                                         "or coverage_pdf."}}
+                              "message": "Not one of the batch output files; use coverage_json, coverage_excel, "
+                                         "coverage_pdf, sector_report_json or sector_report_pdf."}}
         return self._encode_file(key, *found)
 
     def _encode_file(self, key: str, path: Path, name: str, media: str) -> dict:

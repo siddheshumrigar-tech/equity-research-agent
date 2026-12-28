@@ -114,12 +114,12 @@ def test_eight_tools_are_listed(server):
     assert len(tools) == 8 and set(tools) == TOOLS
     for tool in tools.values():
         assert tool.description and "ctx" not in tool.inputSchema.get("properties", {})
-    assert set(tools["start_draft"].inputSchema["properties"]) == {"ticker", "refresh", "filing_urls"}
+    assert set(tools["start_draft"].inputSchema["properties"]) == {"ticker", "refresh", "filing_urls", "pptx"}
     assert tools["start_draft"].inputSchema["required"] == ["ticker"]
-    assert set(tools["start_render"].inputSchema["properties"]) == {"ticker", "narrative", "analyst_inputs"}
+    assert set(tools["start_render"].inputSchema["properties"]) == {"ticker", "narrative", "analyst_inputs", "pptx"}
     assert tools["start_render"].inputSchema["required"] == ["ticker", "narrative"]
     assert set(tools["start_batch"].inputSchema["properties"]) == {
-        "tickers", "refresh", "refresh_if_new_results", "fresh_hours",
+        "tickers", "refresh", "refresh_if_new_results", "fresh_hours", "sector_report",
     }
     assert tools["start_batch"].inputSchema["required"] == ["tickers"]
     assert set(tools["get_batch_coverage"].inputSchema["properties"]) == {"include_content"}

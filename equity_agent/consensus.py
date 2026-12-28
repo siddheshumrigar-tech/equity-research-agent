@@ -10,7 +10,9 @@ Two sources, each row labelled with its own:
   its year-ago EPS) is within ``YEAR_MATCH_TOLERANCE`` of the last reported year, otherwise they are left out (spike:
   ``docs/upgrade/step7-consensus-spike.md``).
 * **analyst input**: a sourced ``consensus`` block in ``analyst_inputs.json`` written by the host agent (a broker
-  note, an exchange or data-vendor page). Each figure it gives replaces the market-data figure for that row.
+  note, an exchange or data-vendor page). Each figure it gives replaces the market-data figure for that row. Its
+  optional ``quarters`` map (``{"Dec 2026": {revenue_cr, ebitda_cr, eps}}``) is the only source of quarterly
+  consensus; only the earnings preview / recap notes (``earnings_note.py``) read it.
 
 ``compare`` builds the rows (target, FY1 / FY2 revenue, EBITDA, EPS: model, consensus, difference, source);
 ``gap_flag`` raises ``CONSENSUS_GAP`` (low / medium, config ``checks.consensus_gap_low`` / ``_medium``) when the
@@ -151,19 +153,28 @@ def block_errors(block) -> List[str]:
     if est is not None and not isinstance(est, dict):
         errs.append("consensus.estimates must map a fiscal year (e.g. 'FY27') to {revenue_cr, ebitda_cr, eps}.")
         est = None
+    quarters = block.get("quarters")
+    if quarters is not None and not isinstance(quarters, dict):
+        errs.append("consensus.quarters must map a quarter (e.g. 'Dec 2026') to {revenue_cr, ebitda_cr, eps}.")
+        quarters = None
+    from .results_day import quarter_key
+
     any_est = False
-    for year, vals in (est or {}).items():
-        if not _FY.match(str(year)) or not isinstance(vals, dict):
-            errs.append(f"consensus.estimates: '{year}' must be a fiscal year like 'FY27' with an object of figures.")
-            continue
-        for k, v in vals.items():
-            if k not in ESTIMATE_KEYS:
-                errs.append(f"consensus.estimates.{year}: unknown figure '{k}' (use {', '.join(ESTIMATE_KEYS)}).")
-            elif _num(v) is None or (k != "eps" and _num(v) <= 0):
-                errs.append(f"consensus.estimates.{year}.{k} must be a number"
-                            + ("" if k == "eps" else " above 0") + ".")
-            else:
-                any_est = True
+    for name, period_ok, what, periods in (("estimates", lambda p: bool(_FY.match(p)), "a fiscal year like 'FY27'", est),
+                                           ("quarters", lambda p: quarter_key(p) is not None,
+                                            "a quarter like 'Dec 2026' (month and year)", quarters)):
+        for year, vals in (periods or {}).items():
+            if not period_ok(str(year)) or not isinstance(vals, dict):
+                errs.append(f"consensus.{name}: '{year}' must be {what} with an object of figures.")
+                continue
+            for k, v in vals.items():
+                if k not in ESTIMATE_KEYS:
+                    errs.append(f"consensus.{name}.{year}: unknown figure '{k}' (use {', '.join(ESTIMATE_KEYS)}).")
+                elif _num(v) is None or (k != "eps" and _num(v) <= 0):
+                    errs.append(f"consensus.{name}.{year}.{k} must be a number"
+                                + ("" if k == "eps" else " above 0") + ".")
+                else:
+                    any_est = True
     if block.get("target") is None and not any_est:
         errs.append("consensus: give a target or at least one estimate.")
     lo, hi, t = (_num(block.get(k)) for k in ("target_low", "target_high", "target"))
@@ -178,6 +189,7 @@ SCHEMA_EXAMPLE = {"as_of": "YYYY-MM-DD", "target": 3400, "target_low": 2900, "ta
                   "rating": "buy (free text, as the source states it)",
                   "estimates": {"FY27": {"revenue_cr": 293000, "ebitda_cr": 78000, "eps": 154.0},
                                 "FY28": {"revenue_cr": 307000, "eps": 161.0}},
+                  "quarters": {"Dec 2026": {"revenue_cr": 74500, "ebitda_cr": 19800, "eps": 38.5}},
                   "source": {"type": "other", "title": "Consensus page of a data vendor or a broker note",
                              "url": "https://...", "date": "YYYY-MM-DD"}}
 

@@ -23,9 +23,10 @@ from .service import ToolService, fail
 INSTRUCTIONS = """Equity Research Agent tool server (Indian NSE stocks; educational research, not investment advice).
 
 Two-step flow, without touching the server's file system:
-1. start_draft(ticker, refresh=False, filing_urls=None) -> job id. Poll job_status(job_id) until 'done'
-   (a draft can take minutes). Optional filing_urls (https:// .xml on NSE/BSE archive hosts) pre-fills
-   <SYMBOL>_analyst_inputs.draft.json (key 'analyst_inputs_draft' in get_summary_and_files).
+1. start_draft(ticker, refresh=False, filing_urls=None, pptx=False) -> job id. Poll job_status(job_id) until
+   'done' (a draft can take minutes). Optional filing_urls (https:// .xml on NSE/BSE archive hosts) pre-fills
+   <SYMBOL>_analyst_inputs.draft.json (key 'analyst_inputs_draft' in get_summary_and_files). pptx=true also
+   writes the pitch deck <SYMBOL>_Pitch_Deck.pptx (key 'pptx'; start_render takes pptx too).
 2. get_research_pack(ticker): numbers, flags_to_answer, tokens and the schemas for the two files you write.
 3. Research the company, then write narrative JSON (required) and analyst inputs JSON (optional).
    validate_inputs(ticker, narrative, analyst_inputs) returns every error and lint in seconds; fix and repeat.
@@ -35,9 +36,11 @@ Two-step flow, without touching the server's file system:
    capped at 1 MB by default (configurable via EQUITY_AGENT_SERVER_MAX_FILE_BYTES).
 
 Coverage mode (drafts only across 1-50 symbols):
-- start_batch(tickers, refresh=False, refresh_if_new_results=False, fresh_hours=24.0) -> job id.
+- start_batch(tickers, refresh=False, refresh_if_new_results=False, fresh_hours=24.0, sector_report=False)
+  -> job id. sector_report=true also writes sector_report.json / sector_report.pdf.
 - Poll job_status(job_id) until 'done', then call get_batch_coverage() for coverage.json and
-  coverage_json / coverage_excel / coverage_pdf files (or download GET /files/_batch/<key>).
+  coverage_json / coverage_excel / coverage_pdf / sector_report_json / sector_report_pdf files (or download
+  GET /files/_batch/<key>).
 
 A failed job carries the CLI exit code: 2 symbol not found, 3 company type not supported (insurers,
 financial holding / investment companies; banks and NBFCs run through the lender model),
@@ -104,34 +107,39 @@ def build_mcp(service: ToolService, cfg: ServerConfig):
 
     @mcp.tool()
     async def start_draft(ticker: str, ctx: Context, refresh: bool = False,
-                          filing_urls: Optional[List[str]] = None) -> dict:
+                          filing_urls: Optional[List[str]] = None, pptx: bool = False) -> dict:
         """Step 1. Start a draft run for an NSE symbol (e.g. TATATECH): downloads Screener.in and market data,
         builds the model, a watermarked draft report and the research pack. Optional `filing_urls` (up to 10
         https:// .xml results-filing URLs on the NSE/BSE archive hosts) ingests XBRL segment tables and writes
-        `<SYMBOL>_analyst_inputs.draft.json`. Returns a job id at once; poll job_status. If a job for the ticker
-        is already running, or a draft finished in the last 24 hours (without `filing_urls`), that job is returned
-        instead (started=false); pass refresh=true to force new data."""
-        return await call(ctx, service.start_draft, ticker, refresh=refresh, filing_urls=filing_urls)
+        `<SYMBOL>_analyst_inputs.draft.json`. `pptx=true` also writes `<SYMBOL>_Pitch_Deck.pptx` (key 'pptx';
+        non-financial companies only). Returns a job id at once; poll job_status. If a job for the ticker is
+        already running, or a draft finished in the last 24 hours (without `filing_urls` or `pptx`), that job is
+        returned instead (started=false); pass refresh=true to force new data."""
+        return await call(ctx, service.start_draft, ticker, refresh=refresh, filing_urls=filing_urls, pptx=pptx)
 
     @mcp.tool()
     async def start_render(ticker: str, narrative: Union[Dict[str, Any], str], ctx: Context,
-                           analyst_inputs: Optional[Union[Dict[str, Any], str]] = None) -> dict:
+                           analyst_inputs: Optional[Union[Dict[str, Any], str]] = None, pptx: bool = False) -> dict:
         """Step 2. Start the final render from the draft's cached data. `narrative` is the CONTENT of
         <SYMBOL>_narrative.json (a JSON object or a JSON string), `analyst_inputs` optionally the content of
         <SYMBOL>_analyst_inputs.json. File paths are not accepted. The render uses exactly what is passed: without
-        analyst_inputs, none are applied. Returns a job id at once; poll job_status (exit code 6 = inputs
-        invalid). Run validate_inputs first."""
-        return await call(ctx, service.start_render, ticker, narrative, analyst_inputs)
+        analyst_inputs, none are applied. `pptx=true` also writes the pitch deck `<SYMBOL>_Pitch_Deck.pptx` (key
+        'pptx'). Returns a job id at once; poll job_status (exit code 6 = inputs invalid). Run validate_inputs
+        first."""
+        return await call(ctx, service.start_render, ticker, narrative, analyst_inputs, pptx=pptx)
 
     @mcp.tool()
     async def start_batch(tickers: List[str], ctx: Context, refresh: bool = False,
-                          refresh_if_new_results: bool = False, fresh_hours: float = 24.0) -> dict:
+                          refresh_if_new_results: bool = False, fresh_hours: float = 24.0,
+                          sector_report: bool = False) -> dict:
         """Start a coverage-mode batch run (drafts only) for 1-50 NSE symbols. Runs tickers sequentially in the
-        background and writes per-ticker draft outputs plus `coverage.json`, `coverage.xlsx` and `coverage.pdf`.
-        Returns a job id at once; poll job_status, then call get_batch_coverage. Refused with
+        background and writes per-ticker draft outputs plus `coverage.json`, `coverage.xlsx` and `coverage.pdf`;
+        `sector_report=true` also writes `sector_report.json` / `sector_report.pdf` (keys `sector_report_json`,
+        `sector_report_pdf`). Returns a job id at once; poll job_status, then call get_batch_coverage. Refused with
         `job_already_running` if a batch or a single-ticker job for any requested ticker is already active."""
         return await call(ctx, service.start_batch, tickers, refresh=refresh,
-                          refresh_if_new_results=refresh_if_new_results, fresh_hours=fresh_hours)
+                          refresh_if_new_results=refresh_if_new_results, fresh_hours=fresh_hours,
+                          sector_report=sector_report)
 
     @mcp.tool()
     async def job_status(job_id: str, ctx: Context) -> dict:
@@ -181,7 +189,7 @@ def build_mcp(service: ToolService, cfg: ServerConfig):
     @mcp.tool()
     async def get_batch_coverage(ctx: Context, include_content: Optional[List[str]] = None) -> dict:
         """Read `coverage.json` and list the available batch coverage files (`coverage_json`, `coverage_excel`,
-        `coverage_pdf`) in this token's workspace. Pass `include_content=["coverage_pdf", "coverage_excel"]` to
+        `coverage_pdf`, and with sector_report `sector_report_json`, `sector_report_pdf`) in this token's workspace. Pass `include_content=["coverage_pdf", "coverage_excel"]` to
         receive base64 content (size-capped), or download `GET /files/_batch/<key>` with the same bearer token."""
         return await call(ctx, service.get_batch_coverage, include_content)
 

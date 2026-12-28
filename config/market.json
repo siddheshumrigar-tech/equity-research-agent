@@ -114,7 +114,51 @@
       "pledge_medium": 0.10,
       "pledge_high": 0.25,
       "pledge_rise_pp": 0.02,
-      "pledge_source": "Pledged share of the promoter holding, from the sourced promoter_pledge analyst input only (Screener has no pledge figure). Above 10%: medium; above 25%: high. A rise of 2% of the promoter holding or more since the previous disclosure: medium, or high when the level is already above 10%."
+      "pledge_source": "Pledged share of the promoter holding, from the sourced promoter_pledge analyst input only (Screener has no pledge figure). Above 10%: medium; above 25%: high. A rise of 2% of the promoter holding or more since the previous disclosure: medium, or high when the level is already above 10%.",
+      "score_flag_years": 2,
+      "score_flags_source": "Composite-score flags (ALTMAN_DISTRESS, BENEISH_MANIPULATION, OHLSON_DISTRESS, ACCRUALS_HIGH, MONTIER_CSCORE_HIGH, PIOTROSKI_WEAK) use the published zone cut-offs in scores. Medium when the latest reported year is in the warning zone; high only when it is in that zone in each of the last 2 years (score_flag_years), or for the Sloan ratio when the latest year is above the 25% danger cut-off, because every high flag needs a written answer and one bad year of an accounting score is often a one-off (an acquisition, a working-capital swing). PIOTROSKI_WEAK is never high: the F-Score ranks financial strength (Piotroski 2000) and is not a distress or manipulation test. A latest year that is n/a raises nothing."
+    }
+  },
+  "scores": {
+    "method": "Composite financial-health scores on reported figures (equity_agent/scores.py, built on the ratio definitions of ratios.py; industrial companies only): Altman Z (1968) for manufacturers or Z'' (1995) for non-manufacturers, chosen per company from the Screener sector template and cost basis; Piotroski F (2000); Beneish M, 8 variables (1999); Ohlson O (1980); Sloan balance-sheet accruals ratio (1996); Montier C (2008); Graham number; Greenblatt Magic Formula. Proxies where Screener has no exact line: total liabilities = total assets - equity - minority interest, current assets / liabilities = the Balance Sheet approximations, retained earnings = reserves (includes securities premium), SG&A = operating expenses. A component whose input is missing or whose denominator is not positive is n/a, and so is the score; the first reported year (and the second for Piotroski) is n/a.",
+    "scorecard_years": 5,
+    "altman": {
+      "z_safe": 2.99,
+      "z_distress": 1.81,
+      "z2_safe": 2.60,
+      "z2_distress": 1.10,
+      "source": "Altman (1968), 'Financial Ratios, Discriminant Analysis and the Prediction of Corporate Bankruptcy', Journal of Finance: original Z, Safe above 2.99, Distress below 1.81, Grey in between. Altman (1995, Altman, Hartzell and Peck, emerging-market corporate bonds) Z'' for non-manufacturers: Safe above 2.60, Distress below 1.10 (the emerging-market version adds 3.25 to the score and to both cut-offs, so the zone is the same)."
+    },
+    "piotroski": {
+      "strong_min": 8,
+      "weak_max": 2,
+      "source": "Piotroski (2000), 'Value Investing: The Use of Historical Financial Statement Information to Separate Winners from Losers', Journal of Accounting Research: nine binary tests; high F-Score 8-9 (Strong), low F-Score 0-2 (Weak), 3-7 Neutral."
+    },
+    "beneish": {
+      "manipulator_above": -1.78,
+      "unlikely_max": -2.22,
+      "source": "Beneish (1999), 'The Detection of Earnings Manipulation', Financial Analysts Journal: 8-variable M-Score; M above -1.78 is the cut-off for a likely manipulator in the published model; -2.22 is the lower, more conservative cut-off used in later practitioner work (M at or below -2.22: manipulation unlikely; between the two: grey)."
+    },
+    "ohlson": {
+      "elevated_p": 0.038,
+      "high_p": 0.5,
+      "usd_inr": 92.3532,
+      "usd_inr_source": "USD/INR reference rate 92.3532 as at 1.00 pm on 21-Dec-2026 (Financial Benchmarks India, FBIL, shown on the Reserve Bank of India home page rbi.org.in, retrieved 21-Dec-2026; latest available)",
+      "price_level_index": 705.10,
+      "price_level_index_source": "US GDP implicit price deflator rebased to 1968 = 100: 2025 annual 128.893 / 1968 annual 18.280 x 100 = 705.10 (BEA NIPA Table 1.1.9, series A191RD, index 2017 = 100; bulk file apps.bea.gov/national/Release/TXT/NipaDataA.txt dated 25-Nov-2026, retrieved 21-Dec-2026)",
+      "source": "Ohlson (1980), 'Financial Ratios and the Probabilistic Prediction of Bankruptcy', Journal of Accounting Research, model 1 (one-year horizon): probability = exp(O) / (1 + exp(O)); 3.8% is the cut-off Ohlson reports as minimising the sum of the two error types (Low below 3.8%), and 50% or more is High. Size = ln(total assets in US$ million / (US GDP price-level index / 100), 1968 = 100), with total assets converted at usd_inr."
+    },
+    "sloan": {
+      "safe_abs": 0.10,
+      "danger_abs": 0.25,
+      "source": "Sloan (1996), 'Do Stock Prices Fully Reflect Information in Accruals and Cash Flows about Future Earnings?', The Accounting Review: balance-sheet accruals = change in (current assets - cash) - change in (current liabilities - short-term borrowings) - depreciation, over average total assets. Common screen cut-offs: within +/-10% Safe, above +10% Warning, above +25% Danger. The warning side is positive accruals only (profit ahead of cash, the side Sloan found to predict lower future earnings and returns); a ratio below -10% is labelled Cash-backed, not a warning, so the zone agrees with the one-sided ACCRUALS_HIGH flag."
+    },
+    "montier": {
+      "moderate_min": 3,
+      "high_min": 5,
+      "min_rise_days": 1.0,
+      "min_rise_days_source": "Materiality floor of this engine, not part of Montier (2008): tests C2 (receivable days), C3 (inventory days) and C4 (other asset items / revenue, read as days of revenue x 365) count as a warning only when the measure rose by at least 1 day year on year. One day of revenue is about 0.27% of revenue; a smaller move is immaterial (TCS inventory went from 0.05 to 0.07 days in FY26) and would make large, stable companies read High on noise.",
+      "source": "Montier (2008), 'Cooking the Books, or, More Sailing Under the Black Flag', Societe Generale Mind Matters: six binary warning signs of earnings manipulation (C-Score 0-6); 0-2 Low, 3-4 Moderate, 5-6 High."
     }
   },
   "max_peers": 6,

@@ -162,10 +162,11 @@ def valuation(r: R, num: int) -> list:
     if p:
         out.append(r.ex.make(f"Valuation football field ({RS} per share)", r.img(p, CONTENT_W, 40 + 24 * len(rows))))
     out += scenarios(r)
-    from .valuation_depth import consensus_block, monte_carlo_block
+    from .valuation_depth import consensus_block, ddm_block, monte_carlo_block
 
     out += monte_carlo_block(r)  # only when the simulation ran (stored result; not part of the target)
     out += consensus_block(r)  # only when there is a consensus (comparison only)
+    out += ddm_block(r)  # dividend discount cross-check (not part of the target)
     out += estimate_changes(r)
     out += flags_block(r)
     return out

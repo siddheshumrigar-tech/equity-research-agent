@@ -13,7 +13,8 @@ from .charts import Charts
 from .common import R
 from .layout import Exhibits, HRule, ReportDoc
 from .styles import CONTENT_W, FONT
-from .sections import appendix, financials, forecasts, front, peers, quarterly, research, statements, technical, valuation
+from .sections import (appendix, capital_allocation, financials, forecasts, front, peers, quarterly, research,
+                       scorecard, statements, technical, valuation)
 from .sections.story import story_in_charts as story_charts
 from .styles import Theme
 
@@ -72,6 +73,9 @@ def write_report(path, res) -> str:
                    financials.balance_sheet_cash_flow, financials.returns, peers.peer_section,
                    forecasts.forecasts_vs_history, appendix.assumptions, valuation.valuation, technical.technical_view):
             story += [brk()] + fn(r, nxt())
+        if getattr(res, "scores", None) is not None:  # industrial companies only
+            story += [brk()] + scorecard.health_scorecard(r, nxt())
+        story += [brk()] + capital_allocation.capital_allocation_section(r, nxt())
         story += maybe(research.risks_catalysts, brk()) + maybe(research.corporate_actions, brk())
         story.append(PageBreak())
         story += statements.financial_statements(r, nxt())

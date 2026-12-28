@@ -11,6 +11,8 @@ inclusion: always
 * Excel: `openpyxl` writes the workbook. LibreOffice Calc (when installed) recalculates and saves cached values;
   otherwise the `formulas` package recalculates for tests.
 * PDF: `reportlab` (platypus, `multiBuild` for contents and bookmarks), `matplotlib` charts, DejaVu fonts (required).
+* PowerPoint: `python-pptx` (`>=1.0.0,<2`, a core dependency in `pyproject.toml` and `requirements.txt`) writes the
+  pitch deck; only `equity_agent/report/deck.py` imports it, lazily, so the engine starts without it.
 * Tests: `pytest`, offline against saved Screener responses in `tests/fixtures/`.
 * Tool server (optional): the official `mcp` SDK (FastMCP, streamable HTTP) served by `uvicorn`. Only
   `equity_agent/server/app.py` imports it; the engine and the CLI run without it.
@@ -33,6 +35,10 @@ python generate_equity_report.py --ticker TCS --fetch-filing <XBRL url or file> 
 python scripts/refresh_market_inputs.py            # G-sec yield: old vs new (dry run); --write updates the config
 python generate_equity_report.py --watchlist watchlist.txt    # coverage mode: drafts for a list, coverage.json / .xlsx / .pdf
 python generate_equity_report.py --tickers TCS,MARUTI --refresh-if-new-results   # re-run only tickers with a new quarter
+python generate_equity_report.py --ticker TATATECH --render --pptx            # also the pitch deck <SYMBOL>_Pitch_Deck.pptx
+python generate_equity_report.py --ticker TCS --earnings-preview               # before results: next-quarter note
+python generate_equity_report.py --ticker TCS --refresh-if-new-results --earnings-recap   # after results: recap note
+python generate_equity_report.py --tickers TCS,TATATECH --sector-report        # coverage run + sector_report.json / .pdf
 python scripts/canary.py                           # live layout check on two tickers (network; not a test)
 ```
 
@@ -44,6 +50,9 @@ annual-report cover page. Email uses the `SMTP_*` variables.
 
 * No LLM calls from the engine.
 * One definition per ratio in `equity_agent/ratios.py`, shared by the PDF, Excel formulas, peer tables and tokens.
+* Composite scores (Altman, Piotroski, Beneish, Ohlson, Sloan, Montier, Graham number, Magic Formula) are defined
+  once in `equity_agent/scores.py` on the ratios of `ratios.py`; coefficients are module constants, cut-offs live in
+  `config/market.json` -> `scores` with their sources. They never change a valuation number.
 * Every new forecast or valuation item is a live Excel formula with an Excel-vs-Python parity test.
 * No `IFERROR(..., 0)`: show `NA()` or "n/a" so errors stay visible.
 * Market inputs (risk-free rate, ERP, terminal growth, rating bands, weights, scenario offsets) live in

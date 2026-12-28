@@ -26,6 +26,11 @@ before the first render. Every agent in the team follows the rules below.
 6. Change numbers only in `analyst_inputs.json`, each entry with a `source`. Percentages are decimals (0.12).
 7. Frameworks you include must be complete: 5 Porter forces, 6 PESTLE factors (including Legal), at least 3 points
    per SWOT quadrant, and `esg` with separate `environmental`, `social` and `governance` texts. Otherwise exit 6.
+   The same holds for market sizing and the value chain (`AGENT.md` 3): every `market_sizing.markets[]` row has a
+   `level` (TAM, SAM or SOM), a base year and value taken from the cited research, and `source_ids` that exist in
+   `sources[]` (never estimate a market size; the engine computes only the CAGR); `value_chain` has at least 2
+   stages, each with a cited description and `company_role` present, partial or absent. Sources of type
+   `channel_check` or `expert_call` are allowed, but an expert call never carries material non-public information.
 8. Each risk has a `shock` `{driver, delta, years}` or an `impact_on_tp_pct` between -0.9 and 0.9.
 9. Answer every high flag in `flag_responses`, or fix the inputs and render again. Flags with category `company`
    question the company (cash conversion, receivables, promoter stake, other income, pledge): answer with the cause.

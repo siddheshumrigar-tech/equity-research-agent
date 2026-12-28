@@ -86,6 +86,8 @@ class Job:
     tickers: List[str] = field(default_factory=list)  # batch jobs
     refresh_if_new_results: bool = False  # batch jobs
     fresh_hours: float = 24.0  # batch jobs
+    pptx: bool = False  # draft and render jobs: --pptx (pitch deck)
+    sector_report: bool = False  # batch jobs: --sector-report
 
     @property
     def step(self) -> str:
@@ -114,13 +116,16 @@ class Job:
             out["refresh"] = self.refresh
             if self.filing_urls:
                 out["filing_urls"] = list(self.filing_urls)
+            out["pptx"] = self.pptx
         elif self.kind == BATCH:
             out["tickers"] = list(self.tickers)
             out["refresh"] = self.refresh
             out["refresh_if_new_results"] = self.refresh_if_new_results
             out["fresh_hours"] = self.fresh_hours
+            out["sector_report"] = self.sector_report
         else:
             out["has_analyst_inputs"] = self.has_analyst_inputs
+            out["pptx"] = self.pptx
         return out
 
 
@@ -335,9 +340,10 @@ class JobManager:
     # starting jobs
     # ------------------------------------------------------------------ #
     def start_draft(self, ticker: str, refresh: bool = False,
-                    filing_urls: Optional[Iterable[str]] = None,
+                    filing_urls: Optional[Iterable[str]] = None, pptx: bool = False,
                     token_id: str = DEFAULT_TOKEN_ID) -> Tuple[Job, str]:
-        """``(job, note)``; ``note`` is '' for a new job, else why an existing job is returned."""
+        """``(job, note)``; ``note`` is '' for a new job, else why an existing job is returned. ``pptx`` adds the
+        pitch deck (--pptx) and, like ``filing_urls``, always starts a new run."""
         sym = normalise_ticker(ticker)
         urls = check_filing_urls(filing_urls)
         tid = normalise_token_id(token_id)
@@ -354,7 +360,7 @@ class JobManager:
             running = self.active(sym, token_id=tid)
             if running is not None:
                 return running, f"A {running.kind} job for {sym} is already {running.status}; no new job was started."
-            if not refresh and not urls:
+            if not refresh and not urls and not pptx:
                 fresh = self.fresh_draft(sym, token_id=tid)
                 if fresh is not None:
                     return fresh, (f"A finished draft for {sym} from {fresh.finished_at} is still fresh; pass "
@@ -363,12 +369,12 @@ class JobManager:
             self.limiter.hit(tid)
             self.workspace(tid).mkdir(parents=True, exist_ok=True)
             job = Job(id=uuid.uuid4().hex, kind=DRAFT, ticker=sym, refresh=bool(refresh),
-                      filing_urls=urls, token_id=tid)
+                      filing_urls=urls, pptx=bool(pptx), token_id=tid)
             self._enqueue(job)
             return job, ""
 
     def start_render(self, ticker: str, narrative_text: str, analyst_inputs_text: Optional[str] = None,
-                     token_id: str = DEFAULT_TOKEN_ID) -> Tuple[Job, str]:
+                     pptx: bool = False, token_id: str = DEFAULT_TOKEN_ID) -> Tuple[Job, str]:
         """Queue a render with the given file CONTENTS (already size-checked JSON text)."""
         sym = normalise_ticker(ticker)
         tid = normalise_token_id(token_id)
@@ -390,7 +396,7 @@ class JobManager:
             self.limiter.hit(tid)
             self.workspace(tid).mkdir(parents=True, exist_ok=True)
             job = Job(id=uuid.uuid4().hex, kind=RENDER, ticker=sym, token_id=tid,
-                      has_analyst_inputs=analyst_inputs_text is not None)
+                      has_analyst_inputs=analyst_inputs_text is not None, pptx=bool(pptx))
             self._input_path(job, "narrative").write_text(narrative_text, encoding="utf-8")
             if analyst_inputs_text is not None:
                 self._input_path(job, "analyst_inputs").write_text(analyst_inputs_text, encoding="utf-8")
@@ -399,7 +405,7 @@ class JobManager:
 
     def start_batch(self, tickers: Iterable[str], refresh: bool = False,
                     refresh_if_new_results: bool = False, fresh_hours: float = 24.0,
-                    token_id: str = DEFAULT_TOKEN_ID) -> Job:
+                    sector_report: bool = False, token_id: str = DEFAULT_TOKEN_ID) -> Job:
         """Queue a coverage-mode batch job (1-50 tickers) for ``token_id``."""
         syms = check_batch_tickers(tickers)
         fh = check_fresh_hours(fresh_hours)
@@ -433,6 +439,7 @@ class JobManager:
                 refresh=bool(refresh),
                 refresh_if_new_results=bool(refresh_if_new_results),
                 fresh_hours=fh,
+                sector_report=bool(sector_report),
                 token_id=tid,
             )
             self._enqueue(job)
@@ -481,6 +488,8 @@ class JobManager:
                 cmd.append("--refresh")
             if job.refresh_if_new_results:
                 cmd.append("--refresh-if-new-results")
+            if job.sector_report:
+                cmd.append("--sector-report")
             return cmd
         cmd = list(self.cfg.engine_cmd) + [f"--ticker={job.ticker}", "--output-dir", str(ws),
                                            "--cache-dir", str(self.cache)]
@@ -493,6 +502,8 @@ class JobManager:
                 cmd.append("--refresh")
             for url in job.filing_urls:
                 cmd.extend(["--fetch-filing", url])
+        if job.pptx:
+            cmd.append("--pptx")
         return cmd
 
     def environment(self, token_id: str = DEFAULT_TOKEN_ID) -> Dict[str, str]:

@@ -17,10 +17,16 @@ equity_agent/
   revenue_build.py          sector templates (IT services, autos, consumer, multi-segment, pharma, cement, capital goods, metals, generic)
   model_engine.py           3-statement forecast, capex / lease / minority / share schedules
   ratios.py                 the single definition of every ratio
-  valuation.py              3-stage DCF, P/E reversion, peer EV/EBITDA, SOTP, scenarios, rating
+  scores.py                 composite financial-health scores (Altman, Piotroski, Beneish, Ohlson, Sloan, Montier,
+                            Graham number, Magic Formula) on the ratios of ratios.py; industrial only
+  capital_allocation.py     uses of cash from operations (exact identity on reported cash-flow lines), 5-year window,
+                            window ROIIC; operating leverage itself is ratios.operating_leverage; industrial only
+  valuation.py              3-stage DCF, P/E reversion, peer EV/EBITDA, SOTP, scenarios, rating; dividend_discount
+                            (two-stage DDM cross-check, never in the target or the rating)
   peers.py                  peer set, Tukey trim, percentiles, multi-year history
   checks.py                 model credibility checks, company quality flags (category) and FLAG_TITLES
-  technicals.py             moving averages, RSI, support / resistance, relative returns
+  technicals.py             moving averages, RSI, support / resistance, relative returns; MACD, Bollinger Bands,
+                            volatility, Sharpe, maximum drawdown (extended, industrial report)
   analyst_inputs.py         sourced overrides, guidance record, promoter pledge, validation
   narrative.py              narrative schema, tokens, citations, lint, framework completeness
   research_pack.py          research_pack.json for the host agent
@@ -34,6 +40,9 @@ equity_agent/
   retry.py                  retry policy: exponential back-off, jitter, Retry-After (used by ScreenerClient._http_get)
   guidance_score.py         recorded guidance scored against reported figures; management track record
   results_day.py            new-quarter check and the <SYMBOL>_what_changed note
+  earnings_note.py          earnings preview / recap notes (quarter estimate by last year's seasonality, beat / in
+                            line / miss on the guidance_scoring tolerances, consensus.quarters); JSON + one-page PDF
+  sector_report.py          sector_report.json / .pdf from a coverage run (a view of the summaries; no new numbers)
   track_record.py           past reports in the history file against the share price since
   layout_check.py           the tables and rows the parser depends on (scripts/canary.py runs it live)
   brand.py                  logo and brand colour (WCAG contrast)
@@ -61,6 +70,9 @@ equity_agent/
     valuation_summary.py    Valuation Summary: methods, target, rating, linked SOTP, target grid
     valuation_extras.py     Valuation Summary: football field and implied multiples (after Scenarios)
     scenarios.py, ratios.py, checks.py, cover.py   the sheets of the same names
+    scores.py               Scores: every score component as a live formula, zones, constants block
+    capital_allocation.py   Capital Allocation (after Scores): operating leverage and the uses of CFO, live formulas
+    ddm.py                  DDM Valuation (after DCF Valuation): the dividend discount cross-check, live formulas
     finalize.py             hygiene, run last: safe_format, protection, print setup, defined names
     workbook.py             build_workbook (order of the sheet writers) and write_model (the entry point)
     bank_base.py, bank_statements.py, bank_drivers.py, bank_residual.py, bank_valuation.py, bank_scenarios.py,
@@ -72,6 +84,10 @@ equity_agent/
   pdf_report.py             thin wrapper: write_pdf(path, res)
   pipeline.py               orchestrates draft and render runs
   report/                   PDF package: styles, layout, charts, metrics, builder, sections/;
+                            sections/scorecard.py: financial health scorecard and the page-1 score line;
+                            sections/capital_allocation.py: operating leverage and capital allocation (after the
+                            scorecard); deck.py: the pitch deck <SYMBOL>_Pitch_Deck.pptx (python-pptx, lazy import);
+                            earnings_note.py: the one-page earnings preview / recap PDF;
                             bank_builder.py and sections/bank_*.py: the lender report (same frame, lender sections)
   server/                   tool server (MCP over HTTP): security, config, jobs, service, http, app
 config/market.json          market inputs with sources and as-of date
@@ -98,5 +114,7 @@ output/                     generated files (git-ignored); output/agent/ holds h
 * Lenders: engine in `bank/`, sheets in `excel/bank_*.py`, report sections in `report/sections/bank_*.py`. Shared
   frames (front-page sidebar, thesis, flags, disclosures) take a lender through a parameter; content that differs
   gets its own lender module.
-* Coverage mode: `batch.py` runs tickers through the CLI's own single-ticker run; the coverage table is a view of
-  the per-ticker summaries and computes no valuation number of its own.
+* Coverage mode: `batch.py` runs tickers through the CLI's own single-ticker run; the coverage table and the sector
+  report (`sector_report.py`) are views of the per-ticker summaries and compute no valuation number of their own.
+* Deck and earnings notes: format the numbers of the `RunResult` / the note with the PDF's helpers; compute nothing
+  in `report/deck.py` or `report/earnings_note.py`.

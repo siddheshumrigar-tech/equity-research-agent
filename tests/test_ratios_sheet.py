@@ -6,6 +6,7 @@ import openpyxl
 import pytest
 
 from equity_agent import ratios
+from equity_agent.excel.base import split_label
 from equity_agent.excel_writer import S_RAT, S_VAL
 
 RAT = S_RAT.upper()
@@ -56,12 +57,43 @@ def test_ratios_sheet_matches_python(which, request):
     ws = openpyxl.load_workbook(built.xlsx_path)[S_RAT]
     R = _rows(ws)
     x = ratios.extended(res)
+    row = lambda label: R[split_label(label)[0]]  # a label over 60 characters keeps its name; definition in a comment
     for key, label in ratios.EXTENDED_LABELS.items():
-        _check_series(vals, R[label], x[key], key)
+        _check_series(vals, row(label), x[key], key)
     for tag, price in (("CMP", res.fin.price), ("target", res.valuation.target_price)):
         m = ratios.multiples(res, price)
         for key, label in ratios.MULTIPLE_LABELS.items():
-            _check_series(vals, R[f"{label} at {tag}"], m[key], f"{key} {tag}")
+            _check_series(vals, row(f"{label} at {tag}"), m[key], f"{key} {tag}")
+def test_new_ratio_definitions(res_tcs):
+    res = res_tcs
+    L, F = res.fin.lines, res.forecast.lines
+    n, n_all = res.fin.n, res.fin.n + len(res.forecast.years)
+    cat = lambda k: list(L[k]) + list(F[k])
+    x = ratios.extended(res)
+    near = lambda got, want: got == pytest.approx(want, rel=1e-9)
+    debt, cash, inv, ebitda, sales = cat("borrowings"), cat("cash"), cat("investments"), cat("ebitda"), cat("sales")
+    for i in range(n_all):
+        assert near(x["net_debt_ebitda"][i], (debt[i] - cash[i] - inv[i]) / ebitda[i]), i
+    for i in range(n):
+        den = L["interest"][i] + L["lease_repaid"][i] + L["repayment_of_borrowings"][i]
+        assert den > 0
+        assert near(x["dscr"][i], (L["net_profit"][i] + L["depreciation"][i] + L["interest"][i]) / den), i
+    assert x["dscr"][n:] == [None] * (n_all - n)
+    for price in (res.fin.price, res.valuation.target_price):
+        m = ratios.multiples(res, price, x)
+        for i in range(n_all):
+            ev = price * x["shares"][i] + debt[i] + cat("minority_interest")[i] - cash[i] - inv[i]
+            ebit = ebitda[i] - cat("depreciation")[i]
+            assert near(m["ev_sales"][i], ev / sales[i]), i
+            assert near(m["ps"][i], price * x["shares"][i] / sales[i]), i
+            assert near(m["ev_ebit"][i], ev / ebit), i
+            assert near(m["earnings_yield"][i], ebit / ev), i
+        assert m["peg"][0] is None
+        eps = x["eps"]
+        for i in range(1, n_all):
+            g = eps[i] / eps[i - 1] - 1
+            assert m["peg"][i] is None if g <= 0 else near(m["peg"][i], price / eps[i] / (g * 100)), i
+        assert any(p is not None for p in m["peg"])
 
 
 def test_valuation_summary_implied_multiples(recalc_tcs, wb_tcs, res_tcs):

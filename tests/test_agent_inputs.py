@@ -148,9 +148,10 @@ def test_two_step_render(tmp_path, fixtures_dir):
     assert "Test fixture: growth recovery priced in" in text
     assert "DRAFT" not in text
     # narrative sections appear in the final report, in the spec order
-    order = ["Investment thesis", "Company overview", "Industry and competitive position", "Porter's five forces",
+    order = ["Investment thesis", "Company overview", "Industry and competitive position", "Market size",
+             "Value chain and the company's position", "Porter's five forces",
              "SWOT analysis", "PESTLE and ESG", "Quarterly results", "Valuation football field", "Technical view",
-             "Risks and catalysts", "Catalyst timeline", "Corporate actions", "Financial statements"]
+             "Operating leverage and capital allocation", "Risks and catalysts", "Catalyst timeline", "Corporate actions", "Financial statements"]
     pos = [text.find(s) for s in order]
     assert all(p >= 0 for p in pos), [s for s, p in zip(order, pos) if p < 0]
     assert pos == sorted(pos)

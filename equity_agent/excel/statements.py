@@ -299,6 +299,9 @@ def write_cash_flow(wb, ctx: Ctx):
     chk = lambda i: f"={c(i)}{R['cfo']}+{c(i)}{R['cfi']}+{c(i)}{R['cff']}-{c(i)}{R['net_cash_flow']}"
     w("cash_check", "Check: CFO + CFI + CFF - net cash flow (reported years: Screener's rounding; Checks sheet)", chk,
       chk, fmt='#,##0.0;-#,##0.0;0.0')
+    w("memo_repayment", "Memo: repayment of borrowings (reported, Screener financing schedule)",
+      L["repayment_of_borrowings"], None)
+    w("memo_proceeds", "Memo: proceeds from shares issued (reported)", L["proceeds_from_shares"], None)
 
 
 def write_balance_sheet(wb, ctx: Ctx):

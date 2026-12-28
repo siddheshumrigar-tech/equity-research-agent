@@ -26,7 +26,7 @@ WC_KEYS = ["receivables", "inventory", "trade_payables", "other_ca", "other_liab
            "loans_advances", None, "dso", "dio", "dpo", "ccc"]
 CF_KEYS = ["net_profit", "depreciation", "wc_other", "cfo", None, "capex", "other_investing", "cfi", None,
            "dividends", "minority_dividends", "lease_repaid", "other_financing", "cff", None, "net_cash_flow",
-           "opening_cash", "closing_cash", None, "fcf", None, "cash_check"]
+           "opening_cash", "closing_cash", None, "fcf", None, "cash_check", None, "memo_repayment", "memo_proceeds"]
 BS_KEYS = [("h_le",), "equity_capital", "reserves", "total_equity", "minority_interest", "lt_borrowings",
            "st_borrowings", "lease_liabilities", "other_borrowings", "borrowings", "trade_payables", "other_liab",
            "total_liabilities", None, ("h_a",), "fixed_assets", "cwip", "investments", "receivables", "inventory", "cash",

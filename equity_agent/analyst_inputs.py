@@ -2,7 +2,8 @@
 
 Everything here changes numbers, so every entry must carry a ``source``:
 
-    {"type": "annual_report" | "concall" | "investor_presentation" | "exchange_filing" | "news" | "website" | "other",
+    {"type": "annual_report" | "concall" | "investor_presentation" | "exchange_filing" | "news" | "website" |
+             "regulator" | "industry_report" | "channel_check" | "expert_call" | "other",
      "title": "Q2 FY27 earnings call", "url": "https://..."  (or "document": "AR FY26 p.42"),
      "date": "2026-10-15"}
 
@@ -67,7 +68,9 @@ from .drivers import YEAR_DRIVERS, Drivers, Override
 from .errors import InputValidationError
 
 SOURCE_TYPES = ("annual_report", "concall", "investor_presentation", "exchange_filing", "news", "website",
-                "regulator", "industry_report", "other")
+                "regulator", "industry_report", "other", "channel_check", "expert_call")
+# Primary research recorded by the analyst: it cannot be checked against public documents (disclosure in the PDF).
+PRIMARY_RESEARCH_TYPES = ("channel_check", "expert_call")
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 DRIVER_RANGES = {"sales_growth": (-0.5, 1.0), "cogs_pct": (0, 0.95), "ebitda_margin": (-0.5, 0.8),
                  "other_income_pct": (0, 0.3), "interest_rate": (0, 0.3), "dep_rate": (0, 0.6), "tax_rate": (0, 0.5),
@@ -243,6 +246,12 @@ def short_source_text(text: str) -> str:
     """``short_source`` for a string made by ``source_text`` (the text unchanged if it is not one)."""
     m = _SOURCE_TEXT.match(str(text or ""))
     return f"{m.group('title')}, {m.group('date')}" if m else str(text or "")
+
+
+def source_type(text: str) -> Optional[str]:
+    """The source type in a string made by ``source_text`` (None if it is not one)."""
+    m = _SOURCE_TEXT.match(str(text or ""))
+    return m.group("type").strip() if m else None
 
 
 DRIVER_UNITS = {"dso": "days", "dio": "days", "dpo": "days", "sales_to_capital": "x", "cwip_ratio": "x", "capex_mult": "x"}
@@ -626,6 +635,7 @@ SCHEMA_EXAMPLE: Dict = {
                                    "url": "https://...", "date": "YYYY-MM-DD"}},
     "consensus": {"as_of": "YYYY-MM-DD", "target": 3400, "target_low": 2900, "target_high": 4100, "analysts": 38,
                   "rating": "buy", "estimates": {"FY27": {"revenue_cr": 293000, "ebitda_cr": 78000, "eps": 154.0}},
+                  "quarters": {"Dec 2026": {"revenue_cr": 74500, "ebitda_cr": 19800, "eps": 38.5}},
                   "source": {"type": "other", "title": "Consensus page or broker note (comparison only; changes "
                                                          "no model number)", "url": "https://...",
                              "date": "YYYY-MM-DD"}},

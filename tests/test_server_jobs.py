@@ -343,7 +343,7 @@ def test_command_line_is_built_from_validated_parts(gated):
     assert cmd[-6:] == ["--ticker=M&M", "--output-dir", str(ws), "--cache-dir", str(FIXTURES), "--offline"] \
         or cmd[-7:] == ["--ticker=M&M", "--output-dir", str(ws), "--cache-dir", str(FIXTURES), "--offline",
                         "--refresh"]
-    assert "--refresh" in cmd and "--render" not in cmd
+    assert "--refresh" in cmd and "--render" not in cmd and "--pptx" not in cmd
     for bad in ("../x", "--render", "A/B", ""):
         with pytest.raises(SecurityError):
             mgr.start_draft(bad)
@@ -352,6 +352,16 @@ def test_command_line_is_built_from_validated_parts(gated):
     assert len(mgr.jobs()) == 1
     env = mgr.environment()
     assert "EQUITY_AGENT_SERVER_TOKEN" not in env and Path(env["EQUITY_AGENT_RUN_LOG_DIR"]).parent == ws
+    # the pitch deck and the sector report: fixed flags from booleans; a deck never reuses a fresh draft
+    deck, _ = mgr.start_draft("TCS", pptx=True)
+    mgr.wait(deck.id, 10)
+    assert gate.commands[-1][-1] == "--pptx" and deck.public()["pptx"] is True
+    render, _ = mgr.start_render("TCS", "{}", pptx=True)
+    mgr.wait(render.id, 10)
+    assert gate.commands[-1][-2:] == ["--render", "--pptx"]
+    batch = mgr.start_batch(["TCS", "INFY"], sector_report=True)
+    mgr.wait(batch.id, 10)
+    assert gate.commands[-1][-1] == "--sector-report" and batch.public()["sector_report"] is True
 
 
 def test_render_inputs_are_written_as_content_inside_the_output_dir(gated):

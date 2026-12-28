@@ -11,6 +11,18 @@ Series cover every reported year followed by every forecast year.
   when ``drivers.dpo_basis`` is "expenses"; cash conversion cycle = DSO + DIO - DPO.
 * Enterprise value = market cap + borrowings (incl. lease liabilities) + minority interest - cash - investments, on
   the latest reported balance sheet, for the company and every peer (``enterprise_value``).
+* Leverage (``extended``): net debt / EBITDA = (borrowings - cash - investments) / EBITDA (EBITDA > 0); DSCR =
+  (PAT + depreciation + interest) / (interest + lease principal repaid + Screener's gross "Repayment of
+  borrowings"), reported years only (the forecast has no gross repayment).
+* Multiples by year (``multiples``, at the current price and at the target) add EV/Sales, P/S = price x shares /
+  revenue, EV/EBIT and earnings yield = operating EBIT / EV (operating EBIT = EBITDA - depreciation), and PEG =
+  P/E / (EPS growth x 100), growth > 0, none in the first year.
+* Operating leverage (``operating_leverage``, the Capital Allocation sheet): degree of operating leverage DOL =
+  (EBIT_t / EBIT_t-1 - 1) / (revenue_t / revenue_t-1 - 1) on operating EBIT, none when EBIT_t-1 <= 0, revenue_t-1
+  <= 0 or revenue growth = 0; incremental EBITDA margin = delta EBITDA / delta revenue, none when delta revenue = 0;
+  3-year return on incremental invested capital ROIIC = (NOPAT_t - NOPAT_t-3) / (IC_t - IC_t-3) on NOPAT and
+  operating invested capital, none when either NOPAT is missing or delta IC <= 0 (``roiic``). The first year (ROIIC:
+  the first three years) has none.
 
 The Excel model writes these as live formulas. ``tests/test_parity.py`` checks that the recalculated workbook
 equals these series in every year.
@@ -91,9 +103,32 @@ EXTENDED_LABELS = {
     "dps": "Dividend per share (₹) = dividends / shares",
     "fcf": "Free cash flow = CFO - capex (₹ Cr)",
     "fcfps": "Free cash flow per share (₹)",
+    "net_debt_ebitda": "Net debt / EBITDA, x (net debt = borrowings - cash - investments)",
+    "dscr": ("Debt service coverage, DSCR, x ((PAT + depreciation + interest) / (interest + lease principal + "
+             "repayment of borrowings, gross incl. rolled-over short-term debt); reported years)"),
+}
+# Capital Allocation sheet rows (not Ratios rows; tests/test_capital_allocation_sheet.py checks them), with the
+# definition for the cell comment
+OPERATING_LEVERAGE_LABELS = {
+    "sales_growth": "Revenue growth (y/y)",
+    "ebit_growth": "Operating EBIT growth (y/y)",
+    "dol": "Degree of operating leverage, DOL (x)",
+    "incremental_ebitda_margin": "Incremental EBITDA margin (delta EBITDA / delta revenue)",
+    "roiic_3y": "Return on incremental invested capital, 3-year (ROIIC)",
+}
+OPERATING_LEVERAGE_NOTES = {
+    "sales_growth": "Revenue_t / revenue_t-1 - 1; n/a when revenue_t-1 <= 0.",
+    "ebit_growth": "Operating EBIT (EBITDA - depreciation) growth; n/a when EBIT_t-1 <= 0.",
+    "dol": "EBIT growth / revenue growth; n/a when EBIT_t-1 <= 0, revenue_t-1 <= 0 or revenue growth = 0.",
+    "incremental_ebitda_margin": "(EBITDA_t - EBITDA_t-1) / (revenue_t - revenue_t-1); n/a when revenue is "
+                                 "unchanged.",
+    "roiic_3y": "(NOPAT_t - NOPAT_t-3) / (invested capital_t - invested capital_t-3), operating invested capital as "
+                "on the Ratios sheet; n/a when either NOPAT is n/a or invested capital did not grow.",
 }
 MULTIPLE_LABELS = {"pe": "P/E (x)", "pb": "P/B (x)", "ev": "EV (₹ Cr)", "ev_ebitda": "EV/EBITDA (x)",
-                   "fcf_yield": "FCF yield", "div_yield": "Dividend yield"}
+                   "fcf_yield": "FCF yield", "div_yield": "Dividend yield", "ev_sales": "EV/Sales (x)",
+                   "ps": "P/S (x)", "ev_ebit": "EV/EBIT (x)", "earnings_yield": "Earnings yield (EBIT / EV)",
+                   "peg": "PEG (P/E / EPS growth %)"}
 IMPLIED_LABELS = {"mcap": "Market cap (₹ Cr) = price x shares", "ev": "EV (₹ Cr) = market cap - net cash bridge",
                   "pe": "P/E on NTM EPS (x)", "ev_ebitda": "EV/EBITDA on NTM EBITDA (x)",
                   "fcf_yield": "FCF yield on NTM CFO - capex", "pb": "P/B on NTM book equity (x)"}
@@ -120,7 +155,8 @@ def extended(res) -> Dict[str, Series]:
     DuPont uses the averages of ``annual``: net margin (PAT / revenue) x asset turnover (revenue / average total
     assets) x equity multiplier (average total assets / average equity) = ROE. ROIC = NOPAT / average operating
     invested capital (net block + CWIP + operating working capital, as the DCF), NOPAT = (EBITDA - depreciation) x
-    (1 - tax / PBT). Free cash flow = CFO - capex (the one chart definition; the DCF uses FCFF)."""
+    (1 - tax / PBT). Free cash flow = CFO - capex (the one chart definition; the DCF uses FCFF). Net debt / EBITDA
+    and DSCR (reported years only) as in the module docstring."""
     f, fc, v = res.fin, res.forecast, res.valuation
     L, F = f.lines, fc.lines
     cat = lambda k: list(L[k]) + list(F[k])
@@ -151,14 +187,56 @@ def extended(res) -> Dict[str, Series]:
     out["dps"] = per(div)
     out["fcf"] = [o - c for o, c in zip(cat("cfo"), cat("capex"))]
     out["fcfps"] = per(out["fcf"])
+    out["net_debt_ebitda"] = [_pos_div(d - c - i, e) for d, c, i, e in
+                              zip(cat("borrowings"), cat("cash"), cat("investments"), cat("ebitda"))]
+    dscr: Series = []
+    for k in range(f.n):
+        den = L["interest"][k] + L["lease_repaid"][k] + L["repayment_of_borrowings"][k]
+        dscr.append(_pos_div(L["net_profit"][k] + L["depreciation"][k] + L["interest"][k], den))
+    out["dscr"] = dscr + [None] * len(fc.years)
     return out
+
+
+def growth(s: Series) -> Series:
+    """s_t / s_t-1 - 1; None in the first year or when s_t-1 is missing or not positive."""
+    return [None] + [None if s[t] is None or s[t - 1] is None or s[t - 1] <= 0 else s[t] / s[t - 1] - 1
+                     for t in range(1, len(s))]
+
+
+def roiic(nopat: Series, ic: Series, span: int) -> Series:
+    """Return on incremental invested capital over ``span`` years: (NOPAT_t - NOPAT_t-span) / (IC_t - IC_t-span);
+    None for the first ``span`` years, when either NOPAT or IC is missing or when IC did not grow."""
+    out: Series = []
+    for t in range(len(nopat)):
+        if t < span or None in (nopat[t], nopat[t - span], ic[t], ic[t - span]) or ic[t] - ic[t - span] <= 0:
+            out.append(None)
+        else:
+            out.append((nopat[t] - nopat[t - span]) / (ic[t] - ic[t - span]))
+    return out
+
+
+def operating_leverage(res, ext: Optional[Dict[str, Series]] = None) -> Dict[str, Series]:
+    """Revenue and operating EBIT growth, DOL, incremental EBITDA margin and 3-year ROIIC for reported + forecast
+    years (definitions in the module docstring)."""
+    x = ext or extended(res)
+    L, F = res.fin.lines, res.forecast.lines
+    sales, ebitda = list(L["sales"]) + list(F["sales"]), list(L["ebitda"]) + list(F["ebitda"])
+    sg, eg = growth(sales), growth(x["ebit_operating"])
+    dol = [None if s is None or e is None or s == 0 else e / s for s, e in zip(sg, eg)]
+    inc: Series = [None]
+    for t in range(1, len(sales)):
+        ds = sales[t] - sales[t - 1]
+        inc.append(None if ds == 0 else (ebitda[t] - ebitda[t - 1]) / ds)
+    return {"sales_growth": sg, "ebit_growth": eg, "dol": dol, "incremental_ebitda_margin": inc,
+            "roiic_3y": roiic(x["nopat"], x["invested_capital"], 3)}
 
 
 def multiples(res, price: float, ext: Optional[Dict[str, Series]] = None) -> Dict[str, Series]:
     """Multiples by year at ``price`` (the current price or the target): P/E = price / EPS, P/B = price / book value
     per share, EV = price x that year's shares + borrowings (incl. leases) + minority - cash - investments (the one EV
     definition, on that year-end balance sheet), EV/EBITDA, FCF yield = FCF per share / price, dividend yield = DPS /
-    price. n/a (None) where the denominator is not positive."""
+    price, EV/Sales, P/S = price x shares / revenue, EV/EBIT and earnings yield = operating EBIT / EV, PEG = P/E /
+    (100 x EPS growth) when growth > 0 (none in the first year). n/a (None) where the denominator is not positive."""
     x = ext or extended(res)
     L, F = res.fin.lines, res.forecast.lines
     cat = lambda k: list(L[k]) + list(F[k])
@@ -166,10 +244,21 @@ def multiples(res, price: float, ext: Optional[Dict[str, Series]] = None) -> Dic
         cat("ebitda")
     ev = [None if s is None else enterprise_value(price * s, d, m, c, i)
           for s, d, m, c, i in zip(x["shares"], debt, mi, cash, inv)]
-    return {"pe": [_pos_div(price, e) for e in x["eps"]], "pb": [_pos_div(price, b) for b in x["bvps"]], "ev": ev,
+    sales, ebit, eps = cat("sales"), x["ebit_operating"], x["eps"]
+    pe = [_pos_div(price, e) for e in eps]
+    peg: Series = [None]
+    for t in range(1, len(eps)):
+        g = eps[t] / eps[t - 1] - 1 if eps[t - 1] is not None and eps[t - 1] > 0 and eps[t] is not None else None
+        peg.append(pe[t] / (g * 100) if pe[t] is not None and g is not None and g > 0 else None)
+    return {"pe": pe, "pb": [_pos_div(price, b) for b in x["bvps"]], "ev": ev,
             "ev_ebitda": [None if e is None else _pos_div(e, d) for e, d in zip(ev, ebitda)],
             "fcf_yield": [None if p is None else p / price for p in x["fcfps"]],
-            "div_yield": [None if d is None else d / price for d in x["dps"]]}
+            "div_yield": [None if d is None else d / price for d in x["dps"]],
+            "ev_sales": [None if e is None else _pos_div(e, s) for e, s in zip(ev, sales)],
+            "ps": [None if sh is None or sh <= 0 else _pos_div(price * sh, s) for sh, s in zip(x["shares"], sales)],
+            "ev_ebit": [None if e is None else _pos_div(e, b) for e, b in zip(ev, ebit)],
+            "earnings_yield": [None if e is None else _pos_div(b, e) for e, b in zip(ev, ebit)],
+            "peg": peg}
 
 
 def implied_multiples(res, price: float) -> Dict[str, Optional[float]]:

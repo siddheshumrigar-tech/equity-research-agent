@@ -52,6 +52,9 @@ def test_thresholds_are_in_config_with_a_rationale():
                 "other_income_source", "pledge_source"):
         assert len(co[key]) > 40
     assert set(COMPANY_CODES) <= set(FLAG_TITLES)
+    score_codes = {"ALTMAN_DISTRESS", "BENEISH_MANIPULATION", "OHLSON_DISTRESS", "ACCRUALS_HIGH",
+                   "MONTIER_CSCORE_HIGH", "PIOTROSKI_WEAK"}
+    assert score_codes <= set(COMPANY_CODES) and score_codes <= set(FLAG_TITLES)
 
 
 # ---------------------------------------------------------------------------------------------- cash conversion
@@ -352,17 +355,21 @@ def test_company_flags_stay_out_of_the_master_check(res_tcs):
     rc = _col_a(c)
     assert c.cell(rc["Promoter shares pledged"], 4).value == "answered"
     assert c.cell(rc["Company quality and governance flags (at build)"], 4).value == "1 high, 0 awaiting response"
+    # TCS raises no company flag at build (Montier C 4/6 in FY26: the inventory-days move is below the day floor)
     assert a.cell(_col_a(a)["Company quality and governance flags (at build)"] + 2, 1).value == "None."
 
 
-def test_pdf_shows_the_company_block_apart(built_tata, built_tcs):
+def test_pdf_shows_the_company_block_apart(built_tata, built_tcs, built_asian):
     text = "".join(p.extract_text() for p in PdfReader(built_tata.pdf_path).pages)
     i, j = text.index("Model credibility checks"), text.index("Company quality and governance flags")
     assert i < j
     k = text.index("Weak cash conversion")
     assert k > j and text.index("DCF and multiples disagree", i) < j
-    other = "".join(p.extract_text() for p in PdfReader(built_tcs.pdf_path).pages)
-    assert "Company quality and governance flags" not in other  # nothing raised: no empty block
+    # TCS and ASIANPAINT raise no company flag (TCS Montier C 4/6: inventory days below the day floor)
+    for built in (built_tcs, built_asian):
+        other = "".join(p.extract_text() for p in PdfReader(built.pdf_path).pages)
+        assert "Company quality and governance flags" not in other  # nothing raised: no empty block
+        assert "Montier C-Score warns of earnings manipulation" not in other
 
 
 def test_cli_end_to_end_high_company_flag(tmp_path, fixtures_dir):

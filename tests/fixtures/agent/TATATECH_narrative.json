@@ -21,6 +21,26 @@
     {"company": "Sample Peer A", "share": 0.20, "metric": "Sample share measure", "source_ids": [1]},
     {"company": "Sample Peer B", "share": 0.08, "metric": "Sample share measure", "source_ids": [2]}
   ],
+  "market_sizing": {
+    "text": "SAMPLE test data: these market sizes are invented for the test fixture, not research [1].",
+    "markets": [
+      {"market": "Global engineering R&D services", "level": "TAM", "metric": "₹ Cr, engineering R&D services",
+       "base_year": "FY26", "base_value": 100000, "target_year": "FY30", "target_value": 146410, "source_ids": [1]},
+      {"market": "Automotive engineering services", "level": "SAM", "metric": "₹ Cr, engineering R&D services",
+       "base_year": "FY26", "base_value": 25000, "target_year": "FY31", "target_value": 40000, "source_ids": [1, 2]}
+    ]
+  },
+  "value_chain": {
+    "text": "SAMPLE test data: an illustrative value chain for the test fixture [2].",
+    "stages": [
+      {"stage": "Product design", "description": "Sample concept and design work [1]", "company_role": "present",
+       "key_players": ["Sample Peer A", "Sample Peer B"]},
+      {"stage": "Digital manufacturing", "description": "Sample plant and process engineering [2]",
+       "company_role": "partial", "key_players": "Sample Peer A"},
+      {"stage": "Contract manufacturing", "description": "Sample production for the client [1]",
+       "company_role": "absent"}
+    ]
+  },
   "porter": {
     "new_entrants": {"rating": "low", "evidence": "Sample evidence [1]"},
     "supplier_power": {"rating": "moderate", "evidence": "Sample evidence [1]"},

@@ -32,6 +32,7 @@ dependencies = [
     "Pillow>=10.0.0,<14",
     "pypdf>=3.17.0,<8",
     "formulas>=1.2.8,<2",
+    "python-pptx>=1.0.0,<2",
 ]
 
 [project.optional-dependencies]

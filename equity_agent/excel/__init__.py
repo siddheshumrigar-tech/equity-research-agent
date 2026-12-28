@@ -28,7 +28,8 @@ The package has one module per sheet or group of related sheets:
 * ``layout``: row layouts of the statement sheets (``build_layouts``)
 * ``drivers``, ``analyst_inputs``, ``revenue_build``, ``statements`` (Income Statement, Cost Breakdown, PP&E,
   Working Capital, Cash Flow, Balance Sheet), ``quarterly``, ``schedules``, ``wacc``, ``dcf``, ``peers``,
-  ``valuation_summary``, ``valuation_extras``, ``scenarios``, ``ratios``, ``checks``, ``cover``: the sheets
+  ``valuation_summary``, ``valuation_extras``, ``scenarios``, ``ratios``, ``scores``, ``capital_allocation``,
+  ``checks``, ``cover``: the sheets
 * ``finalize``: workbook hygiene (``safe_format``, protection, print setup, names)
 * ``workbook``: ``build_workbook`` (the order of the sheet writers) and ``write_model``
 

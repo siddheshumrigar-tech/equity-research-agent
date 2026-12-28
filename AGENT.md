@@ -43,7 +43,8 @@ rationales, earnings-call transcripts, presentations and recordings; each with `
 the sources were tested (`ok`, `blocked` such as tcs.com, or `untested`); open blocked links in a browser. Then write:
 
 * `output/<SYMBOL>_narrative.json` (required): headline, at least three thesis points,
-  company overview, business model, management, industry, market share, Porter's five
+  company overview, business model, management, industry, market share, market sizing and
+  value chain (see "Market sizing and value chain" below), Porter's five
   forces (rating + evidence each), SWOT, PESTLE, ESG, risks (impact + mitigant),
   corporate actions, `flag_responses` for every high flag, and `sources`. Each thesis point
   may carry a one-sentence `summary` (used on page 1; otherwise `text` is used) and an
@@ -131,6 +132,43 @@ Writing rules (enforced or linted by `--render`):
 5. Answer every high-severity flag in `flag_responses`: explain why the call stands, or
    fix the inputs and render again. This includes high **company** flags (section 3a).
 
+**Source types.** `sources[].type` in the narrative and `source.type` in every analyst input is one of
+`annual_report`, `concall`, `investor_presentation`, `exchange_filing`, `news`, `website`, `regulator`,
+`industry_report`, `other`, `channel_check` and `expert_call`; each source also needs a title, a url or document
+reference and a date (YYYY-MM-DD). `channel_check` (dealers, distributors, customers, suppliers) and `expert_call`
+(an industry expert or former employee) record primary research you or the user did; they are validated, cited and
+listed like any other source, and the disclosures then add a sentence that some facts come from channel checks or
+expert calls, cannot be checked against public documents and use no material non-public information. **An expert
+call must not carry material non-public information** (SEBI (Prohibition of Insider Trading) Regulations, 2015):
+never record unpublished results, orders, guidance or deals from a current insider. Give the document reference
+(for example "Expert call notes, 2026-11-12, former plant head") instead of a url when there is none, and never a
+person's private contact details.
+
+**Market sizing and value chain (optional).** The engine cannot size a market, so these two blocks come only from
+sourced research:
+
+```json
+"market_sizing": {"text": "How the market is defined and what drives it [3]",
+                  "markets": [{"market": "India installed solar capacity", "level": "TAM",
+                               "metric": "GW installed (grid-scale and rooftop)", "base_year": "FY26",
+                               "base_value": 150.26, "target_year": "2030", "target_value": 280,
+                               "source_ids": [3, 4]}]},
+"value_chain": {"text": "Where value is captured [5]",
+                "stages": [{"stage": "Solar cell", "description": "What happens here and the company's position [1]",
+                            "company_role": "partial", "key_players": ["Company A", "Company B"]},
+                           {"stage": "Module", "description": "... [1]", "company_role": "present"}]}
+```
+
+* `market_sizing.markets[]`: `level` is `TAM`, `SAM` or `SOM`; `base_year` and `target_year` are `FY30` or `2030`;
+  `base_value` > 0; a `target_year` must come after `base_year` and needs a `target_value` > 0 (a target value needs
+  a target year). `source_ids` lists at least one `sources[].id`, and every id must exist. Take every value from
+  the cited research and keep its unit and scope in `metric`; never estimate a market size yourself. The engine
+  computes only the CAGR between base and target; the first row's metric becomes the exhibit title ("Market size").
+* `value_chain.stages[]`: at least 2 stages, each with `stage`, `description` and `company_role` (`present`,
+  `partial` or `absent`); `key_players` is optional (a text or a list of names). Descriptions cite `[n]`.
+* `text` and descriptions go through the same token, citation and number checks as every other section. Both blocks
+  are exhibits in "Industry and competitive position" (also for lenders). An invalid block stops the render (exit 6).
+
 ## 3a. Flags, guidance and promoter pledge
 
 **Two families of flags.** Every flag in `flags_to_answer`, `all_flags` and `summary.flags` has a `category`:
@@ -151,6 +189,12 @@ ones are shown to the reader and need no answer. Thresholds are in `config/marke
 | `PROMOTER_STAKE_FALLING` | Promoter holding down in 3+ consecutive quarters (at least 0.5 points in total), or down more than 2 points over 4 quarters | Down more than 5 points over 4 quarters, or both rules met | The cause. Benign: an offer for sale to meet the minimum public shareholding, or dilution from a share issue (QIP, preferential issue, merger, stock options). A market sale by the promoter is the case that matters |
 | `OTHER_INCOME_DEPENDENCE` | Other income (excluding exceptional items) above 25% of profit before tax in each of the last 2 years | Above 50% in both years | What the other income is and whether it recurs |
 | `PROMOTER_PLEDGE` | Pledged share of the promoter holding above 10%, or up by 2% of the holding or more | Above 25%, or above 10% and rising | What the borrowing funds; the lender's cover |
+| `ALTMAN_DISTRESS` | Altman Z (or Z'') in the distress zone in the latest year | Distress in each of the last 2 years | Which component drives it (Scores sheet, or `scores.series` in the research pack): thin working capital, losses, leverage; refinancing and covenants |
+| `BENEISH_MANIPULATION` | Beneish M above -1.78 in the latest year | Above -1.78 in each of the last 2 years | The index that moved (receivables, margins, soft assets, accruals); revenue recognition and capitalised costs in the annual report |
+| `OHLSON_DISTRESS` | Ohlson bankruptcy probability 50% or more in the latest year | 50% or more in each of the last 2 years | Losses, liabilities against assets, liquidity; debt maturities and funding |
+| `ACCRUALS_HIGH` | Sloan accruals ratio above +10% in the latest year | Above +25%, or above +10% in each of the last 2 years | Why profit ran ahead of cash: working-capital build, other assets, capitalised items |
+| `MONTIER_CSCORE_HIGH` | Montier C 5 or more in the latest year (receivable days, inventory days and other assets count only a rise of at least 1 day) | 5 or more in each of the last 2 years | The triggered tests (profit vs CFO, receivable and inventory days, other assets, depreciation rate, asset growth) and whether acquisitions explain them |
+| `PIOTROSKI_WEAK` | Piotroski F 2 or less in the latest year | Never | Which tests failed (profit, cash flow, leverage, liquidity, dilution, margin, turnover) |
 
 **Promoter pledge (you supply it).** Screener has no pledge figure, so the engine checks `PROMOTER_PLEDGE` only
 when `analyst_inputs.json` carries a sourced entry. Look the figure up in the exchange shareholding-pattern filing:
@@ -412,6 +456,21 @@ sourced block to `analyst_inputs.json`; every figure you give replaces the marke
 ```
 
 Give a `target` or at least one estimate; years are forecast years (`FY27`), amounts in Rs Cr, EPS in Rs.
+
+**Quarterly consensus (`consensus.quarters`).** The earnings preview and recap (section 5) compare a quarter with
+the consensus only when this block carries it: a map from a quarter label (month and year, `"Dec 2026"`) to
+`{revenue_cr, ebitda_cr, eps}`, validated like `estimates` and covered by the block's `source`. Quarters count
+toward "a target or at least one estimate". Yahoo is not used for quarters (it does not name the quarter).
+
+```json
+"consensus": {"as_of": "2026-12-20",
+              "quarters": {"Dec 2026": {"revenue_cr": 74500, "ebitda_cr": 19800, "eps": 38.5}},
+              "source": {"type": "news", "title": "...", "url": "https://...", "date": "2026-12-20"}}
+```
+
+Add it only with a dated public source for that quarter (a published poll or estimate), and never back out a
+figure from a "missed estimates by X%" headline. Without it the note says "No quarterly consensus on record" and
+the consensus columns are n/a; that is not an error.
 `CONSENSUS_GAP` (low above 15%, medium above 30%) tells you when the model target is far from the street: say in
 the narrative what the model assumes that the street does not. Do not move inputs just to close the gap.
 
@@ -543,7 +602,52 @@ Read `output/<SYMBOL>_summary.json`:
 * `latest_quarter` (the last quarter in Screener's quarterly table) and `estimates` (FY1 / FY2 revenue, EBITDA
   and EPS of this run; for a lender net interest income, attributable profit, EPS and book value per share)
 * `files.excel`, `files.pdf`, `files.research_pack`, `files.history` (final only), `files.analyst_inputs_draft`
-  (null unless a draft was written, section 3b)
+  (null unless a draft was written, section 3b), `files.pptx` (null unless the run used `--pptx`)
+* `capital_allocation` (non-financial companies): the window (`first`, `last`, `years`), `totals_cr` and
+  `shares_of_cfo` of each use of cash from operations, the window `roiic`, and the latest `dol_latest`,
+  `incremental_ebitda_margin_latest` and `roiic_3y_latest`. Tokens: `{{dol_latest}}`,
+  `{{incremental_ebitda_margin_latest}}`, `{{roiic_3y_latest}}`, `{{capex_share_of_cfo}}`,
+  `{{dividend_share_of_cfo}}`. Buybacks are inside "other financing" (Screener has no buyback line)
+* `valuation.ddm` (non-financial companies): the dividend discount cross-check, `value`, `value_12m`,
+  `payout_terminal`, `roe_terminal` and `reason` (set when it is n/a). Token `{{ddm_value_12m}}`. It is not part of
+  the target or the rating; a low-payout company is valued low by it, so do not present it as a fair value
+* `key_ratios` (non-financial companies; null for lenders): `latest` and `fy1` ratios (revenue growth, EBITDA and
+  net margin, ROE, ROCE, ROIC, net debt / EBITDA, P/E, EV/EBITDA, P/B, dividend yield, DOL, incremental EBITDA
+  margin) and `health` (the Altman version label and the latest scores and zones); `headline` is the final
+  narrative's headline (null for a draft). The sector report reads both
+* `scores` (non-financial companies; lenders have none; also top-level `scores` in the research pack): every
+  health score and component by reported year, as on the Scores sheet. `variant` (`z` or `z2`), `variant_label`,
+  `variant_reason`, `labels` (the reported years), `years_shown` (the PDF scorecard years), `series` (key ->
+  value per year, null = n/a; e.g. `alt_x1`..`alt_x5`, `alt_z`, `pio_t1`..`pio_t9`, `ben_dsri`..`ben_tata`,
+  `ohl_*`, `slo_ratio`, `mon_t1`..`mon_t6`, `gra_number`, `grb_ey`), `zones` (zone text per year) and
+  `row_labels` (the Scores sheet label of every key). Read it to name the component behind a score flag before
+  you answer it. Sloan zones are one-sided: Warning above +10%, Danger above +25%, Cash-backed below -10% (not a
+  warning). Montier C2-C4 count only a rise of at least 1 day
+
+**Optional outputs.**
+
+* `--pptx` (with the draft or the `--render`) writes `<SYMBOL>_Pitch_Deck.pptx`, nine 16:9 slides from the same
+  numbers as the PDF: title, investment summary, financial summary, valuation (with the DDM cross-check line),
+  scenarios, operating leverage and capital allocation, financial health (only when the company has scores), risks
+  and catalysts (from the narrative, else the high flags) and disclosures. Render the final narrative before you
+  share a deck; a draft deck is marked DRAFT on every slide. Lenders get no deck (a note on stderr). The
+  disclosures slide repeats the PDF's preparation text, including "Not reviewed by a human analyst" until the
+  narrative has a `review` block, and the interests statement; `[n]` citation markers are dropped from the slides.
+  A deck failure leaves `files.pptx` null with a line in `warnings`; the pack and the summary are still written.
+* `--earnings-preview` writes `<SYMBOL>_earnings_preview.json` / `.pdf`: the next quarter (after the last one on
+  Screener) with the model's quarter estimate, the year-ago quarter and YoY change, the quarterly consensus when
+  `consensus.quarters` has it (section 3d), and the annual model-vs-consensus rows. Run it before results.
+* `--earnings-recap` writes `<SYMBOL>_earnings_recap.json` / `.pdf`: the latest quarter's actual revenue, EBITDA,
+  EBITDA margin and EPS against the model's earlier estimate and the consensus, `beat` / `in line` / `miss`
+  (tolerances in config `guidance_scoring`), and what changed in the model. The earlier estimate comes from the
+  preview of that quarter in the output folder, else from the last result built before the quarter was reported,
+  else the note says "no earlier estimate on record". So run `--earnings-preview` before results and
+  `--ticker <SYMBOL> --refresh-if-new-results --earnings-recap` into the same output folder after them. Each
+  preview also keeps `<SYMBOL>_earnings_preview_<Mon_YYYY>.json`, so a later preview of the next quarter does not
+  erase the estimate the recap needs. A failed note keeps exit 0 and sets `earnings_note_error` (`kind`, `error`)
+  in the summary: check it before you quote a note.
+* Both notes are model output, not research you wrote: quote their verdicts with the quarter and the basis
+  (`model_basis.source`), and never fill a missing consensus with your own number.
 * `change_in_estimates` (final only, null for the first report): `previous_date` and rows (FY1 /
   FY2 revenue, EBITDA, EPS, target, rating; old, new, change). Each final render appends one line
   to `output/history/<SYMBOL>.jsonl`; the report compares with the last report of an earlier date
@@ -594,11 +698,26 @@ python generate_equity_report.py --watchlist watchlist.txt     # one symbol per 
   entries scored for the first time. Use it as the starting point for an updated narrative; the refreshed report
   is a draft until you render it.
 * Tell the user about every `rejected` and `failed` ticker with its reason; do not drop them from your answer.
-* `--render`, `--narrative`, `--analyst-inputs`, `--fetch-filing` and `--email` work with `--ticker` only.
+* **Sector report:** add `--sector-report` to a `--tickers` / `--watchlist` run (it is refused with `--ticker`) for
+  `sector_report.json` and `sector_report.pdf` next to `coverage.json`. It is a view of the per-ticker summaries
+  and computes nothing new: per company the rating, target, upside, expected return, high flags, `key_ratios`
+  (latest and FY1) and the financial health scores with zones read from the company's own scores; aggregates over
+  the ok non-financial companies (sums of revenue, EBITDA and net profit, the aggregate EBITDA margin, medians of
+  P/E, EV/EBITDA, ROE, FY1 growth and upside, rating counts). `aggregates.fiscal_year_note` is set when the
+  companies' latest reported fiscal years differ (the sums then mix years; say so if you quote them). The title is
+  the most common Screener sector and `sector_note` names any other sectors in the list. Lenders are listed with "n/a" ratio and health columns and are
+  not in the aggregates; failed and rejected tickers are under `excluded`. Pick same-sector tickers (for example
+  the company and its largest Screener peers by market cap) and say which tickers were left out and why. Like the
+  batch, it is built on drafts; a ticker's `headline` appears only after that ticker's final render.
+  `sector_report_error` in `coverage.json` means it was not written.
+* `--pptx` in coverage mode writes a deck for each ok non-financial ticker (drafts).
+* `--render`, `--narrative`, `--analyst-inputs`, `--fetch-filing`, `--email`, `--earnings-preview` and
+  `--earnings-recap` work with `--ticker` only.
 * A data-validation failure (exit 4) names the Screener table and row that is missing. If several tickers fail
   that way, the page layout has probably changed: `python scripts/canary.py` confirms it against two live
   tickers. Do not work around it by typing numbers.
-* The tool server has no batch tool yet: call `start_draft` for each ticker.
+* On the tool server, `start_batch(tickers, ..., sector_report=true)` runs the batch with the sector report
+  (section 7).
 
 ## 7. Tool server (when you cannot run the CLI)
 
@@ -626,6 +745,11 @@ Rules for the server:
   for the job it returned and call `start_render` again.
 * Send `Authorization: Bearer <token>` on every request. Never put the token in a narrative, a file or a reply.
 * Pass `summary.warnings`, `flags`, `high_flags_unanswered` and `narrative_lint` on to the user, as with the CLI.
+* Optional outputs are booleans: `start_draft(ticker, pptx=true)` and `start_render(ticker, narrative,
+  analyst_inputs, pptx=true)` also write the pitch deck (file key `pptx` in `get_summary_and_files`;
+  `pptx=true` on `start_draft` skips the 24-hour draft reuse). `start_batch(tickers, refresh, refresh_if_new_results,
+  fresh_hours, sector_report=true)` also writes the sector report; `get_batch_coverage` then lists
+  `sector_report_json` and `sector_report_pdf`. The earnings preview and recap are CLI only.
 
 ## 8. Method in one paragraph
 

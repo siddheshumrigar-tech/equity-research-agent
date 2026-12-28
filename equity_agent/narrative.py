@@ -16,6 +16,11 @@ exchange filings, industry sources) and writes the narrative. Rules enforced her
   quadrant, ESG as separate environmental / social / governance texts
 * a risk's ``shock`` ``{driver, delta, years}`` re-runs the model to compute its effect on the target; a plain
   ``impact_on_tp_pct`` is range-checked and shown as an analyst estimate
+* ``market_sizing`` ``{text?, markets: [{market, level: TAM|SAM|SOM, metric, base_year, base_value, target_year?,
+  target_value?, source_ids}]}``: every row cites existing ``sources[].id``; values come from the cited research and
+  the engine computes only the CAGR (``market_cagr``)
+* ``value_chain`` ``{text?, stages: [{stage, description, company_role: present|partial|absent, key_players?}]}``
+  with at least two stages
 * ``review`` ``{reviewed_by, role, date}`` records a human analyst's review; without it the disclosures say the
   report was not reviewed
 """
@@ -28,6 +33,7 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 from .analyst_inputs import SOURCE_TYPES
+from .capital_allocation import capital_allocation
 from .errors import InputValidationError
 from .model_engine import forecast_revenue_cagr
 from .ratios import latest_actual
@@ -60,6 +66,9 @@ THESIS_EXHIBITS = {
     "peer_scatter": "Peer valuation: EV/EBITDA against 3-year revenue growth",
 }
 MARKET_SHARE_TOLERANCE = 0.005  # shares may sum to at most 100% + this (rounding)
+MARKET_LEVELS = ("TAM", "SAM", "SOM")  # total / serviceable / obtainable market
+VALUE_CHAIN_ROLES = ("present", "partial", "absent")  # the company's role in a value-chain stage
+VALUE_CHAIN_MIN = 2  # stages in a value chain
 ESG = ("environmental", "social", "governance")
 SWOT_MIN = 3  # bullets per SWOT quadrant
 REVIEW_KEYS = ("reviewed_by", "role", "date")
@@ -181,11 +190,19 @@ def build_tokens(res) -> Dict[str, str]:
         "fy1": fc.year_labels[0], "fy2": fc.year_labels[1], "fy_last": fc.year_labels[-1],
         "revenue_fy1": _cr(fc.lines["sales"][0]), "revenue_fy2": _cr(fc.lines["sales"][1]),
         "eps_ntm": _rs(v.ntm_eps) if v.ntm_eps else "n/a",
+        # dividend discount cross-check (not in the target); "n/a" when the DDM is not meaningful
+        "ddm_value_12m": _rs(getattr(getattr(v, "ddm", None), "value_12m", None)),
     }
     n = f.n
     for k, yrs in (("revenue_cagr_3y", 3), ("revenue_cagr_5y", 5)):
         if n > yrs and L["sales"][-1 - yrs] > 0 and L["sales"][-1] > 0:
             tok[k] = _pct((L["sales"][-1] / L["sales"][-1 - yrs]) ** (1 / yrs) - 1)
+    # operating leverage (latest reported year) and uses of CFO over the window (equity_agent/capital_allocation.py)
+    ca = capital_allocation(res)
+    lat, share = ca["latest"], ca["window"]["shares_of_cfo"]
+    tok.update({"dol_latest": _x(lat["dol"]), "incremental_ebitda_margin_latest": _pct(lat["incremental_ebitda_margin"]),
+                "roiic_3y_latest": _pct(lat["roiic_3y"]), "capex_share_of_cfo": _pct(share["capex"]),
+                "dividend_share_of_cfo": _pct(share["dividends"])})
     for s, sv in v.scenarios.items():
         tok[f"{s}_value"] = _rs(sv.target)
         tok[f"{s}_return"] = _signed(sv.expected_total_return)
@@ -275,6 +292,97 @@ def _market_share_errors(ms) -> List[str]:
 
 def _filled(v) -> bool:
     return isinstance(v, str) and v.strip() != ""
+
+
+def _num(v) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def market_year(y) -> Optional[int]:
+    """'FY26' / 'FY2026' / 'FY26E' -> 2026; 2030 or '2030' -> 2030; anything else -> None."""
+    if isinstance(y, bool):
+        return None
+    if isinstance(y, int):
+        return y if 1900 <= y <= 2200 else None
+    m = re.match(r"^\s*(FY)?(\d{2}|\d{4})E?\s*$", str(y or ""), re.I)
+    if not m or (not m.group(1) and len(m.group(2)) == 2):
+        return None
+    n = int(m.group(2))
+    return 2000 + n if n < 100 else n
+
+
+def market_cagr(row: dict) -> Optional[float]:
+    """CAGR from base_value in base_year to target_value in target_year; None without a valid target."""
+    by, ty = market_year(row.get("base_year")), market_year(row.get("target_year"))
+    b, t = row.get("base_value"), row.get("target_value")
+    if by is None or ty is None or ty <= by or not _num(b) or not _num(t) or b <= 0 or t <= 0:
+        return None
+    return (t / b) ** (1.0 / (ty - by)) - 1
+
+
+def _market_sizing_errors(ms, ids) -> List[str]:
+    """{text?, markets: [{market, level, metric, base_year, base_value, target_year?, target_value?,
+    source_ids}]}: every row is sourced; the engine computes only the CAGR."""
+    if not ms:
+        return []
+    if not isinstance(ms, dict) or not isinstance(ms.get("markets"), list) or not ms["markets"]:
+        return ["market_sizing must be {text?, markets: [{market, level, metric, base_year, base_value, "
+                "target_year?, target_value?, source_ids}]} with at least one market."]
+    errs: List[str] = []
+    for i, x in enumerate(ms["markets"]):
+        w = f"market_sizing.markets[{i}]"
+        if not isinstance(x, dict) or not _filled(x.get("market")) or not _filled(x.get("metric")):
+            errs.append(f"{w} needs 'market' and 'metric'.")
+            continue
+        if x.get("level") not in MARKET_LEVELS:
+            errs.append(f"{w}.level must be one of {', '.join(MARKET_LEVELS)}.")
+        by = market_year(x.get("base_year"))
+        if by is None:
+            errs.append(f"{w}.base_year must be a year (FY26 or 2025).")
+        if not _num(x.get("base_value")) or x["base_value"] <= 0:
+            errs.append(f"{w}.base_value must be a number above 0.")
+        ty, tv = x.get("target_year"), x.get("target_value")
+        if ty is not None:
+            ty_n = market_year(ty)
+            if ty_n is None:
+                errs.append(f"{w}.target_year must be a year (FY30 or 2030).")
+            elif by is not None and ty_n <= by:
+                errs.append(f"{w}.target_year {ty} must come after base_year {x.get('base_year')}.")
+            if not _num(tv) or tv <= 0:
+                errs.append(f"{w}: a target_year needs a target_value above 0.")
+        elif tv is not None:
+            errs.append(f"{w}: target_value needs a target_year.")
+        sids = x.get("source_ids")
+        if not isinstance(sids, list) or not sids:
+            errs.append(f"{w}.source_ids must list at least one sources[].id.")
+        else:
+            bad = [str(n) for n in sids if not isinstance(n, int) or isinstance(n, bool) or n not in ids]
+            if bad:
+                errs.append(f"{w}.source_ids {', '.join(bad)} have no matching sources[].id.")
+    return errs
+
+
+def _value_chain_errors(vc) -> List[str]:
+    """{text?, stages: [{stage, description, company_role, key_players?}]} with at least VALUE_CHAIN_MIN stages."""
+    if not vc:
+        return []
+    if not isinstance(vc, dict) or not isinstance(vc.get("stages"), list):
+        return ["value_chain must be {text?, stages: [{stage, description, company_role, key_players?}]}."]
+    stages = vc["stages"]
+    errs: List[str] = []
+    if len(stages) < VALUE_CHAIN_MIN:
+        errs.append(f"value_chain needs at least {VALUE_CHAIN_MIN} stages (found {len(stages)}).")
+    for i, s in enumerate(stages):
+        w = f"value_chain.stages[{i}]"
+        if not isinstance(s, dict) or not _filled(s.get("stage")) or not _filled(s.get("description")):
+            errs.append(f"{w} needs 'stage' and 'description'.")
+            continue
+        if s.get("company_role") not in VALUE_CHAIN_ROLES:
+            errs.append(f"{w}.company_role must be one of {', '.join(VALUE_CHAIN_ROLES)}.")
+        kp = s.get("key_players")
+        if kp is not None and not (_filled(kp) or (isinstance(kp, list) and all(_filled(k) for k in kp))):
+            errs.append(f"{w}.key_players must be a text or a list of names.")
+    return errs
 
 
 def _framework_errors(data: dict) -> List[str]:
@@ -439,6 +547,8 @@ def validate_narrative(data: dict, tokens: Dict[str, str], high_flag_codes: List
             errs.append(f"sources[{i}].date must be YYYY-MM-DD.")
     if not srcs:
         errs.append("sources must list at least one source.")
+    errs += _market_sizing_errors(data.get("market_sizing"), ids)
+    errs += _value_chain_errors(data.get("value_chain"))
     errs += _framework_errors(data)
     errs += _review_errors(data.get("review"))
     errs += _risk_errors(data.get("risks"), driver_units, year_labels, driver_limits)
@@ -604,6 +714,15 @@ SCHEMA_EXAMPLE = {
     "industry": "Market size, growth, structure, regulation [n].",
     "market_share": [{"company": "Peer or self", "share": 0.12, "metric": "FY26 revenue share of organised market",
                       "source_ids": [1]}],
+    "market_sizing": {"text": "optional: how the market is defined and what drives it [n]",
+                      "markets": [{"market": "Market name", "level": " | ".join(MARKET_LEVELS),
+                                   "metric": "unit and scope, e.g. ₹ Cr, domestic organised market",
+                                   "base_year": "FY26", "base_value": 100000, "target_year": "FY30",
+                                   "target_value": 150000, "source_ids": [1]}]},
+    "value_chain": {"text": "optional: where value is captured [n]",
+                    "stages": [{"stage": "Stage name", "description": "What happens at this stage [n]",
+                                "company_role": " | ".join(VALUE_CHAIN_ROLES),
+                                "key_players": ["Company A", "Company B"]}] * VALUE_CHAIN_MIN},
     "porter": {k: {"rating": "low | moderate | high", "evidence": "company-specific evidence [n]"} for k in PORTER_FORCES},
     "swot": {k: ["point with evidence [n]"] * SWOT_MIN for k in SWOT},
     "pestle": {k: "factor and how it affects this company [n]" for k in PESTLE},

@@ -51,7 +51,17 @@ DEFAULTS = {
                            "promoter_consecutive_quarters": 3, "promoter_consecutive_min_fall_pp": 0.5,
                            "promoter_fall_4q_pp": 2.0, "promoter_fall_4q_high_pp": 5.0,
                            "other_income_share_max": 0.25, "other_income_share_high": 0.50, "other_income_years": 2,
-                           "pledge_medium": 0.10, "pledge_high": 0.25, "pledge_rise_pp": 0.02}},
+                           "pledge_medium": 0.10, "pledge_high": 0.25, "pledge_rise_pp": 0.02,
+                           "score_flag_years": 2}},
+    # composite financial-health scores (equity_agent/scores.py): published cut-offs; the Ohlson market inputs
+    # (usd_inr, price_level_index) are market inputs and live only in config/market.json
+    "scores": {"scorecard_years": 5,
+               "altman": {"z_safe": 2.99, "z_distress": 1.81, "z2_safe": 2.60, "z2_distress": 1.10},
+               "piotroski": {"strong_min": 8, "weak_max": 2},
+               "beneish": {"manipulator_above": -1.78, "unlikely_max": -2.22},
+               "ohlson": {"elevated_p": 0.038, "high_p": 0.5},
+               "sloan": {"safe_abs": 0.10, "danger_abs": 0.25},
+               "montier": {"moderate_min": 3, "high_min": 5, "min_rise_days": 1.0}},
     "max_peers": 6,
     # guidance scoring (equity_agent/guidance_score.py): a point value is met within 0.5 pp (% metrics) or 2% of
     # the value (₹ Cr metrics); a range is met inside it

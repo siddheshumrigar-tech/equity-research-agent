@@ -108,3 +108,18 @@ def test_technical_commentary():
     assert any(s.startswith("<b>Momentum.</b>") and f"{t.rsi14:.0f}" in s for s in lines)
     rel = [s for s in lines if s.startswith("<b>Relative")][0]
     assert f"{abs(t.relative['12M']) * 100:.1f} pp" in rel
+    assert not any(s.startswith("<b>MACD.</b>") for s in lines)
+    te = compute_technicals(dates, up, [100.0] * 300, extended=True, risk_free=0.0535)
+    ext = technical_commentary(te)
+    for head in ("<b>MACD.</b>", "<b>Bollinger Bands.</b>", "<b>Risk.</b>"):
+        assert any(s.startswith(head) for s in ext), head
+    risk = [s for s in ext if s.startswith("<b>Risk.</b>")][0]
+    import re
+
+    assert "5.35%" in risk and not re.search(r"-0(\.0+)?(?![\d.])", " ".join(ext))
+
+
+def test_extended_technicals_in_pdf(built_asian):
+    text = _text(built_asian.pdf_path)
+    for s in ("MACD", "Bollinger", "Sharpe", "drawdown", "Momentum and risk indicators"):
+        assert s in text, s

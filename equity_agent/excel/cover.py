@@ -7,8 +7,8 @@ from openpyxl.styles import Alignment, Font
 
 from ..checks import CATEGORY_TITLES, COMPANY, company_flags, flag_title, model_flags
 
-from .base import (BLACK, F_EPS, F_NUM, S_AI, S_BS, S_CB, S_CF, S_CHK, S_COVER, S_DASH, S_DCF, S_DRV, S_IS, S_PEERS,
-                   S_PPE, S_Q, S_RAT, S_RB, S_SCEN, S_SCH, S_VAL, S_WACC, S_WC, Ctx, _fill)
+from .base import (BLACK, F_EPS, F_NUM, S_AI, S_BS, S_CAP, S_CB, S_CF, S_CHK, S_COVER, S_DASH, S_DCF, S_DDM, S_DRV,
+                   S_IS, S_PEERS, S_PPE, S_Q, S_RAT, S_RB, S_SCEN, S_SCH, S_SCORES, S_VAL, S_WACC, S_WC, Ctx, _fill)
 from .finalize import NAMED_RANGES
 
 
@@ -43,7 +43,7 @@ def write_cover(wb, ctx: Ctx):
     ]
     r = cover_rows(ws, 6, info)
     r = cover_contents(ws, r + 1, (S_DASH, S_DRV, S_AI, S_CB, S_RB, S_IS, S_Q, S_PPE, S_WC, S_CF, S_BS, S_SCH, S_RAT,
-                                   S_WACC, S_DCF, S_VAL, S_PEERS, S_SCEN, S_CHK), pal)
+                                   S_SCORES, S_CAP, S_WACC, S_DCF, S_DDM, S_VAL, S_PEERS, S_SCEN, S_CHK), pal)
     r += 2
     ws.cell(r, 2, "How to read this model").font = Font(size=13, bold=True, color=pal.dark)
     notes = [

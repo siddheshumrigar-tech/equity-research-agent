@@ -167,3 +167,32 @@ def test_sector_and_industry_from_two_or_four_levels(path, expected):
     from equity_agent.financials import sector_and_industry
 
     assert sector_and_industry(path) == expected
+
+
+def test_financing_items_repayment_and_share_proceeds(fin_asian, fin_maruti):
+    L = fin_asian.lines
+    for key in ("repayment_of_borrowings", "proceeds_from_shares"):
+        assert len(L[key]) == fin_asian.n
+    assert all(v >= 0 for v in L["repayment_of_borrowings"])
+    assert any(v > 0 for v in L["repayment_of_borrowings"])
+    assert all(v == 0 for v in fin_maruti.lines["proceeds_from_shares"])
+
+
+CAPITAL_ALLOCATION_LINES = ("investments_purchased", "investments_sold", "acquisitions", "proceeds_from_borrowings",
+                            "interest_paid_fin")
+
+
+@pytest.mark.parametrize("which", ["tcs", "asian"])
+def test_capital_allocation_lines(which, request):
+    fin = request.getfixturevalue(f"fin_{which}")
+    L = fin.lines
+    for key in CAPITAL_ALLOCATION_LINES:
+        assert len(L[key]) == fin.n, key
+        assert all(v >= 0 for v in L[key]), key
+    assert any(v > 0 for v in L["investments_purchased"]) and any(v > 0 for v in L["interest_paid_fin"])
+    assert any(v > 0 for v in L["acquisitions"])  # both report "Acquisition of companies"
+
+
+def test_capital_allocation_lines_absent_item_is_zero(fin_reliance):
+    assert fin_reliance.lines["acquisitions"] == [0.0] * fin_reliance.n  # no acquisition items reported
+    assert any(v > 0 for v in fin_reliance.lines["proceeds_from_borrowings"])

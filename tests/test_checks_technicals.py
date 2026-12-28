@@ -1,11 +1,14 @@
 import copy
+import math
+import statistics
 from datetime import date
 
 import pytest
 
 from equity_agent.checks import run_checks
 from equity_agent.config import load_market_config
-from equity_agent.technicals import compute_technicals, period_return, rsi, sma
+from equity_agent.technicals import (EXTENDED_SCALARS, bollinger, compute_technicals, ema, macd, period_return,
+                                     risk_stats, rsi, sma)
 
 
 def _codes(flags):
@@ -85,3 +88,77 @@ def test_technicals_on_fixture(res_tata):
     t = res_tata.technicals
     assert t is not None and t.sma200 is not None
     assert t.returns["12M"] is not None and "12M" in t.relative
+    assert t.macd is not None and t.volatility is not None and t.max_drawdown is not None
+    assert t.risk_free == res_tata.cfg["risk_free_rate"] and t.sharpe is not None
+
+
+def _dates(n):
+    return [f"2025-{1 + i // 28 % 12:02d}-{1 + i % 28:02d}" for i in range(n)]
+
+
+def test_macd_and_bollinger_on_a_constant_series():
+    s = [100.0] * 300
+    assert ema(s, 12)[10] is None and ema(s, 12)[11] == pytest.approx(100.0)
+    m, sig, hist = macd(s)
+    assert m[24] is None and m[-1] == pytest.approx(0.0, abs=1e-9) and hist[-1] == pytest.approx(0.0, abs=1e-9)
+    up, mid, lo = bollinger(s)
+    assert up[18] is None and up[-1] == mid[-1] == lo[-1] == 100.0
+    t = compute_technicals(_dates(300), s, [100.0] * 300, extended=True, risk_free=0.05)
+    assert t.bb_pct_b is None and t.macd == pytest.approx(0.0, abs=1e-9)
+    assert t.volatility == 0 and t.sharpe is None and t.max_drawdown == 0
+
+
+def test_ema_seed_and_macd_definition():
+    s = [float(x) for x in range(1, 61)]
+    e = ema(s, 12)
+    assert e[11] == pytest.approx(sum(s[:12]) / 12)
+    assert e[12] == pytest.approx(e[11] + 2 / 13 * (s[12] - e[11]))
+    m, sig, hist = macd(s)
+    e26 = ema(s, 26)
+    assert m[-1] == pytest.approx(e[-1] - e26[-1])
+    assert sig[25 + 8] == pytest.approx(sum(m[25:34]) / 9) and sig[25 + 7] is None
+    assert hist[-1] == pytest.approx(m[-1] - sig[-1])
+
+
+def test_drawdown_volatility_and_sharpe():
+    rising = [100 + i for i in range(100)]
+    rs = risk_stats(_dates(100), rising, 0.06)
+    assert rs["max_drawdown"] == 0 and rs["peak_date"] is None
+    up = [100 + 20 * i / 30 for i in range(31)]  # 100 -> 120
+    down = [120 - 24 * i / 20 for i in range(1, 21)]  # -> 96
+    back = [96 + 14 * i / 15 for i in range(1, 16)]  # -> 110
+    s = up + down + back
+    d = _dates(len(s))
+    assert len(s) >= 61
+    rs = risk_stats(d, s, 0.06)
+    assert rs["max_drawdown"] == pytest.approx(-0.20)
+    assert rs["peak_date"] == d[30] and rs["trough_date"] == d[50]
+    r = [s[i] / s[i - 1] - 1 for i in range(1, len(s))]
+    vol = statistics.stdev(r) * math.sqrt(252)
+    assert rs["volatility"] == pytest.approx(vol)
+    assert rs["sharpe"] == pytest.approx((statistics.mean(r) * 252 - 0.06) / vol)
+    assert risk_stats(d, s, None)["sharpe"] is None
+    assert risk_stats(d[:60], s[:60], 0.06)["volatility"] is None  # 59 returns
+
+
+def test_extended_only_on_request():
+    s = [100 + i * 0.5 + (3 if i % 15 < 7 else -3) for i in range(300)]
+    t = compute_technicals(_dates(300), s, [100.0] * 300)
+    assert all(getattr(t, k) is None for k in EXTENDED_SCALARS)
+    assert t.macd_series == [] and t.bb_upper_series == []
+    d = t.to_dict()
+    assert not set(EXTENDED_SCALARS) & set(d) and "macd_series" not in d
+    te = compute_technicals(_dates(300), s, [100.0] * 300, extended=True, risk_free=0.05)
+    assert te.macd is not None and te.bb_pct_b is not None and te.sharpe is not None
+    assert len(te.macd_series) == 300 and "macd" in te.to_dict() and "macd_series" not in te.to_dict()
+    assert te.bb_pct_b == pytest.approx((s[-1] - te.bb_lower) / (te.bb_upper - te.bb_lower))
+
+
+def test_pct_b_uses_the_snapshot_price():
+    """%B is measured at the snapshot price shown in the levels table (one market snapshot), not the last close."""
+    s = [100 + i * 0.5 + (3 if i % 15 < 7 else -3) for i in range(300)]
+    snap = s[-1] + 5.0
+    t = compute_technicals(_dates(300), s, [100.0] * 300, price=snap, extended=True, risk_free=0.05)
+    assert t.last_close == snap
+    assert t.bb_pct_b == pytest.approx((snap - t.bb_lower) / (t.bb_upper - t.bb_lower))
+    assert t.bb_pct_b != pytest.approx((s[-1] - t.bb_lower) / (t.bb_upper - t.bb_lower))

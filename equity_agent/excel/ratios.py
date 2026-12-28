@@ -6,10 +6,12 @@ from .base import (F_EPS, F_NUM, F_PCT, F_X, F_X1, S_BS, S_CF, S_IS, S_RAT, S_SC
 
 RAT_KEYS = [("h_dupont",), "net_margin", "asset_turnover", "equity_multiplier", "roe_dupont", "roe_bs", None,
             ("h_roic",), "ebit_operating", "tax_rate", "nopat", "invested_capital", "roic", "roce", None,
+            ("h_lev",), "net_debt_ebitda", "dscr", None,
             ("h_ps",), "shares", "eps", "bvps", "dps", "fcf", "fcfps", None,
             ("h_cmp",), "price_cmp", "pe_cmp", "pb_cmp", "ev_cmp", "ev_ebitda_cmp", "fcf_yield_cmp", "div_yield_cmp",
-            None,
-            ("h_tgt",), "price_tgt", "pe_tgt", "pb_tgt", "ev_tgt", "ev_ebitda_tgt", "fcf_yield_tgt", "div_yield_tgt"]
+            "ev_sales_cmp", "ps_cmp", "ev_ebit_cmp", "earnings_yield_cmp", "peg_cmp", None,
+            ("h_tgt",), "price_tgt", "pe_tgt", "pb_tgt", "ev_tgt", "ev_ebitda_tgt", "fcf_yield_tgt", "div_yield_tgt",
+            "ev_sales_tgt", "ps_tgt", "ev_ebit_tgt", "earnings_yield_tgt", "peg_tgt"]
 
 
 def write_ratios(wb, ctx: Ctx):
@@ -65,6 +67,17 @@ def write_ratios(wb, ctx: Ctx):
                                       f'{R["invested_capital"]}+{me("invested_capital", i)})/2),"n/a")'), bold=True)
     w("roce", "ROCE, pre-tax (Balance Sheet)", lambda i: f"={x(S_BS, 'roce', i)}")
 
+    _section(ws, R["h_lev"], "Leverage and debt service", pal, ctx.n_all)
+    w("net_debt_ebitda", EXTENDED_LABELS["net_debt_ebitda"],
+      lambda i: (f'=IF({x(S_IS, "ebitda", i)}>0,({x(S_BS, "borrowings", i)}-{x(S_BS, "cash", i)}'
+                 f'-{x(S_BS, "investments", i)})/{x(S_IS, "ebitda", i)},"n/a")'), fmt=F_X1)
+    # DSCR: reported years only (the forecast has no gross repayment); Schedules lease_repaid is the positive repayment
+    ds_den = lambda i: f"{x(S_IS, 'interest', i)}+{x(S_SCH, 'lease_repaid', i)}+{x(S_CF, 'memo_repayment', i)}"
+    _write_row(ws, ctx, S_RAT, "dscr", EXTENDED_LABELS["dscr"],
+               lambda i: (f'=IF(({ds_den(i)})>0,({x(S_IS, "net_profit", i)}+{x(S_IS, "depreciation", i)}'
+                          f'+{x(S_IS, "interest", i)})/({ds_den(i)}),"n/a")'),
+               lambda i: "n/a", fmt=F_X1)
+
     _section(ws, R["h_ps"], "Per share (that year's share count; forecast at the valuation count)", pal, ctx.n_all)
     per = lambda f: (lambda i: f'=IF(AND({num("shares", i)},N({me("shares", i)})>0),({f(i)})/{me("shares", i)},"n/a")')
     w("shares", EXTENDED_LABELS["shares"], lambda i: f"={x(S_SCH, 'shares', i)}", fmt='#,##0.00')
@@ -96,4 +109,25 @@ def write_ratios(wb, ctx: Ctx):
           lambda i, P=P: f'=IF({num("fcfps", i)},{me("fcfps", i)}/{P(i)},"n/a")')
         w(k("div_yield"), f"{MULTIPLE_LABELS['div_yield']} at {tag}",
           lambda i, P=P: f'=IF({num("dps", i)},{me("dps", i)}/{P(i)},"n/a")')
+        w(k("ev_sales"), f"{MULTIPLE_LABELS['ev_sales']} at {tag}",
+          lambda i, k=k: (f'=IF(AND({num(k("ev"), i)},{x(S_IS, "sales", i)}>0),{me(k("ev"), i)}/'
+                          f'{x(S_IS, "sales", i)},"n/a")'), fmt=F_X1)
+        w(k("ps"), f"{MULTIPLE_LABELS['ps']} at {tag}",
+          lambda i, P=P: (f'=IF(AND({num("shares", i)},N({me("shares", i)})>0,{x(S_IS, "sales", i)}>0),'
+                          f'{P(i)}*{me("shares", i)}/{x(S_IS, "sales", i)},"n/a")'), fmt=F_X1)
+        w(k("ev_ebit"), f"{MULTIPLE_LABELS['ev_ebit']} at {tag}",
+          lambda i, k=k: (f'=IF(AND({num(k("ev"), i)},{num("ebit_operating", i)},N({me("ebit_operating", i)})>0),'
+                          f'{me(k("ev"), i)}/{me("ebit_operating", i)},"n/a")'), fmt=F_X1)
+        w(k("earnings_yield"), f"{MULTIPLE_LABELS['earnings_yield']} at {tag}",
+          lambda i, k=k: (f'=IF(AND({num(k("ev"), i)},N({me(k("ev"), i)})>0,{num("ebit_operating", i)}),'
+                          f'{me("ebit_operating", i)}/{me(k("ev"), i)},"n/a")'))
+
+        def peg(i, k=k):
+            if i == 0:
+                return "n/a"
+            e0, e1 = f"{c(i - 1)}{R['eps']}", me("eps", i)
+            g = f"({e1}/{e0}-1)"
+            return (f'=IF(AND({num(k("pe"), i)},ISNUMBER({e0}),N({e0})>0,{num("eps", i)}),'
+                    f'IF({g}>0,{me(k("pe"), i)}/({g}*100),"n/a"),"n/a")')
+        w(k("peg"), f"{MULTIPLE_LABELS['peg']} at {tag}", peg, fmt=F_X1)
     ws.sheet_view.showGridLines = False
